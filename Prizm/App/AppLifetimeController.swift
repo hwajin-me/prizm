@@ -68,12 +68,17 @@ final class AppLifetimeController: ObservableObject {
             if case .vault = screen { self?.resumeImport() }
         }.store(in: &subscriptions)
         container.settingsSyncViewModel.$settings.map(\.syncInterval).removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] interval in
                 self?.scheduleSync(interval)
                 self?.rescheduleIfUnlocked()
             }.store(in: &subscriptions)
         // With auto-lock off and no sync due no timer runs, so a new timeout must start one.
+        // `$settings` emits before the new value is stored, and scheduleTick() reads the stored
+        // settings, so reschedule on the next run-loop turn: otherwise turning auto-lock on from
+        // "Never" would read the old timeout and schedule nothing.
         container.settingsSyncViewModel.$settings.map(\.lockTimeout).removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rescheduleIfUnlocked() }.store(in: &subscriptions)
         // Timers do not count time asleep; the lock deadline is wall-clock, so look at wake.
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
