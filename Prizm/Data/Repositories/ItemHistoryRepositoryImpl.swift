@@ -180,7 +180,22 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         try persist([itemID])
     }
 
-    /// Sign-out, account or server change: removes every account's history file.
+    /// Deletes one account's history (its sign-out); other accounts keep theirs.
+    func clear(accountID: String) async throws {
+        let current = try? await self.accountID()
+        let isCurrent = opened?.accountID == accountID || current == accountID
+        if isCurrent {
+            // Abandon queued work so nothing is written back into the deleted directory.
+            epoch.bump()
+            opened = nil
+        }
+        let directory = try location.directory
+            .appendingPathComponent(Self.directoryName(for: accountID), isDirectory: true)
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+
     func clearAll() async throws {
         epoch.bump()
         opened = nil
@@ -295,7 +310,9 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
         let root = try location.directory
         let directory = root.appendingPathComponent(Self.directoryName(for: account), isDirectory: true)
-        try removeOtherAccounts(in: root, keeping: directory.lastPathComponent)
+        // Other accounts' directories stay: several accounts can be signed in, and each
+        // history is readable only with its own user key. History written before several
+        // accounts were supported already lives in its account's directory, so nothing moves.
         let fileManager = FileManager.default
         let keyURL = directory.appendingPathComponent(Limits.keyFileName)
         let legacyURL = directory.appendingPathComponent(Limits.legacyFileName)
@@ -504,15 +521,6 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
     nonisolated static func itemFileName(for itemID: String, nameKey: Data) -> String {
         HMAC<SHA256>.authenticationCode(for: Data(itemID.utf8), using: SymmetricKey(data: nameKey))
             .map { String(format: "%02x", $0) }.joined() + "." + Limits.itemFileExtension
-    }
-
-    /// Only one account's history is kept: another account signing in removes the others.
-    private func removeOtherAccounts(in root: URL, keeping name: String) throws {
-        guard FileManager.default.fileExists(atPath: root.path) else { return }
-        for entry in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            where entry.lastPathComponent != name {
-            try FileManager.default.removeItem(at: entry)
-        }
     }
 
     nonisolated static func directoryName(for accountID: String) -> String {

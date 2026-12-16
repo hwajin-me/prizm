@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings > Appearance: interface size, list density, light or dark, and accent theme.
+/// Settings > Appearance: interface size, list density, light or dark, accent theme, and the
+/// categories the sidebar shows.
 /// Every change applies at once to all windows (the preview below is the real design
 /// system), syncs to the user's other Macs and reaches the AutoFill and Safari popovers.
 struct AppearanceSettingsPane: View {
@@ -16,6 +17,14 @@ struct AppearanceSettingsPane: View {
 
     private var isDefault: Bool {
         values == InterfaceAppearance.Values() && viewModel.settings.appearance == .system
+    }
+
+    /// On when the category is shown; the setting stores the hidden ones.
+    private func sidebarBinding(_ key: String) -> Binding<Bool> {
+        Binding(
+            get: { !viewModel.settings.hiddenSidebarCategories.contains(key) },
+            set: { shown in viewModel.edit { if shown { $0.hiddenSidebarCategories.remove(key) } else { $0.hiddenSidebarCategories.insert(key) } } }
+        )
     }
 
     var body: some View {
@@ -59,6 +68,21 @@ struct AppearanceSettingsPane: View {
                 Text("Color")
             } footer: {
                 Text("Every theme keeps text readable in light and dark mode and is stronger with Increase Contrast. Prizm also follows Reduce Transparency and Increase Contrast in System Settings › Accessibility.")
+            }
+
+            Section {
+                ForEach(SidebarCategoryOption.all) { option in
+                    Toggle(isOn: sidebarBinding(option.key)) {
+                        Label(option.title, systemImage: option.symbol)
+                    }
+                    .accessibilityLabel("Show \(option.title) in the sidebar")
+                }
+                Button("Show All") { viewModel.edit { $0.hiddenSidebarCategories = [] } }
+                    .disabled(viewModel.settings.hiddenSidebarCategories.isEmpty)
+            } header: {
+                Text("Sidebar")
+            } footer: {
+                Text("Hidden categories leave the sidebar only: their items stay in All Items and search. All Items, folders and Trash are always shown.")
             }
 
             Section {

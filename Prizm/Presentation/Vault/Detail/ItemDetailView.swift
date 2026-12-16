@@ -99,7 +99,8 @@ struct ItemDetailView: View {
                 Group {
                     if item.isDeleted { trashBanner(for: item) }
 
-                    itemHeader(for: item)
+                    // A section header, not a row: the title sits on the page, not in a card.
+                    Section { } header: { itemHeader(for: item) }
                     if let iconError { InlineNotice(message: iconError, isError: true) }
                     if secretGate(for: item).isLocked {
                         HStack {
@@ -209,11 +210,21 @@ struct ItemDetailView: View {
                     ForEach(headerLabels(for: item), id: \.self) { kind in
                         ItemLabel(kind: kind, action: labelAction(kind, item: item))
                     }
+                    ForEach(ItemTags.tags(of: item), id: \.self) { tag in
+                        Button { onShowLocation?(.tag(tag)) } label: { ItemTag(title: tag) }
+                            .buttonStyle(.plain)
+                            .disabled(onShowLocation == nil)
+                            .help("Tag \(tag). Click to show items with this tag.")
+                            .accessibilityLabel("Tag \(tag)")
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, Spacing.pageTop)
+        // Section headers get the small header font by default; the title keeps its own.
+        .textCase(nil)
+        .foregroundStyle(.primary)
+        .padding(.top, Spacing.headerGap)
         .padding(.bottom, Spacing.pageHeaderBottom)
     }
 
@@ -249,15 +260,9 @@ struct ItemDetailView: View {
     }
 
     private func metadataFooter(for item: VaultItem) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: Spacing.headerGap, verticalSpacing: Spacing.small) {
-            GridRow {
-                Text("Updated")
-                Text(item.revisionDate.formatted(date: .abbreviated, time: .shortened))
-            }
-            GridRow {
-                Text("Created")
-                Text(item.creationDate.formatted(date: .abbreviated, time: .shortened))
-            }
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            Text("Updated \(item.revisionDate.formatted(date: .abbreviated, time: .shortened))")
+            Text("Created \(item.creationDate.formatted(date: .abbreviated, time: .shortened))")
         }
         .font(Typography.utility)
         .foregroundStyle(.secondary)
@@ -272,8 +277,8 @@ struct ItemDetailView: View {
                           : "Show earlier values of this item's fields")
             }
         }
-        .padding(.top, Spacing.cardTop)
-        .padding(.bottom, Spacing.cardBottom)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
         .accessibilityElement(children: .combine)
     }
 
@@ -341,7 +346,7 @@ struct ItemDetailView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.borderless)
-                    .padding(.vertical, Spacing.rowVertical)
+                    .padding(.vertical, Spacing.formRowVertical)
                     .accessibilityLabel("Open related item \(relatedItem.name)")
                 }
             }
@@ -482,7 +487,8 @@ struct ItemDetailView: View {
 }
 
 /// Wraps semantic tags without imposing a minimum detail-column width.
-private struct DetailTagLayout: Layout {
+/// Also lays out the tag tokens of the edit sheet (`ItemMetadataEditSection`).
+struct DetailTagLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(width: proposal.width ?? .infinity, subviews: subviews).size
     }

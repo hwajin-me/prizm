@@ -13,11 +13,9 @@ struct SyncProgressView: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: Spacing.pageMargin) {
+        VStack(spacing: Spacing.rowHorizontal) {
             ProgressView()
                 .controlSize(.large)
-                .scaleEffect(1.5)
-                .padding(.bottom, Spacing.headerGap)
 
             Text(message)
                 .font(Typography.progressLabel)
@@ -27,5 +25,7 @@ struct SyncProgressView: View {
         }
         .frame(minWidth: ControlMetrics.progressWindowMinWidth, minHeight: ControlMetrics.progressWindowMinHeight)
         .padding(Spacing.screenHorizontal)
+        // Fills the window; otherwise the root background shows as a lighter box around it.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

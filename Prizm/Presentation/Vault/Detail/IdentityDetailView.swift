@@ -34,16 +34,13 @@ struct IdentityDetailView: View {
         identity.postalCode != nil || identity.country != nil
     }
 
-    private var visibleCustomFields: [CustomField] {
-        CustomFieldsSection.visibleFields(identity.customFields)
-    }
-
     private var mapsURL: URL? {
         var components = URLComponents()
         components.scheme = "https"
         components.host = "maps.apple.com"
         components.path = "/"
-        components.queryItems = [URLQueryItem(name: "q", value: identity.formattedAddress)]
+        // In the country's own order (KR postcode first, JP 〒, US "City, ST ZIP").
+        components.queryItems = [URLQueryItem(name: "q", value: identity.postalAddress.mapsQuery())]
         return components.url
     }
 
@@ -51,7 +48,8 @@ struct IdentityDetailView: View {
         Group {
 
                 if let template = item.template {
-                    TemplateDetailSection(template: template, fields: identity.customFields, itemID: item.id, onCopy: onCopy)
+                    TemplateDetailSection(template: template, fields: identity.customFields, itemID: item.id, onCopy: onCopy,
+                                          revision: item.revisionDate)
                 }
                 if hasPersonalInfo {
                     NativeDetailSection("Name") {
@@ -88,6 +86,12 @@ struct IdentityDetailView: View {
                 if hasAddress {
                     NativeDetailSection("Address") {
                         FieldRowView(label: "Formatted Address", value: identity.formattedAddress, itemId: item.id, isMultiLine: true, url: mapsURL, onCopy: onCopy)
+                        // Looked up only once this section is on screen (privacy note in AddressMapView).
+                        AddressMapView(address: identity.postalAddress.mapsQuery(),
+                                       title: item.name.isEmpty ? "Address" : item.name,
+                                       cacheKey: AddressLocationCache.key(itemID: item.id, revision: item.revisionDate,
+                                                                          field: "identityAddress",
+                                                                          address: identity.postalAddress.mapsQuery()))
                         fieldRows([
                             ("Address 1",    identity.address1),
                             ("Address 2",    identity.address2),
@@ -106,11 +110,13 @@ struct IdentityDetailView: View {
                     }
                 }
 
-                if !visibleCustomFields.isEmpty {
-                    NativeDetailSection("Custom Fields") {
-                        CustomFieldsSection(fields: visibleCustomFields, itemId: item.id, content: item.content, onCopy: onCopy)
-                    }
+                // Wi-Fi details kept in custom fields (the Router / Wi-Fi template shows its own).
+                if item.template != .router, let network = WiFiNetwork(customFields: identity.customFields) {
+                    WiFiNetworkSection(network: network, itemID: item.id)
                 }
+
+                // Ungrouped fields, then one section per custom field section.
+                CustomFieldGroupSections(fields: identity.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
             }
     }
 
@@ -123,7 +129,11 @@ struct IdentityDetailView: View {
         let present = pairs.filter { $0.1 != nil }
         ForEach(present.indices, id: \.self) { index in
             let (label, value) = present[index]
-            if label == "Phone", let raw = value {
+            if label == "Country", let raw = value {
+                // Flag and localized name for a stored code; Copy copies the name.
+                let country = CountryRegion.display(raw)
+                FieldRowView(label: label, value: country.text, itemId: item.id, onCopy: { _ in onCopy(country.name) })
+            } else if label == "Phone", let raw = value {
                 FieldRowView(label: label, value: PhoneDisplay.text(raw), itemId: item.id,
                              url: PhoneDisplay.telURL(raw), onCopy: { _ in onCopy(raw) })
             } else {

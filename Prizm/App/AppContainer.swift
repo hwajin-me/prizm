@@ -189,6 +189,9 @@ final class AppContainer: ObservableObject {
         auth.confirmSecurityChange = { [weak prompts] request in await prompts?.ask(request) ?? false }
         auth.showSecurityWarning = { [weak prompts] message in prompts?.warning = message }
         Task {
+            await sync.setOnProfileSynced { accountID, color in auth.recordAvatarColor(color, for: accountID) }
+        }
+        Task {
             await sync.setOnOrganizationKeysChanged { [weak prompts] changes in
                 guard let prompts else { return }
                 Task { await prompts.confirmOrganizationKeys(changes, trust: { try await sync.trustOrganizationKeys($0) }) }

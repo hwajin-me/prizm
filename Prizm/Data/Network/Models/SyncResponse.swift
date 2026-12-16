@@ -205,6 +205,9 @@ nonisolated struct RawProfile: Codable {
     /// is nested **inside** the Profile object — there is no separate top-level
     /// `organizations` key in the sync response. Defaults to `[]` when absent.
     let organizations:       [RawOrganization]
+    /// The account's avatar color chosen in the web vault (`#rrggbb`); nil when unset or
+    /// not a plain hex color. Shown behind the initials in the account switcher.
+    let avatarColor:         String?
     // Note: KDF params are NOT included in the Vaultwarden sync profile response.
     // They are obtained from the preLogin endpoint and stored in the Keychain at login time.
 
@@ -221,10 +224,18 @@ nonisolated struct RawProfile: Codable {
         organizations = (try? c.decode([RawOrganization].self, forKey: .organizations))
                      ?? (try? c.decode([RawOrganization].self, forKey: .organizationsUpper))
                      ?? []
+        let color = (try? c.decode(String.self, forKey: .avatarColor))
+                 ?? (try? c.decode(String.self, forKey: .avatarColorUpper))
+        // Only `#rrggbb`: the value is server-supplied and is shown in the UI.
+        // (Inline rather than `AccountRegistry.isHexColor`: the extensions compile this file too.)
+        avatarColor = color.flatMap { value in
+            value.count == 7 && value.first == "#" && value.dropFirst().allSatisfy(\.isHexDigit) ? value.lowercased() : nil
+        }
     }
 
     init(id: String, email: String, name: String?, key: String, privateKey: String?,
-         organizations: [RawOrganization] = []) {
+         organizations: [RawOrganization] = [], avatarColor: String? = nil) {
+        self.avatarColor   = avatarColor
         self.id            = id
         self.email         = email
         self.name          = name
@@ -240,5 +251,6 @@ nonisolated struct RawProfile: Codable {
         case key = "key", keyUpper = "Key"
         case privateKey = "privateKey", privateKeyUpper = "PrivateKey"
         case organizations = "organizations", organizationsUpper = "Organizations"
+        case avatarColor = "avatarColor", avatarColorUpper = "AvatarColor"
     }
 }

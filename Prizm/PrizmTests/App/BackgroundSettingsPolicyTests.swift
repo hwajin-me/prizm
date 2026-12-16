@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Prizm
 
@@ -288,5 +289,20 @@ final class SecretClipboardPolicyTests: XCTestCase {
     /// from `PrizmApp.init()`, before the application object exists.
     @MainActor func testApplyingSettingsBeforeTheApplicationExistsDoesNotCrash() {
         AppVisibilityController.apply(AppSettings(appearance: .dark), app: nil, isRunningTests: false)
+    }
+
+    func testIdleCheckWaitsForTheNextDeadline() {
+        XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: 300, untilSync: .infinity), 15, "Never longer than 15 s")
+        XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: 6, untilSync: 300), 6)
+        XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: .infinity, untilSync: 3), 3)
+        XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: -5, untilSync: -5), 1, "No busy loop")
+    }
+
+    func testCodeWarningChangesTwicePerPeriod() {
+        let schedule = CodeWarningSchedule(period: 30)
+        let dates = Array(schedule.entries(from: Date(timeIntervalSince1970: 60), mode: .normal).prefix(5))
+        XCTAssertEqual(dates.map(\.timeIntervalSince1970), [60, 85, 90, 115, 120])
+        // A period no longer than the warning still moves forward.
+        XCTAssertEqual(CodeWarningSchedule(period: 5).change(after: Date(timeIntervalSince1970: 10)).timeIntervalSince1970, 15)
     }
 }

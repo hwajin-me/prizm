@@ -238,8 +238,19 @@ struct VaultBrowserView: View {
 
     // MARK: - Sidebar footer
 
-    /// Status text plus one borderless sync control, aligned with the sidebar rows.
+    /// The signed-in account (opens the account menu), then status text plus one borderless
+    /// sync control, aligned with the sidebar rows.
     private var sidebarFooter: some View {
+        VStack(alignment: .leading, spacing: Spacing.rowVertical) {
+            AccountFooterView()
+            sidebarSyncStatus
+        }
+        .padding(.horizontal, Spacing.sidebarHorizontal)
+        .padding(.top, Spacing.rowVertical)
+        .padding(.bottom, Spacing.sidebarStatusBottom)
+    }
+
+    private var sidebarSyncStatus: some View {
         HStack(spacing: Spacing.headerGap) {
             SyncStatusView(label: viewModel.isSyncing ? "Syncing…" : viewModel.accessStatusLabel)
             if viewModel.hasSyncIssues {
@@ -265,9 +276,6 @@ struct VaultBrowserView: View {
             .keyboardShortcut("r", modifiers: .command)
             .disabled(!viewModel.canSync)
         }
-        .padding(.horizontal, Spacing.sidebarHorizontal)
-        .padding(.top, Spacing.rowVertical)
-        .padding(.bottom, Spacing.sidebarStatusBottom)
     }
 
     private var syncIssuesPopover: some View {
@@ -349,7 +357,8 @@ struct VaultBrowserView: View {
                             placement: .sidebar, prompt: "Search vault")
                 .searchSuggestions {
                     ForEach(SearchOperators.suggestions(for: viewModel.searchQuery,
-                                                        folderNames: viewModel.folders.map(\.name))) { suggestion in
+                                                        folderNames: viewModel.folders.map(\.name),
+                                                        tagNames: viewModel.tagTree.flatMap(\.allPaths))) { suggestion in
                         Label(suggestion.title, systemImage: suggestion.symbol)
                             .searchCompletion(suggestion.completion)
                     }
@@ -594,6 +603,8 @@ struct VaultBrowserView: View {
 
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
+        // Item actions sit at the trailing edge, as in Mail and Notes.
+        ToolbarSpacer(.flexible, placement: .primaryAction)
         if viewModel.selectedItemIDs.count <= 1, let item = viewModel.itemSelection {
             let permissions = viewModel.permissions(for: item)
             if item.isDeleted {

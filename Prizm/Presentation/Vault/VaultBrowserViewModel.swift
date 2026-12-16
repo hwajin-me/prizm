@@ -262,8 +262,81 @@ final class VaultBrowserViewModel: ObservableObject {
             if metadataItems != oldValue {
                 metadataIndex = ItemMetadataIndex(items: metadataItems)
                 itemsRevision &+= 1
+                rebuildTagTree()
             }
         }
+    }
+
+    // MARK: - Sidebar tags and hidden categories
+
+    /// The sidebar's Tags section (`ItemTags`), rebuilt off the main actor whenever the vault
+    /// list changes; empty when no item has a tag.
+    @Published private(set) var tagTree: [ItemTagNode] = []
+    private var tagTask: Task<Void, Never>?
+    private var tagGeneration = 0
+
+    /// Settings > Appearance > Sidebar (`HiddenSidebarCategories` keys). Only the sidebar
+    /// changes: the items stay in All Items and search. The app assigns this from the synced
+    /// settings.
+    @Published var hiddenSidebarCategories: Set<String> = [] {
+        didSet {
+            guard hiddenSidebarCategories != oldValue else { return }
+            if let previous = previousSelection, HiddenSidebarCategories.isHidden(previous, in: hiddenSidebarCategories) {
+                previousSelection = .allItems
+            }
+            leaveUnavailableSelection()
+        }
+    }
+
+    /// Whether the sidebar shows `selection` (a category row, or the Tags section for `.tag`).
+    func showsInSidebar(_ selection: SidebarSelection) -> Bool {
+        !HiddenSidebarCategories.isHidden(selection, in: hiddenSidebarCategories)
+    }
+
+    /// A hidden category, or a tag no item has any more, cannot stay selected: like a deleted
+    /// folder, the sidebar moves to All Items.
+    private func leaveUnavailableSelection() {
+        guard sidebarSelection != .allItems else { return }
+        var gone = HiddenSidebarCategories.isHidden(sidebarSelection, in: hiddenSidebarCategories)
+        if case .tag(let path) = sidebarSelection, metadataLoaded {
+            gone = gone || !tagTree.lazy.flatMap(\.allPaths).contains { $0.caseInsensitiveCompare(path) == .orderedSame }
+        }
+        if gone { sidebarSelection = .allItems }
+    }
+
+    private func rebuildTagTree() {
+        tagTask?.cancel()
+        tagGeneration += 1
+        let generation = tagGeneration
+        let items = metadataItems
+        guard !items.isEmpty else {
+            tagTask = nil
+            publishTagTree([])
+            return
+        }
+        // Parsing every item's fields takes a while for 10,000 items: not on the main actor.
+        tagTask = Task { [weak self] in
+            let tree = await Self.tagTree(of: items)
+            guard let self, !Task.isCancelled, generation == self.tagGeneration else { return }
+            tagTask = nil
+            publishTagTree(tree)
+        }
+    }
+
+    private func publishTagTree(_ tree: [ItemTagNode]) {
+        if tree != tagTree { tagTree = tree }
+        leaveUnavailableSelection()
+    }
+
+    @concurrent nonisolated static func tagTree(of items: [VaultItem]) async -> [ItemTagNode] {
+        ItemTags.tree(of: items)
+    }
+
+    /// Results limited to one tag (and tags nested under it), off the main actor.
+    @concurrent nonisolated static func results(_ results: VaultSearchResults, taggedWith path: String) async -> VaultSearchResults {
+        let items = results.items.filter { ItemTags.item($0, hasTag: path) }
+        let ids = Set(items.map(\.id))
+        return VaultSearchResults(items: items, matches: results.matches.filter { ids.contains($0.key) })
     }
     /// Bumped whenever the full item list is replaced (sync, edit, delete). Screens that re-run
     /// work on vault changes compare this instead of thousands of items.
@@ -694,6 +767,11 @@ final class VaultBrowserViewModel: ObservableObject {
         list = ItemListSnapshot()
         itemSelection = nil
         selectedItemIDs = []
+        // Tag names are vault content: none outlives a lock, also not from a build still running.
+        tagTask?.cancel()
+        tagTask = nil
+        tagGeneration += 1
+        tagTree = []
         metadataItems = []
         // Not loaded again until the next unlock reloads the vault list.
         metadataLoaded = false
@@ -717,7 +795,14 @@ final class VaultBrowserViewModel: ObservableObject {
         let scope: SidebarSelection = isGlobalSearch ? {
             if case .folder = sidebarSelection { return sidebarSelection }
             return .allItems
-        }() : (sidebarSelection == .securityCheck ? .allItems : sidebarSelection)   // Security Check filters its own rows
+        }() : {
+            switch sidebarSelection {
+            // Security Check filters its own rows; tags are fields, filtered below.
+            case .securityCheck, .tag: return .allItems
+            default: return sidebarSelection
+            }
+        }()
+        let tag: String? = if !isGlobalSearch, case .tag(let path) = sidebarSelection { path } else { nil }
         // Global results always use the regular list, also when started from Trash or Codes.
         let pane: SidebarSelection = isGlobalSearch ? .allItems : sidebarSelection
         let isRanked = !query.trimmingCharacters(in: .whitespaces).isEmpty
@@ -726,12 +811,13 @@ final class VaultBrowserViewModel: ObservableObject {
             do {
                 // Typing restarts this task, so a burst of keystrokes runs one search.
                 if debounce { try await Task.sleep(for: .milliseconds(200)) }
-                let results: VaultSearchResults
+                var results: VaultSearchResults
                 if let ranked = search as? any RankedSearchVaultUseCase {
                     results = try await ranked.search(query, in: scope, includeConcealed: includeConcealed)
                 } else {
                     results = VaultSearchResults(items: try await search.execute(query: query, in: scope))
                 }
+                if let tag { results = await Self.results(results, taggedWith: tag) }
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 // Comparing thousands of decrypted items field by field is done off the main
                 // actor; typing stays responsive while the previous list is still shown.

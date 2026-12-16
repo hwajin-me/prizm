@@ -59,12 +59,20 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
     var interfaceSize: String = "default"
     var listDensity: String = "default"
     var theme: String = "system"
+    /// Settings > Appearance > Sidebar: categories left out of the sidebar
+    /// (`HiddenSidebarCategories` keys). Their items stay in All Items and search.
+    var hiddenSidebarCategories: Set<String> {
+        get { Set(hiddenSidebarCategoryList) }
+        set { hiddenSidebarCategoryList = newValue.sorted() }
+    }
+    /// Stored sorted, so equal sets encode alike and an unchanged choice never looks changed.
+    private var hiddenSidebarCategoryList: [String] = []
 
     init(serverURL: String = "", accountEmail: String = "", apiURL: String = "", identityURL: String = "", iconsURL: String = "", appearance: Appearance = .system) {
         self.serverURL = serverURL; self.accountEmail = accountEmail
         self.apiURL = apiURL; self.identityURL = identityURL; self.iconsURL = iconsURL; self.appearance = appearance
     }
-    enum CodingKeys: String, CodingKey { case biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme }
+    enum CodingKeys: String, CodingKey { case biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme, hiddenSidebarCategoryList = "hiddenSidebarCategories" }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         biometricUnlockPreferred = try c.decodeIfPresent(Bool.self, forKey: .biometricUnlockPreferred) ?? biometricUnlockPreferred
@@ -122,6 +130,11 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
         if let value = try c.decodeIfPresent(String.self, forKey: .theme), Self.themeOptions.contains(value) {
             theme = value
         }
+        // Added later: absent in older payloads. Keys a newer Mac knows are kept (they are never
+        // free text), malformed ones are dropped instead of rejecting the whole payload.
+        if let values = try? c.decodeIfPresent([String].self, forKey: .hiddenSidebarCategoryList) {
+            hiddenSidebarCategories = Set(values.filter(HiddenSidebarCategories.isKey).prefix(HiddenSidebarCategories.maxCount))
+        }
     }
 
     /// Sort and filter names are short ASCII identifiers, never free text.
@@ -154,6 +167,8 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
               Self.sortFieldOptions.contains(vaultSortField), Self.listFilterOptions.contains(vaultListFilter),
               Self.interfaceSizeOptions.contains(interfaceSize), Self.listDensityOptions.contains(listDensity),
               Self.themeOptions.contains(theme),
+              hiddenSidebarCategoryList.count <= HiddenSidebarCategories.maxCount,
+              hiddenSidebarCategoryList.allSatisfy(HiddenSidebarCategories.isKey),
               ["password", "passphrase"].contains(pwgenMode) else { throw SettingsSyncError.invalidRemoteSettings }
         try fieldIntegrations.validate()
         for value in [serverURL, apiURL, identityURL, iconsURL] where !value.isEmpty {
@@ -162,6 +177,51 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
                   url.query == nil, url.fragment == nil else {
                 throw SettingsSyncError.invalidServer
             }
+        }
+    }
+}
+
+/// Keys of the sidebar categories that Settings can hide. Short ASCII identifiers derived from
+/// the selection, never a folder, collection or tag name, so the synced setting cannot carry
+/// vault content to iCloud.
+nonisolated enum HiddenSidebarCategories {
+    static let favorites = "favorites"
+    static let verificationCodes = "verificationCodes"
+    static let securityCheck = "securityCheck"
+    /// The whole Tags section.
+    static let tags = "tags"
+    static let maxCount = 64
+
+    /// The key that hides `selection`, or nil when it cannot be hidden (All Items, Trash,
+    /// folders, collections). Every tag is hidden with the Tags section.
+    static func key(for selection: SidebarSelection) -> String? {
+        switch selection {
+        case .favorites: favorites
+        case .verificationCodes: verificationCodes
+        case .securityCheck: securityCheck
+        case .type(let type): "type.\(type.rawValue)"
+        case .template(let template): "template.\(template.rawValue)"
+        case .tag: tags
+        case .allItems, .trash, .folder, .newFolder, .organization, .collection, .newCollection: nil
+        }
+    }
+
+    /// Every key this version can hide, in sidebar order.
+    static var all: [String] {
+        [favorites, verificationCodes, securityCheck]
+            + ItemType.allCases.map { "type.\($0.rawValue)" }
+            + ItemTemplate.allCases.map { "template.\($0.rawValue)" }
+            + [tags]
+    }
+
+    static func isHidden(_ selection: SidebarSelection, in hidden: Set<String>) -> Bool {
+        key(for: selection).map(hidden.contains) ?? false
+    }
+
+    /// A well-formed key ("type.login", "template.bank-account"), also one from a newer version.
+    static func isKey(_ value: String) -> Bool {
+        (1...64).contains(value.count) && value.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == "-")
         }
     }
 }
@@ -204,6 +264,12 @@ nonisolated enum AppVisibilityPolicy {
     static func lockTimeoutRows(current: Double) -> [Double] {
         lockTimeoutOptions.contains(current) ? lockTimeoutOptions
             : (lockTimeoutOptions.filter { $0 > 0 } + [current]).sorted() + [0]
+    }
+
+    /// Seconds until the unlocked vault has to be looked at again: when it may lock or sync,
+    /// at least 1 (no busy loop) and at most 15 (settings and activity change the moment).
+    static func nextCheck(untilLock: TimeInterval, untilSync: TimeInterval) -> TimeInterval {
+        min(max(min(untilLock, untilSync), 1), 15)
     }
 
     /// `idle` is the user's input idle time; `unlockedFor` is wall-clock time since unlock

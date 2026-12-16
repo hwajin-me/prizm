@@ -31,7 +31,7 @@ struct AttachmentRowView: View {
                                     attachmentID: attachment.id)
             }
         }
-        .padding(.vertical, Spacing.rowVertical)
+        .padding(.vertical, Spacing.formRowVertical)
         .accessibilityIdentifier(AccessibilityID.Attachment.row(attachment.id))
     }
 

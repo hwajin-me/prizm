@@ -100,7 +100,8 @@ actor SafariSignInFlows {
         var child: Int?
         let site: String
         let item: String
-        let providerItem: String
+        /// Nil: the button is pressed only, and no step ever releases anything.
+        let providerItem: String?
         let provider: SafariSignInProvider
         let generation: UInt64
         let expires: Date
@@ -121,21 +122,22 @@ actor SafariSignInFlows {
     /// Test and diagnostics view; holds no value from the vault.
     var activeFlowCount: Int { flows.count }
 
-    func handle(_ data: Data, generation: UInt64, items: [VaultItem], collections: [OrgCollection], now: Date = Date(),
+    /// `index`: the fill session's index of `items`, so no request walks the whole vault.
+    func handle(_ data: Data, generation: UInt64, items: [VaultItem], index: SafariItemIndex? = nil, collections: [OrgCollection], now: Date = Date(),
                 oneTimeCode: @Sendable (_ seed: String) async throws -> String) async throws -> Data {
         let r = try SafariSignInRequest.decode(data)
         if now.timeIntervalSince(window) >= 60 { window = now; count = 0 }
         count += 1
         guard count <= Self.requestsPerMinute else { throw SafariFillError.invalid }
         flows = flows.filter { $0.value.expires > now && $0.value.generation == generation }
-        var byID: [String: VaultItem] = [:]
-        for item in items where byID[item.id] == nil { byID[item.id] = item }
+        let index = index ?? SafariItemIndex(items: items, fingerprint: 0)
+        let find: (String) -> VaultItem? = { index.item($0, in: items) }
 
         switch r.action {
         case "signInOptions":
-            return try reply(["items": options(origin: r.origin ?? "", items: items, byID: byID, collections: collections)])
+            return try reply(["items": options(origin: r.origin ?? "", items: items, index: index, collections: collections)])
         case "signInStart":
-            return try start(r, byID: byID, collections: collections, generation: generation, now: now)
+            return try start(r, find: find, collections: collections, generation: generation, now: now)
         case "signInBind":
             guard let id = r.flow, var flow = flows[id], flow.tab == r.tabID, flow.child == nil, flow.used.isEmpty,
                   let child = r.childTabID else { return refused("rejected", "bind") }
@@ -143,40 +145,58 @@ actor SafariSignInFlows {
             flows[id] = flow
             return try reply([:])
         case "signInCheck":
-            return try check(r, byID: byID, collections: collections, generation: generation, now: now)
+            return try check(r, find: find, collections: collections, generation: generation, now: now)
         case "signInEnd":
             guard let id = r.flow, let flow = flows[id], r.tabID == flow.child ?? flow.tab else { return try reply([:]) }
             flows[id] = nil
             logger.info("Sign-in flow ended: \(r.outcome ?? "", privacy: .public)")
             return try reply([:])
         default:
-            return try await step(r, byID: byID, collections: collections, generation: generation, now: now, oneTimeCode: oneTimeCode)
+            return try await step(r, find: find, collections: collections, generation: generation, now: now, oneTimeCode: oneTimeCode)
         }
     }
 
     // MARK: - Policy (static so it is unit-testable without the actor)
 
     nonisolated struct Resolution: Equatable, Sendable {
-        let providerItem: String
+        /// The login to fill on the provider's page; nil when Prizm only presses the button.
+        let providerItem: String?
         let provider: SafariSignInProvider
+        var fills: Bool { providerItem != nil && provider.fillsCredentials }
     }
 
     /// One hop from a site login to an active, viewable provider login whose own URIs match
     /// exactly one allowlisted provider. Uses `resolveSignInChain`, as the popup label does.
-    nonisolated static func resolve(_ site: VaultItem, byID: [String: VaultItem],
+    ///
+    /// An item that only names its provider ("Okta", "Google") resolves to pressing the button.
+    nonisolated static func resolve(_ site: VaultItem, find: (String) -> VaultItem?,
                                     collections: [OrgCollection]) -> Result<Resolution, SafariSignInRefusal> {
         guard case .login = site.content, !site.isDeleted else { return .failure(.link) }
         guard site.reprompt == 0 else { return .failure(.reprompt) }
-        let metadata = byID.mapValues(\.itemMetadata)
-        let link = metadata[site.id] ?? site.itemMetadata
-        guard link.signInItemID != nil,
-              let chain = try? link.resolveSignInChain(itemID: site.id, metadata: metadata), let last = chain.last,
-              let provider = byID[last], !provider.isDeleted, case .login(let login) = provider.content else { return .failure(.link) }
+        let link = site.itemMetadata
+        guard let first = link.signInItemID else {
+            guard let provider = link.signInWith.flatMap(SafariSignInProvider.named) else { return .failure(.link) }
+            return .success(Resolution(providerItem: nil, provider: provider))
+        }
+        // Only the items on the chain are read, never the whole vault.
+        var metadata = [site.id: link]
+        var next: String? = first
+        while let id = next, metadata[id] == nil, metadata.count <= 16, let item = find(id) {
+            let linked = item.itemMetadata
+            metadata[id] = linked
+            next = linked.signInItemID
+        }
+        guard let chain = try? link.resolveSignInChain(itemID: site.id, metadata: metadata), let last = chain.last,
+              let provider = find(last), !provider.isDeleted, case .login(let login) = provider.content else { return .failure(.link) }
         guard chain.count == 1 else { return .failure(.chain) }
         guard provider.reprompt == 0 else { return .failure(.reprompt) }
         guard provider.canViewPassword(in: collections) else { return .failure(.hidden) }
         let matching = SafariSignInProvider.allCases.filter { candidate in
             candidate.origins.contains { origin in Self.provider(login.uris, matches: origin) }
+        }
+        if matching.isEmpty, let named = SafariSignInProvider.named(provider.name), named.origins.isEmpty {
+            // A company's Okta, Toss, PASS: no origin Prizm could fill on, so press only.
+            return .success(Resolution(providerItem: nil, provider: named))
         }
         guard matching.count == 1, let key = matching.first else { return .failure(.uri) }
         return .success(Resolution(providerItem: provider.id, provider: key))
@@ -204,13 +224,13 @@ actor SafariSignInFlows {
 
     // MARK: - Actions
 
-    private func options(origin: String, items: [VaultItem], byID: [String: VaultItem], collections: [OrgCollection]) -> [[String: Any]] {
+    private func options(origin: String, items: [VaultItem], index: SafariItemIndex, collections: [OrgCollection]) -> [[String: Any]] {
         var rows: [[String: Any]] = []
-        for item in items where item.itemMetadata.signInItemID != nil && Self.siteMatches(item, origin: origin) && !item.isDeleted {
-            switch Self.resolve(item, byID: byID, collections: collections) {
+        for item in index.logins(forOrigin: origin, in: items) where index.linked.contains(item.id) && Self.siteMatches(item, origin: origin) {
+            switch Self.resolve(item, find: { index.item($0, in: items) }, collections: collections) {
             case .success(let resolution):
-                rows.append(["id": item.id, "provider": resolution.provider.rawValue, "ready": true,
-                             "fills": resolution.provider.fillsCredentials])
+                guard !resolution.provider.origins.contains(origin) else { continue }
+                rows.append(["id": item.id, "provider": resolution.provider.rawValue, "ready": true, "fills": resolution.fills])
             case .failure(let refusal):
                 rows.append(["id": item.id, "ready": false, "reason": refusal.rawValue])
             }
@@ -219,15 +239,16 @@ actor SafariSignInFlows {
         return rows
     }
 
-    private func start(_ r: SafariSignInRequest, byID: [String: VaultItem], collections: [OrgCollection],
+    private func start(_ r: SafariSignInRequest, find: (String) -> VaultItem?, collections: [OrgCollection],
                        generation: UInt64, now: Date) throws -> Data {
-        guard let origin = r.origin, let itemID = r.itemID, let site = byID[itemID],
+        guard let origin = r.origin, let itemID = r.itemID, let site = find(itemID),
               Self.siteMatches(site, origin: origin) else { return refused("rejected", "start") }
         let resolution: Resolution
-        switch Self.resolve(site, byID: byID, collections: collections) {
+        switch Self.resolve(site, find: find, collections: collections) {
         case .success(let value): resolution = value
         case .failure(let refusal): return refused(refusal.rawValue, "start")
         }
+        guard !resolution.provider.origins.contains(origin) else { return refused("rejected", "start") }
         // One explicit click, one flow: a new start replaces any earlier flow in every tab.
         flows.removeAll()
         let flow = Flow(id: UUID().uuidString, tab: r.tabID, child: nil, site: origin, item: site.id,
@@ -235,10 +256,10 @@ actor SafariSignInFlows {
                         expires: now.addingTimeInterval(Self.lifetime))
         flows[flow.id] = flow
         var otp = false
-        if let provider = byID[resolution.providerItem], case .login(let login) = provider.content { otp = login.hasUsableOneTimeCode }
+        if let provider = resolution.providerItem.flatMap(find), case .login(let login) = provider.content { otp = login.hasUsableOneTimeCode }
         logger.info("Sign-in flow started")
         return try reply(["flow": flow.id, "provider": resolution.provider.rawValue, "otp": otp,
-                          "fills": resolution.provider.fillsCredentials, "expiresIn": Int(Self.lifetime)])
+                          "fills": resolution.fills, "expiresIn": Int(Self.lifetime)])
     }
 
     /// Asked by the extension right before it fills a released value: the flow must still be
@@ -246,13 +267,13 @@ actor SafariSignInFlows {
     /// from its bound tab and exact provider origin, for a step already released, with the
     /// provider login still eligible. Releases nothing; any failure ends the flow, and the
     /// extension then drops the value it holds instead of filling it.
-    private func check(_ r: SafariSignInRequest, byID: [String: VaultItem], collections: [OrgCollection],
+    private func check(_ r: SafariSignInRequest, find: (String) -> VaultItem?, collections: [OrgCollection],
                        generation: UInt64, now: Date) throws -> Data {
         guard let id = r.flow, let flow = flows[id] else { return refused("expired", "check") }
         guard flow.generation == generation, flow.expires > now else { flows[id] = nil; return refused("expired", "check") }
         guard r.tabID == flow.child ?? flow.tab, let origin = r.origin, flow.provider.origins.contains(origin),
               let step = r.step.flatMap(SafariSignInStep.init(rawValue:)), flow.used.contains(step),
-              let provider = byID[flow.providerItem], !provider.isDeleted, provider.reprompt == 0,
+              let provider = flow.providerItem.flatMap(find), !provider.isDeleted, provider.reprompt == 0,
               provider.canViewPassword(in: collections), case .login(let login) = provider.content,
               Self.provider(login.uris, matches: origin) else {
             flows[id] = nil
@@ -261,7 +282,7 @@ actor SafariSignInFlows {
         return try reply([:])
     }
 
-    private func step(_ r: SafariSignInRequest, byID: [String: VaultItem], collections: [OrgCollection], generation: UInt64,
+    private func step(_ r: SafariSignInRequest, find: (String) -> VaultItem?, collections: [OrgCollection], generation: UInt64,
                       now: Date, oneTimeCode: @Sendable (_ seed: String) async throws -> String) async throws -> Data {
         guard let id = r.flow, let flow = flows[id] else { return refused("expired", "step") }
         guard flow.generation == generation, flow.expires > now else { flows[id] = nil; return refused("expired", "step") }
@@ -272,7 +293,7 @@ actor SafariSignInFlows {
             return refused("rejected", "step")
         }
         // Re-read the provider login now: it may have been edited, re-prompted or deleted meanwhile.
-        guard let provider = byID[flow.providerItem], !provider.isDeleted, provider.reprompt == 0,
+        guard let provider = flow.providerItem.flatMap(find), !provider.isDeleted, provider.reprompt == 0,
               provider.canViewPassword(in: collections), case .login(let login) = provider.content,
               Self.provider(login.uris, matches: origin) else { flows[id] = nil; return refused("rejected", "step") }
         guard !flow.used.contains(step) else { flows[id] = nil; return refused("used", "step") }

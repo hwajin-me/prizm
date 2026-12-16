@@ -11,6 +11,8 @@ import Foundation
 nonisolated enum KeychainKey {
     static let activeUserId    = "bw.macos:activeUserId"
     static let deviceIdentifier = "bw.macos:deviceIdentifier"
+    /// JSON array of the user IDs signed in on this Mac (see `AccountRegistry`).
+    static let accounts        = "bw.macos:accounts"
 
     static func user(_ userId: String, _ name: String) -> String {
         "bw.macos:\(userId):\(name)"

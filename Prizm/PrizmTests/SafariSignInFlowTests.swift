@@ -72,7 +72,7 @@ final class SafariSignInFlowTests: XCTestCase {
     func testResolutionRequiresOneHopViewableProviderOnAllowlistedOrigin() {
         func resolve(_ list: [VaultItem]) -> Result<SafariSignInFlows.Resolution, SafariSignInRefusal> {
             let byID = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
-            return SafariSignInFlows.resolve(list[0], byID: byID, collections: [])
+            return SafariSignInFlows.resolve(list[0], find: { byID[$0] }, collections: [])
         }
         XCTAssertEqual(resolve(items()), .success(.init(providerItem: "google", provider: .google)))
         XCTAssertEqual(resolve(items(provider: login("google", uri: google, reprompt: 1))), .failure(.reprompt))
@@ -105,6 +105,26 @@ final class SafariSignInFlowTests: XCTestCase {
         XCTAssertEqual(resolve([login("site", uri: shop, signIn: "item:apple"), login("apple", uri: "https://appleid.apple.com")]),
                        .success(.init(providerItem: "apple", provider: .apple)))
         XCTAssertFalse(SafariSignInProvider.apple.fillsCredentials)
+        // Only a provider's name, or a provider without a fixed origin: press, never fill.
+        for (text, provider) in [("Okta", SafariSignInProvider.okta), ("Google", .google), ("카카오", .kakao), ("LinkedIn", .linkedin), ("PASS", .pass)] {
+            let resolved = resolve([login("site", uri: shop, password: nil, signIn: text)])
+            XCTAssertEqual(resolved, .success(.init(providerItem: nil, provider: provider)), text)
+        }
+        XCTAssertEqual(resolve([login("site", uri: shop, signIn: "My cousin’s account")]), .failure(.link))
+        XCTAssertEqual(resolve([login("site", uri: shop, signIn: "item:Okta"), login("Okta", uri: "https://corp.okta.com")]),
+                       .success(.init(providerItem: nil, provider: .okta)))
+    }
+
+    func testAPressOnlyFlowReleasesNothing() async throws {
+        let flows = SafariSignInFlows()
+        let list = [login("site", uri: shop, username: "ann", password: nil, signIn: "Google")]
+        let options = try await send(flows, ["action": "signInOptions", "tabID": 1, "origin": shop], items: list)
+        XCTAssertEqual((options["items"] as? [[String: Any]])?.first?["fills"] as? Bool, false)
+        let started = try await send(flows, ["action": "signInStart", "tabID": 1, "origin": shop, "itemID": "site"], items: list)
+        XCTAssertEqual(started["fills"] as? Bool, false)
+        let reply = try await send(flows, step(try XCTUnwrap(started["flow"] as? String), "username"), items: list)
+        XCTAssertEqual(reply["status"] as? String, "rejected")
+        XCTAssertNil(reply["fields"])
     }
 
     /// The starting site: same host or a saved parent; a sibling subdomain never starts a flow.

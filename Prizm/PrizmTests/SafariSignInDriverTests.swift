@@ -64,7 +64,9 @@ final class FakeSafari: SafariPageChannel {
         guard let content = page.page else { throw SafariPageChannelError.timeout }
         if name == SafariPageMessage.snapshot {
             page.sequence += 1
-            return content.json(document: page.document, sequence: page.sequence)
+            // As prizm-page.js answers: the snapshot is one value of the reply.
+            return ["status": .string("ok"), "isTop": .bool(true),
+                    "snapshot": .object(content.json(document: page.document, sequence: page.sequence))]
         }
         guard payload["document"]?.string == page.document, payload["sequence"]?.index == page.sequence else { return ["status": .string("stale")] }
         if name == SafariPageMessage.fill {
@@ -379,5 +381,41 @@ final class SafariSignInDriverTests: XCTestCase {
         status = await run(driver())
         XCTAssertEqual(status.code, "unknown")
         XCTAssertFalse(actions.contains { $0.hasPrefix("signInStep") })
+    }
+
+    /// An item that only names its provider: Prizm presses the button once and stops there.
+    func testAProviderWithoutALinkedLoginIsPressedAndHandedOver() async {
+        setUpSafari()
+        var presses = 0
+        var page = SignInPage(shop)
+        let button = page.control("Log in with Okta")
+        safari.open(1, url: shop + "/login", page: page).onPress[button] = { presses += 1 }
+        app = { [unowned self] request in
+            request["action"]?.string == "signInStart"
+                ? ["status": .string("ok"), "flow": .string("F1"), "provider": .string("okta"), "fills": .bool(false)] : self.defaultReply(request)
+        }
+        let status = await run(driver())
+        XCTAssertEqual(status.code, "handover")
+        XCTAssertEqual(presses, 1)
+        XCTAssertFalse(actions.contains { $0.hasPrefix("signInStep") })
+        XCTAssertFalse(safari.commands.contains { $0.name == SafariPageMessage.fill })
+        XCTAssertEqual(actions.last, "signInEnd:stopped")
+    }
+
+    /// Slack and X are providers themselves and also offer "Sign in with Google".
+    func testASiteThatIsAProviderCanStartWithAnotherOne() async {
+        setUpSafari()
+        var page = SignInPage("https://slack.com")
+        let button = page.control("Sign in with Google")
+        safari.open(1, url: "https://slack.com/signin", page: page).onPress[button] = { [unowned self] in self.identifierPage { } }
+        let started = await run(driver())
+        XCTAssertNotEqual(started.code, "rejected")
+        XCTAssertEqual(log.first { $0["action"]?.string == "signInStep" }?["origin"], .string(google))
+        // But never with itself.
+        setUpSafari()
+        safari.open(1, url: google + "/signin", page: SignInPage(google))
+        let own = await run(driver())
+        XCTAssertEqual(own.code, "rejected")
+        XCTAssertFalse(safari.commands.contains { $0.name == SafariPageMessage.press })
     }
 }

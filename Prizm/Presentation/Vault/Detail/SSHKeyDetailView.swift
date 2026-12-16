@@ -62,11 +62,8 @@ struct SSHKeyDetailView: View {
                     }
                 }
 
-                if !CustomFieldsSection.visibleFields(sshKey.customFields).isEmpty {
-                    NativeDetailSection("Custom Fields") {
-                        CustomFieldsSection(fields: sshKey.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
-                    }
-                }
+                // Ungrouped fields, then one section per custom field section.
+                CustomFieldGroupSections(fields: sshKey.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
             }
     }
 }

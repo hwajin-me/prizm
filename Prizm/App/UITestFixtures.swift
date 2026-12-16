@@ -18,6 +18,8 @@ enum UITestFixtures {
     /// RFC 6238 Appendix B secret "12345678901234567890" in base32.
     static let rfcSeed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 
+    /// With `--ui-test-sync`, stay on the sync progress screen (to look at its layout).
+    static var staysOnSync: Bool { CommandLine.arguments.contains("--ui-test-sync") }
     /// With `--ui-test-no-codes`, every sample item has no TOTP seed (to see the empty state).
     static var withoutSeeds: Bool { CommandLine.arguments.contains("--ui-test-no-codes") }
 
@@ -92,7 +94,8 @@ enum UITestFixtures {
             creationDate: Date(timeIntervalSince1970: 1_700_000_000),
             revisionDate: Date(timeIntervalSince1970: 1_700_000_000),
             content: .login(LoginContent(
-                username: "user-\(id)", password: "pw-\(id)", uris: [], totp: totp, notes: nil, customFields: []
+                username: "user-\(id)", password: "pw-\(id)", uris: [], totp: totp, notes: nil,
+                customFields: [CustomField(name: "Tags", value: id == "alpha" ? "Finance, Work/Clients" : "Work", type: .text, linkedId: nil)]
             ))
         )
     }

@@ -91,6 +91,7 @@ final class LockRaceTests: XCTestCase {
                                     source: .thisMac, truncated: false)]
         }
         func clear(itemID: String) async throws {}
+        func clear(accountID: String) async throws {}
         func clearAll() async throws {}
     }
 

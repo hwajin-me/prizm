@@ -48,11 +48,8 @@ struct CardDetailView: View {
                     }
                 }
 
-                if !CustomFieldsSection.visibleFields(card.customFields).isEmpty {
-                    NativeDetailSection("Custom Fields") {
-                        CustomFieldsSection(fields: card.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
-                    }
-                }
+                // Ungrouped fields, then one section per custom field section.
+                CustomFieldGroupSections(fields: card.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
             }
     }
 }

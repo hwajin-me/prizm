@@ -13,6 +13,9 @@ nonisolated struct SafariSignInOption: Equatable, Sendable {
     let ready: Bool
     /// A `SafariSignInMessages` code when not ready ("reprompt", "hidden", "uri", "chain", "link").
     let reason: String?
+    /// False: Prizm presses the site's button only, because the item has no provider login to
+    /// fill, or the provider has no page Prizm may fill.
+    var fills = true
 }
 
 /// What the popover shows. `text` holds no vault value.
@@ -79,6 +82,7 @@ final class SafariSignInDriver {
         let siteOrigin: String
         let expires: Date
         let otp: Bool
+        let fills: Bool
         var target: SafariTabID
         var child: SafariTabID?
         var reached = false
@@ -89,9 +93,9 @@ final class SafariSignInDriver {
         var knownTabs: Set<SafariTabID> = []
         var withheldSince: Date?
 
-        init(id: String, provider: SafariSignInProvider, siteTab: SafariTabID, siteOrigin: String, expires: Date, otp: Bool) {
+        init(id: String, provider: SafariSignInProvider, siteTab: SafariTabID, siteOrigin: String, expires: Date, otp: Bool, fills: Bool) {
             self.id = id; self.provider = provider; self.siteTab = siteTab; self.siteOrigin = siteOrigin
-            self.expires = expires; self.otp = otp; self.target = siteTab
+            self.expires = expires; self.otp = otp; self.fills = fills; self.target = siteTab
         }
     }
 
@@ -115,7 +119,8 @@ final class SafariSignInDriver {
             guard let row = row.object, let id = row["id"]?.string else { continue }
             let provider = row["provider"]?.string.flatMap(SafariSignInProvider.init(rawValue:))
             let ready = row["ready"]?.bool == true && provider != nil
-            result[id] = SafariSignInOption(provider: provider, ready: ready, reason: ready ? nil : row["reason"]?.string ?? "link")
+            result[id] = SafariSignInOption(provider: provider, ready: ready, reason: ready ? nil : row["reason"]?.string ?? "link",
+                                            fills: (row["fills"]?.bool ?? true) && provider?.fillsCredentials != false)
         }
         return result
     }
@@ -136,14 +141,15 @@ final class SafariSignInDriver {
             return publish("websiteAccess", nil, host: URLComponents(string: expected)?.host)
         }
         guard let siteOrigin = info.origin, siteOrigin == expected else { return publish("changed", nil) }
-        guard SafariSignInProvider.forOrigin(siteOrigin) == nil else { return publish("rejected", nil) }
         let reply = await request(["version": .number(1), "action": .string("signInStart"), "tabID": number(tab),
                                    "origin": .string(siteOrigin), "itemID": .string(itemID)])
         guard reply["status"]?.string == "ok" else {
             return generation == ticket ? publish(reply["status"]?.string ?? "rejected", nil) : publish("cancelled", nil)
         }
         guard generation == ticket, let id = reply["flow"]?.string, !id.isEmpty, id.utf8.count <= 64,
-              let provider = reply["provider"]?.string.flatMap(SafariSignInProvider.init(rawValue:)), self.flow == nil else {
+              let provider = reply["provider"]?.string.flatMap(SafariSignInProvider.init(rawValue:)), self.flow == nil,
+              // Signing in to the provider itself is an ordinary fill.
+              !provider.origins.contains(siteOrigin) else {
             // Cancelled, or another click began a flow, while this one awaited Prizm: end the
             // flow Prizm just opened so it holds nothing for the remaining two minutes.
             if let id = reply["flow"]?.string {
@@ -153,17 +159,20 @@ final class SafariSignInDriver {
             return generation == ticket ? publish("rejected", nil) : publish("cancelled", nil)
         }
         let flow = Flow(id: id, provider: provider, siteTab: tab, siteOrigin: siteOrigin,
-                        expires: now().addingTimeInterval(timing.lifetime), otp: reply["otp"]?.bool == true)
+                        expires: now().addingTimeInterval(timing.lifetime), otp: reply["otp"]?.bool == true,
+                        fills: (reply["fills"]?.bool ?? true) && provider.fillsCredentials)
         self.flow = flow
         publish("running", provider, active: true)
         flow.knownTabs = await allTabs()
         guard current(id) else { return status ?? publish("cancelled", provider) }
-        let pressed = await pressButton(flow)
+        let pressed = await pressButton(flow, path: info.url.path)
         guard current(id) else { return status ?? publish("cancelled", provider) }
         switch pressed {
-        case "apple":
-            // Sign in with Apple continues in Apple's frame or system sheet: Prizm's part ends here.
-            await stop(id, "apple", outcome: "stopped")
+        case "clicked" where !flow.fills:
+            // Apple's frame or system sheet, a company's own page, an app: Prizm's part ends here.
+            await stop(id, provider == .apple ? "apple" : "handover", outcome: "stopped")
+        case "frame" where !flow.fills:
+            await stop(id, "frameHandover", outcome: "stopped")
         case "clicked", "frame":
             flow.pressedAt = now()
             publish(pressed, provider, active: true)
@@ -184,19 +193,19 @@ final class SafariSignInDriver {
 
     // MARK: Site
 
-    private func pressButton(_ flow: Flow) async -> String {
+    private func pressButton(_ flow: Flow, path: String) async -> String {
         do {
             let reply = try await channel.send(SafariPageMessage.snapshot, SafariSnapshotRequest(controls: true).payload,
                                                to: flow.siteTab, expectedOrigin: flow.siteOrigin, timeout: timing.command)
             guard current(flow.id) else { return "cancelled" }
-            guard let snapshot = SafariPageSnapshot(json: reply), snapshot.isTop, snapshot.scriptOrigin == flow.siteOrigin else { return "changed" }
-            switch SafariSignInRules.findButton(snapshot, provider: flow.provider, siteOrigin: flow.siteOrigin) {
+            guard let snapshot = Self.snapshot(reply), snapshot.isTop, snapshot.scriptOrigin == flow.siteOrigin else { return "changed" }
+            switch SafariSignInRules.findButton(snapshot, provider: flow.provider, siteOrigin: flow.siteOrigin, path: path) {
             case .press(let element):
                 let command = SafariPressCommand(document: snapshot.document, sequence: snapshot.sequence, element: element)
                 let result = try await channel.send(SafariPageMessage.press, command.payload, to: flow.siteTab,
                                                     expectedOrigin: flow.siteOrigin, timeout: timing.command)
                 guard SafariCommandResult(json: result)?.status == "ok" else { return "changed" }
-                return flow.provider == .apple ? "apple" : "clicked"
+                return "clicked"
             case .ambiguous: return "ambiguous"
             case .none: return "none"
             case .signup: return "signup"
@@ -208,6 +217,11 @@ final class SafariSignInDriver {
         } catch {
             return "changed"
         }
+    }
+
+    /// The script answers `{status, snapshot: {…}}`.
+    private static func snapshot(_ reply: [String: SafariJSON]) -> SafariPageSnapshot? {
+        reply["snapshot"]?.object.flatMap(SafariPageSnapshot.init(json:))
     }
 
     // MARK: Provider pages
@@ -294,7 +308,7 @@ final class SafariSignInDriver {
     private func round(_ flow: Flow, tab: SafariTabID, origin: String, url: URL) async -> Bool {
         let id = flow.id
         func live() -> Bool { current(id) && flow.target == tab }
-        guard flow.provider.fillsCredentials else { await stop(id, "apple", outcome: "stopped"); return true }
+        guard flow.fills else { await stop(id, "apple", outcome: "stopped"); return true }
         // A provider URL that names where it returns must name the starting site.
         guard SafariSignInRules.returnsTo(url, siteOrigin: flow.siteOrigin) else { await stop(id, "wrongSite", outcome: "stopped"); return true }
         let inspected: (snapshot: SafariPageSnapshot, view: SafariSignInView)?
@@ -402,7 +416,7 @@ final class SafariSignInDriver {
                                                to: tab, expectedOrigin: origin, timeout: timing.command)
             guard current(flow.id), flow.target == tab else { throw CancellationError() }
             // Top frame only; the script's origin claim must agree with Safari's.
-            guard let snapshot = SafariPageSnapshot(json: reply), snapshot.isTop, snapshot.scriptOrigin == origin else { throw SafariPageChannelError.malformedReply }
+            guard let snapshot = Self.snapshot(reply), snapshot.isTop, snapshot.scriptOrigin == origin else { throw SafariPageChannelError.malformedReply }
             // A cut-off snapshot may miss a consent button or an error: never act on it.
             let view = snapshot.truncated ? SafariSignInView(state: .unknown, signature: "truncated")
                                           : SafariSignInRules.classify(snapshot, path: info.url.path)

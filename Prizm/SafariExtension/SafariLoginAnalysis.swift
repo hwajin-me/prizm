@@ -6,11 +6,11 @@ nonisolated extension SafariPageAnalysis {
 
     enum PasswordRole: Equatable, Sendable { case current, new, confirm }
 
-    private static let confirmRole = Pattern(#"confirm|repeat|retype|re.?enter|again|verify|확인|재입력|다시|確認|再入力|もう一度|确认|wiederhol|bestätig|confirmer|confirmation|répéte|repetir|confirmar"#)
-    private static let currentRole = Pattern(#"current|\bold\b|\bold.?pass|old_pass|existing|현재|기존|現在|古い|当前|aktuell|\balt\b|actuel|ancien"#)
-    private static let newRole = Pattern(#"\bnew|new.?pass|create|choose|set.?password|sign.?up|register|새|신규|新しい|新規|新|\bneu|nouveau|nuevo|crear"#)
+    private static let confirmRole = Pattern(#"confirm|repeat|retype|re.?enter|again|verify|확인|재입력|다시|確認|再入力|もう一度|确认|再次|wiederhol|bestätig|confirmer|confirmation|répéte|repetir|repit|repet|confirmar|confirme|conferma|ripeti"#)
+    private static let currentRole = Pattern(#"current|\bold\b|\bold.?pass|old_pass|existing|현재|기존|現在|古い|当前|原密码|旧密码|aktuell|\balt(?:es)?\b|actuel|ancien|actual|atual|attuale|vecchia"#)
+    private static let newRole = Pattern(#"\bnew|new.?pass|create|choose|set.?password|sign.?up|register|새|신규|新しい|新規|新|\bneu|nouveau|nuev[oa]|crear|crie|\bnov[ao]\b|nuova"#)
 
-    /// Role of a password box from its autocomplete tokens and hints (en/ko/ja/zh/de/fr/es).
+    /// Role of a password box from its autocomplete tokens and hints (en/ko/ja/zh/de/fr/es/pt/it).
     static func passwordRole(autocomplete: String, hint: String) -> PasswordRole? {
         let tokens = autocomplete.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let text = normalized(hint)
@@ -34,17 +34,21 @@ nonisolated extension SafariPageAnalysis {
         }
     }
 
-    /// Every usable password box with its form and role, and the form's username box.
+    /// Every usable password box with its form and role, and the form's username box. Masked
+    /// boxes for something else (security codes, ID numbers, PINs) are no passwords.
     static func passwordForms(_ snapshot: SafariPageSnapshot) -> [PasswordForm] {
         var order: [Int?] = []
         var forms: [Int?: PasswordForm] = [:]
-        for field in snapshot.fields where field.tag == "input" && usable(field, viewport: snapshot.viewport) {
+        let roles: [String: PasswordRole] = ["current-password": .current, "new-password": .new, "confirm-password": .confirm]
+        for match in matches(snapshot) where match.field.tag == "input" {
+            let field = match.field
             if forms[field.form] == nil { order.append(field.form); forms[field.form] = PasswordForm(form: field.form) }
             if field.type == "password" {
-                forms[field.form]?.passwords.append((field, passwordRole(autocomplete: field.autocomplete, hint: field.hint)))
+                guard let role = match.role.flatMap({ roles[$0] }) else { continue }
+                forms[field.form]?.passwords.append((field: field, role: PasswordRole?.some(role)))
                 if inView(field.rect, viewport: snapshot.viewport) { forms[field.form]?.visible = true }
             } else if forms[field.form]?.user == nil, ["text", "email", "tel", ""].contains(field.type),
-                      ["username", "email"].contains(key(for: field) ?? "") {
+                      ["username", "email"].contains(match.role ?? "") {
                 forms[field.form]?.user = field
             }
         }

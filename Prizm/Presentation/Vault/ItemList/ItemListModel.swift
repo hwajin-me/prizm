@@ -31,7 +31,8 @@ nonisolated struct ItemListRow: Identifiable, Equatable {
     let item: VaultItem
     let subtitle: String?
     let orgName: String?
-    /// Custom icon from item metadata (uploaded image, HTTPS URL or SF Symbol).
+    /// Custom icon from item metadata (uploaded image, HTTPS URL or SF Symbol), else an
+    /// attachment named `icon.png`, `icon.webp`, `icon.svg`… (`ItemIconAttachment`).
     let customIcon: ItemMetadata.Icon?
     /// Template or type symbol, used when there is no favicon or custom icon.
     let symbol: String
@@ -57,7 +58,7 @@ nonisolated struct ItemListRow: Identifiable, Equatable {
         let metadata = ItemMetadata(fields: item.metadataFields, configuration: configuration)
         let template = item.template(configuration: configuration)
         self.hasTemplate = template != nil
-        self.customIcon = metadata.icon
+        self.customIcon = ItemIconAttachment.icon(metadata: metadata.icon, attachments: item.attachments)
         self.type = item.displayType
         self.symbol = template?.symbol ?? item.displayType.sfSymbol
         self.host = item.primaryHost
@@ -512,18 +513,19 @@ nonisolated struct ItemPermissions: Equatable {
 /// Words the search understands besides plain text (see `VaultSearchQuery`), for help text,
 /// suggestions and highlighting.
 nonisolated enum SearchOperators {
-    static let keys: Set<String> = ["type", "folder", "url", "user", "has", "is"]
+    static let keys: Set<String> = ["type", "folder", "url", "user", "tag", "has", "is"]
 
     static let help = """
         Searches names, usernames, websites, notes and fields. Narrow with type:login, \
-        folder:Work, url:example.com, user:alice, has:otp, has:passkey, has:attachment, \
-        is:favorite or is:shared. Put a phrase in quotes.
+        folder:Work, url:example.com, user:alice, tag:Work (and tags under it), has:otp, \
+        has:passkey, has:attachment, is:favorite or is:shared. Put a phrase in quotes.
         """
 
     /// Short lines for menus, which do not wrap.
     static let helpLines = [
         "type:login  type:card  type:note",
         "folder:Work  url:example.com  user:alice",
+        "tag:Work  tag:Work/Clients  tag:\"Two Words\"",
         "has:otp  has:passkey  has:attachment",
         "is:favorite  is:shared  \"exact phrase\"",
     ]
@@ -546,20 +548,29 @@ nonisolated enum SearchOperators {
     ]
 
     /// Completions for the word being typed. Nothing is suggested for plain words, so typing a
-    /// name never shows a menu; `folder:` offers folder names without spaces.
-    static func suggestions(for query: String, folderNames: [String], limit: Int = 8) -> [Suggestion] {
+    /// name never shows a menu; `folder:` offers folder names without spaces, `tag:` offers
+    /// tags (quoted when they contain spaces).
+    static func suggestions(for query: String, folderNames: [String], tagNames: [String] = [],
+                            limit: Int = 8) -> [Suggestion] {
         let prefixEnd = query.lastIndex(where: \.isWhitespace).map { query.index(after: $0) } ?? query.startIndex
         let head = String(query[..<prefixEnd])
         let word = query[prefixEnd...].lowercased()
         guard !word.isEmpty else { return [] }
         let folderTokens = folderNames.filter { !$0.contains(where: \.isWhitespace) && !$0.isEmpty }
             .map { (token: "folder:\($0)", title: "In \($0)", symbol: "folder") }
-        let candidates = fixed + folderTokens
+        let tagTokens = tagNames.filter { !$0.isEmpty }.map { tag in
+            (token: tag.contains(where: \.isWhitespace) ? "tag:\"\(tag)\"" : "tag:\(tag)", title: "Tagged \(tag)", symbol: "tag")
+        }
+        let candidates = fixed + folderTokens + tagTokens
         // A bare word only completes once it is clearly an operator ("ty", "has", "is:").
         let isOperatorWord = word.contains(":") || keys.contains { $0.hasPrefix(word) && word.count >= 2 }
         guard isOperatorWord else { return [] }
         return candidates
-            .filter { $0.token.lowercased().hasPrefix(word) && $0.token.lowercased() != word }
+            .filter { candidate in
+                // Quotes are ignored while matching, so "tag:h" finds tag:"Home Stuff".
+                let token = candidate.token.lowercased().replacingOccurrences(of: "\"", with: "")
+                return token.hasPrefix(word.replacingOccurrences(of: "\"", with: "")) && candidate.token.lowercased() != word
+            }
             .prefix(limit)
             .map { Suggestion(completion: head + $0.token + " ", title: $0.title, symbol: $0.symbol) }
     }

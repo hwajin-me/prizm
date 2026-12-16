@@ -10,6 +10,8 @@ struct ItemMetadataEditSection: View {
     var isCreating = false
     @State private var signInSearch = ""
     @State private var relatedSearch = ""
+    @State private var tagInput = ""
+    @FocusState private var tagInputFocused: Bool
 
     /// A feature's value as the editor shows it: read under the configured, earlier or default
     /// name, written under the configured name (Settings > Custom Fields).
@@ -40,16 +42,74 @@ struct ItemMetadataEditSection: View {
         // One read per render: the configuration sits behind a lock.
         let configuration = FieldIntegrations.current
         let visible = Self.visibleFeatures(configuration)
-        if !visible.isEmpty {
-            Section("Item Metadata") {
-                VStack(alignment: .leading, spacing: Spacing.headerGap) {
-                    if visible.contains(.signIn) { signInControls(configuration) }
-                    if visible.contains(.icon) { iconControls(configuration) }
-                    if visible.contains(.related) { relatedControls(configuration) }
+        // Always shown: tags need no feature switch.
+        Section("Item Metadata") {
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                tagControls()
+                if visible.contains(.signIn) { signInControls(configuration) }
+                if visible.contains(.icon) { iconControls(configuration) }
+                if visible.contains(.related) { relatedControls(configuration) }
+            }
+            .font(Typography.fieldValue)
+        }
+    }
+
+    // MARK: Tags
+
+    /// The item's tags, read and written only through `ItemTags`, which owns their field.
+    private var tags: [String] { ItemTags.tags(in: fields.map(\.customField)) }
+
+    private func setTags(_ tags: [String]) {
+        let updated = ItemTags.setting(tags, in: fields.map(\.customField)).map(DraftCustomField.init)
+        if updated != fields { fields = updated }
+    }
+
+    /// Tokens typed so far: split on commas and new lines, trimmed, without empty ones and
+    /// without tags the item already has (case-insensitive).
+    static func adding(_ input: String, to tags: [String]) -> [String] {
+        var result = tags
+        var seen = Set(tags.map { $0.lowercased() })
+        for part in input.split(whereSeparator: { $0 == "," || $0.isNewline }) {
+            let tag = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tag.isEmpty, seen.insert(tag.lowercased()).inserted else { continue }
+            result.append(tag)
+        }
+        return result
+    }
+
+    /// A token field: each tag is a removable token; typing a comma or pressing Return turns
+    /// the text into tokens, and Delete in an empty box removes the last one.
+    @ViewBuilder
+    private func tagControls() -> some View {
+        let current = tags
+        Text("Tags").font(Typography.fieldLabel).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+        if !current.isEmpty {
+            DetailTagLayout {
+                ForEach(current, id: \.self) { tag in
+                    ItemTag(title: tag, remove: { setTags(current.filter { $0 != tag }) })
                 }
-                .font(Typography.fieldValue)
             }
         }
+        TextField("Add tags", text: $tagInput, prompt: Text("Add tags, separated by commas"))
+                .focused($tagInputFocused)
+                .accessibilityLabel("Add tags")
+                .accessibilityHint("Type a tag and press Return. Separate several with commas.")
+                .onSubmit(commitTags)
+                .onChange(of: tagInput) { if tagInput.contains(",") { commitTags() } }
+                .onKeyPress(.delete) {
+                    guard tagInput.isEmpty, let last = current.last else { return .ignored }
+                    setTags(Array(current.dropLast()))
+                    AccessibilityNotification.Announcement("Removed tag \(last)").post()
+                    return .handled
+                }
+    }
+
+    private func commitTags() {
+        let current = tags
+        let updated = Self.adding(tagInput, to: current)
+        tagInput = ""
+        if updated != current { setTags(updated) }
+        tagInputFocused = true
     }
 
     @ViewBuilder

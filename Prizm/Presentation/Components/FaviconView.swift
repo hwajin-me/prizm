@@ -30,6 +30,7 @@ struct FaviconView: View {
                     .resizable()
                     .interpolation(.medium)
                     .scaledToFit()
+                    .iconTile(size: size)
             } else if let monogram {
                 MonogramTile(monogram: monogram, size: size)
             } else {

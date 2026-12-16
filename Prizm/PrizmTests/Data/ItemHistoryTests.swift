@@ -315,11 +315,48 @@ final class ItemHistoryTests: XCTestCase {
         let (otherAccount, _) = await makeStore(account: "account-2")
         let foreign = try await otherAccount.changes(for: "c")
         XCTAssertTrue(foreign.isEmpty, "Another account never sees this history")
+        // Several accounts can be signed in: opening account 2 keeps account 1's history.
         let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertFalse(remaining.contains(ItemHistoryRepositoryImpl.directoryName(for: "account-1")))
+        XCTAssertTrue(remaining.contains(ItemHistoryRepositoryImpl.directoryName(for: "account-1")))
 
         try await otherAccount.clearAll()
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testOpeningAccountBKeepsAccountAHistory() async throws {
+        let (accountA, _) = await makeStore(account: "account-a")
+        await accountA.record([ItemRevisionPair(old: Self.login("a"), new: Self.login("a", password: "new", revision: 1))],
+                              source: .thisMac, collections: [])
+        let (accountB, _) = await makeStore(account: "account-b")
+        await accountB.record([ItemRevisionPair(old: Self.login("b"), new: Self.login("b", password: "new", revision: 1))],
+                              source: .thisMac, collections: [])
+        let historyB = try await accountB.changes(for: "b")
+        XCTAssertEqual(historyB.count, 1)
+
+        // Back to account A (a fresh store, as after switching): its history is intact.
+        let (reopenedA, _) = await makeStore(account: "account-a")
+        let historyA = try await reopenedA.changes(for: "a")
+        XCTAssertEqual(historyA.count, 1)
+        XCTAssertEqual(historyA.first?.oldValue, "old-secret")
+    }
+
+    func testClearingOneAccountKeepsTheOthers() async throws {
+        let (accountA, _) = await makeStore(account: "account-a")
+        await accountA.record([ItemRevisionPair(old: Self.login("a"), new: Self.login("a", password: "new", revision: 1))],
+                              source: .thisMac, collections: [])
+        let (accountB, _) = await makeStore(account: "account-b")
+        await accountB.record([ItemRevisionPair(old: Self.login("b"), new: Self.login("b", password: "new", revision: 1))],
+                              source: .thisMac, collections: [])
+
+        // Signing out account A while B is active.
+        try await accountB.clear(accountID: "account-a")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(entries.contains(ItemHistoryRepositoryImpl.directoryName(for: "account-a")))
+        let keptB = try await accountB.changes(for: "b")
+        XCTAssertEqual(keptB.count, 1)
+        let (reopenedA, _) = await makeStore(account: "account-a")
+        let clearedA = try await reopenedA.changes(for: "a")
+        XCTAssertTrue(clearedA.isEmpty)
     }
 
     func testSyncRecordsOnlyChangedRevisionsFromOtherDevices() async throws {

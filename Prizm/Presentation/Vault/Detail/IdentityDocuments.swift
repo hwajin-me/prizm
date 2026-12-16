@@ -96,7 +96,7 @@ struct DocumentExpiryRow: View {
         Label(expiry.text(), systemImage: expiry.symbol)
             .font(Typography.fieldLabel)
             .foregroundStyle(tint)
-            .padding(.vertical, Spacing.rowVertical)
+            .padding(.vertical, Spacing.formRowVertical)
             .accessibilityLabel(expiry.text())
     }
 

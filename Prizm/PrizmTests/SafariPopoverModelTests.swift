@@ -12,6 +12,9 @@ private final class FakePage: SafariFrameChannel {
     var snapshotsWithoutForm = 0
     /// Answers for the next fills; "ok" once used up.
     var fillStatuses: [String] = []
+    /// Replaces the login form; `typed` is what its user name box holds.
+    var content: SignInPage?
+    var typed = ""
     private(set) var snapshots = 0
     private(set) var fills: [[String: SafariJSON]] = []
     let tab = SafariTabID(rawValue: 7)
@@ -30,10 +33,13 @@ private final class FakePage: SafariFrameChannel {
             if snapshotTimesOut { throw SafariPageChannelError.timeout }
             snapshots += 1
             onSnapshot?()
+            if let content { return ["snapshot": .object(content.json())] }
             return ["snapshot": Self.loginSnapshot(origin: info?.origin ?? "", form: snapshots > snapshotsWithoutForm)]
         case SafariPageMessage.fill:
             fills.append(payload)
             return ["status": .string(fillStatuses.isEmpty ? "ok" : fillStatuses.removeFirst())]
+        case SafariPageMessage.readLogin where content != nil:
+            return ["status": .string("ok"), "values": .array([.string(typed)])]
         default:
             throw SafariPageChannelError.malformedReply
         }
@@ -72,6 +78,9 @@ private final class FakeApp: @unchecked Sendable {
     /// Never answers; ends only when the request is cancelled.
     var hangs = false
     var rows: [[String: Any]] = [["id": "a", "title": "Shop", "requestID": "r1"]]
+    /// Rows for one kind instead of `rows`.
+    var rowsByKind: [String: [[String: Any]]] = [:]
+    var kinds: [String] { lock.withLock { log.compactMap { $0["kind"] as? String } } }
 
     var actions: [String] { lock.withLock { log.compactMap { $0["action"] as? String } } }
     var requestIDs: [String] { lock.withLock { log.compactMap { $0["requestID"] as? String } } }
@@ -88,7 +97,7 @@ private final class FakeApp: @unchecked Sendable {
                 log.append(request)
                 if action == "summaries" { listings += 1 }
                 let status = statuses[action]?.isEmpty == false ? statuses[action]?.removeFirst() : nil
-                return (self.failure ?? failures[action], status, self.rows, listings)
+                return (self.failure ?? failures[action], status, rowsByKind[request["kind"] as? String ?? ""] ?? self.rows, listings)
             }
             if hangs { try await Task.sleep(for: .seconds(60)) }
             if let failure { throw failure }
@@ -380,5 +389,126 @@ final class SafariPopoverModelTests: XCTestCase {
         await model.refresh()
         XCTAssertEqual(model.phase, .bridgeFailed)
         model.close()
+    }
+
+    // MARK: - What the page asks for
+
+    private let shop = "https://shop.test"
+
+    func testACheckoutListsCardsThenAddressesAndFillsEachUnderItsOwnKind() async throws {
+        page = FakePage()
+        var checkout = SignInPage(shop)
+        checkout.field("text", autocomplete: "cc-number")
+        checkout.field("text", autocomplete: "cc-csc")
+        checkout.field("text", autocomplete: "address-line1")
+        page.content = checkout
+        app = FakeApp()
+        app.rowsByKind = ["card": [["id": "visa", "title": "Visa", "last4": "1111"]], "identity": [["id": "home", "title": "Home"]]]
+        let model = makeModel()
+        await model.open()
+        XCTAssertEqual(model.kind, .card)
+        XCTAssertEqual(model.rows.map(\.itemID), ["visa", "home"])
+        XCTAssertEqual(model.rows.map(\.kind), [.card, .identity])
+        await model.choose(try XCTUnwrap(model.rows.last))
+        XCTAssertEqual(app.kinds.last, "identity", "The address goes through its own grant")
+        XCTAssertEqual(app.actions.last, "fill")
+        // The next opening asks for the right kind at once.
+        model.close()
+        let before = app.kinds.count
+        await model.open()
+        XCTAssertEqual(Array(app.kinds.dropFirst(before)), ["card", "identity"])
+    }
+
+    func testASignUpFormSuggestsANewPassword() async {
+        page = FakePage()
+        var form = SignInPage(shop)
+        form.field("email", autocomplete: "email")
+        form.field("password", autocomplete: "new-password")
+        page.content = form
+        let model = makeModel()
+        await model.open()
+        XCTAssertTrue(model.suggestsNewPassword)
+    }
+
+    func testTheUserNameTypedOnThePageNarrowsTheListVisibly() async {
+        page = FakePage()
+        var form = SignInPage(shop)
+        form.field("text", autocomplete: "username", hasValue: true)
+        form.field("password", autocomplete: "current-password")
+        page.content = form
+        page.typed = " bob "
+        app = FakeApp()
+        app.rows = [["id": "a", "title": "Shop", "subtitle": "ann@shop.test"], ["id": "b", "title": "Shop 2", "subtitle": "bob@shop.test"]]
+        let model = makeModel()
+        await model.open()
+        await model.searchSettled()
+        XCTAssertEqual(model.search, "bob")
+        XCTAssertEqual(model.visibleRows.map(\.id), ["b"])
+        model.search = ""
+        XCTAssertEqual(model.visibleRows.map(\.id), ["a", "b"])
+        // Nothing typed there reaches Prizm, and an unknown name hides nothing.
+        XCTAssertEqual(Set(app.actions), ["summaries"])
+        page.typed = "carol"
+        model.close()
+        await model.open()
+        XCTAssertEqual(model.search, "")
+    }
+
+    func testPasskeysAreExplainedAboveTheListWhenThePageTakesOne() async {
+        page = FakePage()
+        var form = SignInPage(shop)
+        form.field("text", autocomplete: "username webauthn")
+        form.field("password", autocomplete: "current-password")
+        page.content = form
+        app = FakeApp()
+        app.rows = [["id": "a", "title": "Plain"], ["id": "b", "title": "Keyed", "passkey": true]]
+        let model = makeModel()
+        await model.open()
+        XCTAssertEqual(model.passkeyRows.map(\.id), ["b"])
+        XCTAssertEqual(model.rows.map(\.id), ["a", "b"], "Both stay in the list for their passwords")
+        XCTAssertTrue(page.fills.isEmpty)
+    }
+
+    func testALockedStateShowsAtOnceWhenReopened() async {
+        app = FakeApp()
+        app.statuses = ["summaries": ["locked"]]
+        let model = makeModel()
+        await model.open()
+        XCTAssertEqual(model.phase, .locked)
+        model.close()
+        XCTAssertEqual(model.phase, .loading)
+        app.hangs = true
+        let opening = Task { await model.open() }
+        for _ in 0..<500 where app.actions.count < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(model.rows.isEmpty, "No item is shown from memory")
+        model.close()
+        await opening.value
+    }
+
+    // MARK: - Search
+
+    func testSearchCoversTitleUserHostAndTagsWithInitialConsonants() async {
+        app = FakeApp()
+        app.rows = [["id": "bank", "title": "국민은행", "subtitle": "ann"], ["id": "mail", "title": "Mail", "subtitle": "bob", "keywords": ["mail.shop.test", "Work"]],
+                    ["id": "cafe", "title": "Café", "subtitle": "carol"]]
+        let model = makeModel()
+        await model.refresh()
+        for (query, expected) in [("ㄱㅁ", ["bank"]), ("국ㅁ", ["bank"]), ("각ㅁ", []), ("BOB", ["mail"]), ("mail.shop", ["mail"]), ("work", ["mail"]),
+                                  ("cafe", ["cafe"]), ("mail work", ["mail"]), ("mail ann", []), ("  ", ["bank", "mail", "cafe"])] as [(String, [String])] {
+            model.search = query
+            await model.searchSettled()
+            XCTAssertEqual(model.visibleRows.map(\.id), expected, query)
+        }
+    }
+
+    func testOnlyTheNewestSearchIsShown() async {
+        app = FakeApp()
+        app.rows = (0..<100).map { ["id": "\($0)", "title": "Item \($0)"] }
+        let model = makeModel()
+        await model.refresh()
+        for text in ["1", "2", "Item 42"] { model.search = text }
+        await model.searchSettled()
+        XCTAssertEqual(model.visibleRows.map(\.id), ["42"])
     }
 }

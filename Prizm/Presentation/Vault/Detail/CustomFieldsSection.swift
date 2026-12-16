@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 // MARK: - CustomFieldsSection
 
@@ -15,20 +16,60 @@ struct CustomFieldsSection: View {
     let itemId: String
     /// The item's content, to resolve linked fields. Nil shows only the link target's name.
     var content: ItemContent? = nil
+    /// The fields to render (one section's); nil renders every visible field of `fields`.
+    var shown: [CustomField]? = nil
     let onCopy: (String) -> Void
 
-    /// Fields the custom field list shows: not read by an enabled feature (Settings > Custom
-    /// Fields) and not shown by the item's template section. Parses once, not per field.
-    static func visibleFields(_ fields: [CustomField],
-                              configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [CustomField] {
+    /// Positions of the fields the custom field list shows: not read by an enabled feature
+    /// (Settings > Custom Fields), not the sections field, and not shown by the item's
+    /// template section. Parses once, not per field.
+    static func visibleIndices(_ fields: [CustomField],
+                               configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [Int] {
         let template = ItemTemplate.parse(fields, configuration: configuration)
-        return ItemMetadata.unreservedFields(fields, configuration: configuration).filter {
-            !(template?.hides($0.name, configuration: configuration) ?? false)
+        let reserved = ItemMetadata.reservedIndices(in: fields, configuration: configuration)
+        return fields.indices.filter {
+            // Tags show as labels in the header, not as a field.
+            !reserved.contains($0) && !ItemTags.isTagField(fields[$0])
+                && !(template?.hides(fields[$0].name, configuration: configuration) ?? false)
         }
     }
 
+    static func visibleFields(_ fields: [CustomField],
+                              configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [CustomField] {
+        visibleIndices(fields, configuration: configuration).map { fields[$0] }
+    }
+
+    /// One detail section of custom fields.
+    struct FieldGroup: Identifiable, Equatable {
+        /// Nil for the ungrouped "Custom Fields" section, else the section's saved position.
+        let section: Int?
+        let title: String
+        let fields: [CustomField]
+        var id: String { section.map { "section-\($0)" } ?? "ungrouped" }
+    }
+
+    /// Ungrouped fields under "Custom Fields" first, then each section that has a visible
+    /// field, in saved order (`CustomFieldSections`). Unreadable sections leave every field
+    /// ungrouped; `problem` says why.
+    static func groups(_ fields: [CustomField], configuration: FieldIntegrationSettings = FieldIntegrations.current)
+        -> (groups: [FieldGroup], problem: CustomFieldSections.ReadProblem?) {
+        let visible = visibleIndices(fields, configuration: configuration)
+        let layout = CustomFieldSections.layout(fields)
+        var result: [FieldGroup] = []
+        let ungrouped = layout.positions(in: nil, among: visible)
+        if !ungrouped.isEmpty { result.append(FieldGroup(section: nil, title: "Custom Fields", fields: ungrouped.map { fields[$0] })) }
+        for (index, name) in layout.names.enumerated() {
+            let members = layout.positions(in: index, among: visible)
+            guard !members.isEmpty else { continue }
+            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(FieldGroup(section: index, title: title.isEmpty ? CustomFieldSections.untitledName : title,
+                                fields: members.map { fields[$0] }))
+        }
+        return (result, layout.problem)
+    }
+
     var body: some View {
-        let visibleFields = Self.visibleFields(fields)
+        let visibleFields = shown ?? Self.visibleFields(fields)
         if !visibleFields.isEmpty {
             ForEach(visibleFields.indices, id: \.self) { index in
                 let field = visibleFields[index]
@@ -59,12 +100,20 @@ struct CustomFieldsSection: View {
 
         case .boolean:
             // Read-only: a value with a symbol, not a control that does nothing when clicked.
-            LabeledContent(field.name) {
-                Label(field.value == "true" ? "Yes" : "No",
-                      systemImage: field.value == "true" ? "checkmark.square.fill" : "square")
+            // Label above the value, as `FieldRowView` lays out every other row.
+            HStack {
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    Text(field.name)
+                        .font(Typography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                    Label(field.value == "true" ? "Yes" : "No",
+                          systemImage: field.value == "true" ? "checkmark.square.fill" : "square")
+                        .font(Typography.fieldValue)
+                }
+                Spacer()
             }
-            .font(Typography.fieldValue)
-            .padding(.vertical, Spacing.rowVertical)
+            .padding(.vertical, Spacing.formRowVertical)
+            .accessibilityElement(children: .combine)
 
         case .linked:
             if let content, let linked = field.linkedId {
@@ -92,7 +141,39 @@ struct CustomFieldsSection: View {
             }
             Spacer()
         }
-        .padding(.vertical, Spacing.rowVertical)
+        .padding(.vertical, Spacing.formRowVertical)
+    }
+}
+
+/// The item's custom fields as detail sections: "Custom Fields" for the ungrouped ones, then
+/// one section per custom field section, titled with its name, in saved order. Emits nothing
+/// when no custom field is visible.
+struct CustomFieldGroupSections: View {
+    let fields: [CustomField]
+    let itemId: String
+    var content: ItemContent? = nil
+    let onCopy: (String) -> Void
+
+    private static let logger = Logger(subsystem: "com.prizm", category: "CustomFieldSections")
+    /// Items whose unreadable sections were already logged in this run (no log per render).
+    @MainActor private static var reported: Set<String> = []
+
+    var body: some View {
+        let grouped = CustomFieldsSection.groups(fields)
+        ForEach(grouped.groups) { group in
+            NativeDetailSection(group.title) {
+                CustomFieldsSection(fields: fields, itemId: itemId, content: content, shown: group.fields, onCopy: onCopy)
+            }
+        }
+        .onAppear { Self.report(grouped.problem, itemId: itemId) }
+    }
+
+    private static func report(_ problem: CustomFieldSections.ReadProblem?, itemId: String) {
+        guard let problem else { return }
+        if reported.count > 500 { reported.removeAll() }
+        guard reported.insert(itemId).inserted else { return }
+        // The reason only: neither the field's value nor the item's name is logged.
+        logger.error("Custom field sections unreadable, showing fields ungrouped: \(String(describing: problem), privacy: .public)")
     }
 }
 

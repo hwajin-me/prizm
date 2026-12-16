@@ -58,6 +58,8 @@ protocol ItemHistoryRepository: AnyObject, Sendable {
     func changes(for itemID: String) async throws -> [ItemFieldChange]
     /// Forgets one item's history.
     func clear(itemID: String) async throws
+    /// Deletes one account's history; other accounts on this Mac keep theirs.
+    func clear(accountID: String) async throws
     /// Deletes all history on this Mac, for every account.
     func clearAll() async throws
 }

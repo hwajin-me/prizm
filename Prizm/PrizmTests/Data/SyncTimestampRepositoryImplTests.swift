@@ -30,6 +30,14 @@ final class SyncTimestampRepositoryImplTests: XCTestCase {
         XCTAssertNil(sut.lastSyncDate)
     }
 
+    func testClearOneEmailKeepsTheOtherAccounts() {
+        makeSUT().recordSuccessfulSync()
+        makeSUT(email: "bob@example.com").recordSuccessfulSync()
+        SyncTimestampRepositoryImpl.clear(email: "Alice@Example.com", in: defaults)
+        XCTAssertNil(makeSUT().lastSyncDate)
+        XCTAssertNotNil(makeSUT(email: "bob@example.com").lastSyncDate)
+    }
+
     func testClearAllRemovesEveryAccountAndNothingElse() {
         makeSUT().recordSuccessfulSync()
         makeSUT(email: "bob@example.com").recordSuccessfulSync()

@@ -8,11 +8,12 @@ import SwiftUI
 /// The sidebar is always visible, even when a category is empty.
 struct SidebarView: View {
     @Binding var selection: SidebarSelection?
-    private static let sidebarSections: [SidebarSection] = [.menu, .types, .folders, .organizations, .send, .trash]
+    private static let sidebarSections: [SidebarSection] = [.menu, .types, .folders, .tags, .organizations, .send, .trash]
     let itemCounts: [SidebarSelection: Int]
     /// Passed through to the Sends section, which observes it itself. Not observed here, so a
     /// search keystroke does not redraw the whole sidebar.
-    let sendViewModel: VaultBrowserViewModel
+    /// Also the source of tags and of the categories Settings hides.
+    @ObservedObject var sendViewModel: VaultBrowserViewModel
     let onCreateSend: () -> Void
     let folders: [Folder]
     var organizations: [Organization] = []
@@ -39,7 +40,12 @@ struct SidebarView: View {
     @State private var isCreatingFolder = false
     @State private var newFolderName: String = ""
     /// Collapsed sections; everything starts expanded.
-    @State private var collapsed: Set<SidebarSection> = []
+    /// Sends start closed: opening the section loads them from the server.
+    @State private var collapsed: Set<SidebarSection> = [.send]
+    @State private var expandedTagIDs: Set<String> = []
+    @State private var editingSend: TextSend?
+    @State private var deletingSend: TextSend?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isNewFolderFocused: Bool
 
     // Inline collection create state: keyed by orgId
@@ -70,13 +76,14 @@ struct SidebarView: View {
         List(selection: $selection) {
             ForEach(Self.sidebarSections, id: \.self) { section in
                 // Hide the organizations section when the user has no org memberships.
-                if section == .organizations && organizations.isEmpty { EmptyView() }
+                if !isShown(section) { EmptyView() }
                 else if section.isCollapsible {
-                    // Native sidebar disclosure: the chevron appears on hover over the header.
+                    // Native sidebar disclosure: the chevron appears on hover over the header and
+                    // the rows slide in, without motion when Reduce Motion is on.
                     Section(isExpanded: Binding(
                         get: { !collapsed.contains(section) },
                         set: { if $0 { collapsed.remove(section) } else { collapsed.insert(section) } }
-                    )) {
+                    ).animation(reduceMotion ? nil : .default)) {
                         renderRows(for: section)
                     } header: {
                         sectionHeader(for: section)
@@ -90,6 +97,20 @@ struct SidebarView: View {
         .interfaceSidebar()
         .accessibilityLabel("Sidebar")
         .onChange(of: newFolderRequest) { beginNewFolder() }
+        .onChange(of: collapsed.contains(.send)) { _, closed in
+            if !closed { Task { await sendViewModel.sendList.refresh() } }
+        }
+        .sheet(item: $editingSend) { send in
+            SendEditorSheet(list: sendViewModel.sendList, editing: send).prizmWindowChrome()
+        }
+        .alert("Delete Send?", isPresented: Binding(get: { deletingSend != nil }, set: { if !$0 { deletingSend = nil } })) {
+            Button("Delete", role: .destructive) {
+                if let send = deletingSend { Task { await sendViewModel.sendList.delete(send) } }
+                deletingSend = nil
+            }
+            Button("Cancel", role: .cancel) { deletingSend = nil }
+        } message: { Text("The shared link will no longer work.") }
+        .onChange(of: readOnly) { _, readOnly in if readOnly { editingSend = nil } }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .toolbar(removing: .title)
         .alert("Delete Collection", isPresented: $showDeleteCollectionAlert,
@@ -129,7 +150,12 @@ struct SidebarView: View {
         case .organizations:
             Text(section.title).accessibilityAddTraits(.isHeader)
         case .send:
-            EmptyView()
+            SidebarSectionHeader(title: section.title, addLabel: "New Send", addHelp: "New Send…", onAdd: onCreateSend)
+                .contextMenu {
+                    Button("New Send…", action: onCreateSend)
+                        .vaultMutationControl()
+                    Button("Refresh Sends") { Task { await sendViewModel.sendList.refresh() } }
+                }
         default:
             Text(section.title).accessibilityAddTraits(.isHeader)
         }
@@ -142,9 +168,15 @@ struct SidebarView: View {
         switch section {
         case .menu:
             SidebarRowView(title: "All Items", systemImage: "square.grid.2x2", selection: .allItems, count: itemCounts[.allItems] ?? 0)
-            SidebarRowView(title: "Favorites", systemImage: "star", selection: .favorites, count: itemCounts[.favorites] ?? 0)
-            SidebarRowView(title: "Codes", systemImage: "clock", selection: .verificationCodes, count: itemCounts[.verificationCodes] ?? 0)
-            SidebarRowView(title: "Security Check", systemImage: "checkmark.shield", selection: .securityCheck, count: 0)
+            if shows(.favorites) {
+                SidebarRowView(title: "Favorites", systemImage: "star", selection: .favorites, count: itemCounts[.favorites] ?? 0)
+            }
+            if shows(.verificationCodes) {
+                SidebarRowView(title: "Codes", systemImage: "clock", selection: .verificationCodes, count: itemCounts[.verificationCodes] ?? 0)
+            }
+            if shows(.securityCheck) {
+                SidebarRowView(title: "Security Check", systemImage: "checkmark.shield", selection: .securityCheck, count: 0)
+            }
         case .folders:
             if isCreatingFolder {
                 TextField("New folder name", text: $newFolderName, prompt: Text("Folder name"))
@@ -176,10 +208,10 @@ struct SidebarView: View {
                     .selectionDisabled()
             }
         case .types:
-            ForEach(ItemType.allCases, id: \.self) { type in
+            ForEach(ItemType.allCases.filter { shows(.type($0)) }, id: \.self) { type in
                 SidebarRowView(title: type.displayName, systemImage: type.sfSymbol, selection: .type(type), count: itemCounts[.type(type)] ?? 0)
             }
-            ForEach(ItemTemplate.allCases, id: \.rawValue) { template in
+            ForEach(ItemTemplate.allCases.filter { shows(.template($0)) }, id: \.rawValue) { template in
                 SidebarRowView(title: template.title, systemImage: template.symbol, selection: .template(template), count: itemCounts[.template(template)] ?? 0)
             }
         case .organizations:
@@ -208,10 +240,30 @@ struct SidebarView: View {
                     }
                 )
             }
+        case .tags:
+            ForEach(sendViewModel.tagTree) { node in
+                SidebarTagRow(node: node, expandedIDs: $expandedTagIDs)
+            }
         case .send:
-            SendSidebarSection(viewModel: sendViewModel, onCreate: onCreateSend)
+            SidebarSendRows(list: sendViewModel.sendList,
+                            onEdit: { editingSend = $0 },
+                            onDelete: { deletingSend = $0 })
         case .trash:
             SidebarRowView(title: "Trash", systemImage: "trash", selection: .trash, count: itemCounts[.trash] ?? 0)
+        }
+    }
+
+    private func shows(_ selection: SidebarSelection) -> Bool { sendViewModel.showsInSidebar(selection) }
+
+    /// Organizations need a membership, Tags a tagged item; Settings can hide Tags and every
+    /// category, and a section with nothing left in it goes too.
+    private func isShown(_ section: SidebarSection) -> Bool {
+        switch section {
+        case .organizations: !organizations.isEmpty
+        case .tags: !sendViewModel.tagTree.isEmpty && shows(.tag(""))
+        case .types:
+            ItemType.allCases.contains { shows(.type($0)) } || ItemTemplate.allCases.contains { shows(.template($0)) }
+        default: true
         }
     }
 
@@ -360,7 +412,7 @@ private struct FolderRowLabel: View {
 // MARK: - SidebarSection
 
 enum SidebarSection: String, CaseIterable {
-    case menu, folders, types, organizations, send, trash
+    case menu, folders, types, tags, organizations, send, trash
     var title: String {
         switch self {
         case .types: "Categories"
@@ -369,7 +421,7 @@ enum SidebarSection: String, CaseIterable {
         }
     }
     /// Long or optional groups collapse; the fixed top rows and Trash do not.
-    var isCollapsible: Bool { self == .types || self == .folders || self == .organizations }
+    var isCollapsible: Bool { self != .menu && self != .trash }
 }
 
 // MARK: - OrgDisclosureRow

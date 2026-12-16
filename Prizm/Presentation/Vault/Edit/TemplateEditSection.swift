@@ -61,6 +61,9 @@ struct TemplateEditSection: View {
                     }
                 }
             }
+        case .country:
+            // Stores an ISO code when one is chosen; text another client stored stays as written.
+            CountryField(label: label, value: binding(field))
         case .masked:
             MaskedEditFieldRow(label: label, value: Binding(get: { binding(field).wrappedValue },
                                                                   set: { binding(field).wrappedValue = $0 ?? "" }))

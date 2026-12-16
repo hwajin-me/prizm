@@ -9,6 +9,8 @@ import SwiftUI
 struct LoginView: View {
 
     @ObservedObject var viewModel: LoginViewModel
+    /// Present while another account is being added; then the form offers Cancel.
+    @Environment(AccountSwitcherModel.self) private var accounts: AccountSwitcherModel?
 
     /// Focus state used to advance through fields on Return.
     @FocusState private var focusedField: Field?
@@ -97,6 +99,17 @@ struct LoginView: View {
             .disabled(isSignInDisabled)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier(AccessibilityID.Login.signInButton)
+
+            if let accounts, accounts.isAddingAccount {
+                // Returns to the previous account's unlock screen; nothing is signed out.
+                Button("Cancel") { accounts.onCancelAdd() }
+                    .buttonStyle(.plain)
+                    .font(Typography.screenBody)
+                    .foregroundStyle(.secondary)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(viewModel.flowState == .loading)
+                    .accessibilityHint("Returns to the previous account.")
+            }
 
         }
         .padding(Spacing.authCardPadding)

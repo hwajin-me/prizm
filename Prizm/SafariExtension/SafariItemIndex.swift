@@ -10,7 +10,18 @@ import Foundation
 /// saved host or shares its registrable domain, so the key gives a superset of the matches;
 /// the full eligibility check still runs on that small set. App links, mobile-app identifiers,
 /// regular expressions and "never" rules cannot match a web page and are not indexed.
+///
+/// Parsing addresses is the expensive part, so a new index takes over what the previous one
+/// worked out for every item whose addresses, code and link are unchanged.
 nonisolated struct SafariItemIndex: Sendable {
+    /// What one item contributes, with the hash of everything it was derived from.
+    nonisolated struct Entry: Sendable {
+        let signature: Int
+        let sites: [String]
+        let hasCode: Bool
+        let isLinked: Bool
+    }
+
     let fingerprint: Int
     let positions: [String: Int]
     let logins: [String: [Int]]
@@ -20,8 +31,11 @@ nonisolated struct SafariItemIndex: Sendable {
     let withCode: Set<Int>
     /// Items with a "Sign in with" link; their chains are read from the vault when listed.
     let linked: Set<String>
+    let entries: [String: Entry]
+    /// Items whose addresses had to be parsed for this index (all of them without `previous`).
+    let parsedCount: Int
 
-    init(items: [VaultItem], fingerprint: Int, suffixes: PublicSuffixList = .shared) {
+    init(items: [VaultItem], fingerprint: Int, previous: SafariItemIndex? = nil, suffixes: PublicSuffixList = .shared) {
         self.fingerprint = fingerprint
         var positions: [String: Int] = [:]
         var logins: [String: [Int]] = [:]
@@ -29,25 +43,68 @@ nonisolated struct SafariItemIndex: Sendable {
         var identities: [Int] = []
         var withCode: Set<Int> = []
         var linked: Set<String> = []
+        var entries: [String: Entry] = [:]
+        var siteOfHost: [String: String] = [:]
+        var parsedCount = 0
+        positions.reserveCapacity(items.count)
+        entries.reserveCapacity(items.count)
         for (index, item) in items.enumerated() where !item.isDeleted {
-            if positions[item.id] == nil { positions[item.id] = index }
+            guard positions[item.id] == nil else { continue }
+            positions[item.id] = index
+            let signature = Self.signature(item)
+            let entry: Entry
+            if let known = previous?.entries[item.id], known.signature == signature {
+                entry = known
+            } else {
+                entry = Self.entry(item, signature: signature, siteOfHost: &siteOfHost, suffixes: suffixes)
+                parsedCount += 1
+            }
+            entries[item.id] = entry
             switch item.content {
-            case .login(let login):
-                var sites: Set<String> = []
-                for uri in login.uris {
-                    if let host = Self.webHost(uri) { sites.insert(Self.site(host, suffixes: suffixes)) }
-                }
-                for site in sites { logins[site, default: []].append(index) }
-                if SafariFillProjection.hasCode(login) { withCode.insert(index) }
+            case .login:
+                for site in entry.sites { logins[site, default: []].append(index) }
+                if entry.hasCode { withCode.insert(index) }
             case .card: cards.append(index)
             case .identity: identities.append(index)
             default: break
             }
-            // Most items have no custom fields: skip parsing metadata for them.
-            if !item.metadataFields.isEmpty, item.itemMetadata.signInWith != nil { linked.insert(item.id) }
+            if entry.isLinked { linked.insert(item.id) }
         }
         self.positions = positions; self.logins = logins; self.cards = cards
         self.identities = identities; self.withCode = withCode; self.linked = linked
+        self.entries = entries; self.parsedCount = parsedCount
+    }
+
+    private static func entry(_ item: VaultItem, signature: Int, siteOfHost: inout [String: String],
+                              suffixes: PublicSuffixList) -> Entry {
+        var sites: [String] = []
+        var hasCode = false
+        if case .login(let login) = item.content {
+            for uri in login.uris {
+                guard let host = webHost(uri) else { continue }
+                let site: String
+                if let known = siteOfHost[host] { site = known } else {
+                    site = Self.site(host, suffixes: suffixes)
+                    siteOfHost[host] = site
+                }
+                if !sites.contains(site) { sites.append(site) }
+            }
+            hasCode = SafariFillProjection.hasCode(login)
+        }
+        // Most items have no custom fields: skip parsing metadata for them.
+        let isLinked = !item.metadataFields.isEmpty && item.itemMetadata.signInWith != nil
+        return Entry(signature: signature, sites: sites, hasCode: hasCode, isLinked: isLinked)
+    }
+
+    /// Covers every input of `entry`, so an edit that leaves the revision date alone is seen too.
+    private static func signature(_ item: VaultItem) -> Int {
+        var hasher = Hasher()
+        if case .login(let login) = item.content {
+            for uri in login.uris { hasher.combine(uri.uri); hasher.combine(uri.matchType) }
+            hasher.combine(login.hasUsableOneTimeCode)
+        }
+        for field in item.metadataFields { hasher.combine(field.name); hasher.combine(field.value) }
+        return hasher.finalize()
     }
 
     /// Changes whenever an item is added, removed, edited, favorited or re-prompted, or the
@@ -67,16 +124,58 @@ nonisolated struct SafariItemIndex: Sendable {
         return hasher.finalize()
     }
 
-    /// The canonical host of a saved URI that can match web pages, or nil.
+    /// The canonical host of a saved URI that can match web pages, or nil. May also answer for
+    /// an address `LoginURI.match` refuses later; it never misses one that matches.
     static func webHost(_ uri: LoginURI) -> String? {
-        guard uri.matchType != .never, uri.matchType != .regularExpression, LoginLink.classify(uri.uri) == .web,
+        guard uri.matchType != .never, uri.matchType != .regularExpression else { return nil }
+        if let host = plainHost(uri.uri) { return host }
+        guard LoginLink.classify(uri.uri) == .web,
               let parts = URLComponents(string: uri.uri.contains("://") ? uri.uri : "https://" + uri.uri),
               let raw = parts.host?.lowercased() else { return nil }
         return PublicSuffixList.canonicalHost(raw)
     }
 
+    /// The host of an ordinary lower-case `http(s)://host[:port][/…]` address, without building
+    /// a URL. Nil for anything else (user info, upper case, punycode, IPv6, trailing dot…),
+    /// which the full parser then handles.
+    static func plainHost(_ address: String) -> String? {
+        let start: String.Index
+        if address.hasPrefix("https://") { start = address.index(address.startIndex, offsetBy: 8) }
+        else if address.hasPrefix("http://") { start = address.index(address.startIndex, offsetBy: 7) }
+        else { return nil }
+        let rest = address.utf8[start...]
+        var end = rest.startIndex
+        var hyphens = 0
+        scan: while end != rest.endIndex {
+            switch rest[end] {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "."): hyphens = 0
+            case UInt8(ascii: "-"):
+                hyphens += 1
+                if hyphens > 1 { return nil }   // Possibly an "xn--" label.
+            case UInt8(ascii: "/"), UInt8(ascii: "?"), UInt8(ascii: "#"), UInt8(ascii: ":"): break scan
+            default: return nil
+            }
+            end = rest.index(after: end)
+        }
+        guard end != rest.startIndex, rest.first != UInt8(ascii: "."), rest[rest.index(before: end)] != UInt8(ascii: ".") else { return nil }
+        if end != rest.endIndex, rest[end] == UInt8(ascii: ":") {
+            // Digits only up to the path: "host:word@other" is user info, not a port.
+            var port = rest.index(after: end)
+            while port != rest.endIndex, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(rest[port]) { port = rest.index(after: port) }
+            guard port == rest.endIndex || [UInt8(ascii: "/"), UInt8(ascii: "?"), UInt8(ascii: "#")].contains(rest[port]) else { return nil }
+        }
+        return String(address[start..<end])
+    }
+
     static func site(_ host: String, suffixes: PublicSuffixList = .shared) -> String {
         suffixes.registrableDomain(for: host) ?? host
+    }
+
+    /// The site key of a page origin, or nil when it names no host.
+    static func site(ofOrigin origin: String, suffixes: PublicSuffixList = .shared) -> String? {
+        guard let raw = URLComponents(string: origin)?.host?.lowercased(),
+              let host = PublicSuffixList.canonicalHost(raw) else { return nil }
+        return site(host, suffixes: suffixes)
     }
 
     /// Items worth the full eligibility check for this request, in vault order. `items` must
@@ -84,15 +183,19 @@ nonisolated struct SafariItemIndex: Sendable {
     func candidates(for request: SafariFillRequest, in items: [VaultItem], suffixes: PublicSuffixList = .shared) -> [VaultItem] {
         let positions: [Int]
         switch request.kind {
-        case "login", "otp":
-            guard let parts = URLComponents(string: request.origin), let raw = parts.host?.lowercased(),
-                  let host = PublicSuffixList.canonicalHost(raw) else { return [] }
-            let found = logins[Self.site(host, suffixes: suffixes)] ?? []
-            positions = request.kind == "otp" ? found.filter(withCode.contains) : found
+        case "login": return logins(forOrigin: request.origin, in: items, suffixes: suffixes)
+        case "otp":
+            let site = Self.site(ofOrigin: request.origin, suffixes: suffixes)
+            positions = (site.flatMap { logins[$0] } ?? []).filter(withCode.contains)
         case "card": positions = cards
         default: positions = identities
         }
         return positions.compactMap { $0 < items.count ? items[$0] : nil }
+    }
+
+    func logins(forOrigin origin: String, in items: [VaultItem], suffixes: PublicSuffixList = .shared) -> [VaultItem] {
+        guard let site = Self.site(ofOrigin: origin, suffixes: suffixes) else { return [] }
+        return (logins[site] ?? []).compactMap { $0 < items.count ? items[$0] : nil }
     }
 
     func item(_ id: String?, in items: [VaultItem]) -> VaultItem? {

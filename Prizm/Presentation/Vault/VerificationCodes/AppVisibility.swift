@@ -47,3 +47,29 @@ extension View {
         modifier(AppVisibilityModifier(onChange: action))
     }
 }
+
+// MARK: - Covered window
+
+extension EnvironmentValues {
+    /// True while every Prizm window is fully covered or on another desktop. Only for pausing
+    /// decoration such as a countdown ring; codes themselves keep updating.
+    @Entry var windowIsCovered = false
+}
+
+private struct WindowCoverageModifier: ViewModifier {
+    @State private var isCovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.windowIsCovered, isCovered)
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+                let covered = !NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) }
+                if covered != isCovered { isCovered = covered }
+            }
+    }
+}
+
+extension View {
+    /// Provides `windowIsCovered` to the views inside.
+    func tracksWindowCoverage() -> some View { modifier(WindowCoverageModifier()) }
+}

@@ -346,6 +346,23 @@ final class VaultSearchIndexTests: XCTestCase {
         XCTAssertEqual(try ids("color:blue", in: items, index: built), [], "unknown operator is text")
     }
 
+    func testTagOperatorMatchesTheTagAndItsChildren() throws {
+        let items = [
+            login("clients", "A", fields: [text("Tags", "Work/Clients, Personal")]),
+            login("work", "B", fields: [text("tags", "Work")]),
+            login("shop", "C", fields: [text("Tags", "Workshop")]),
+            login("home", "D", fields: [text("Tags", "Home Stuff, Café")]),
+            login("hiddenTag", "E", fields: [hidden("Tags", "Work")]),
+        ]
+        let built = index(items)
+        XCTAssertEqual(try ids("tag:work", in: items, index: built), ["clients", "work"])
+        XCTAssertEqual(try ids("tag:Work/Clients", in: items, index: built), ["clients"])
+        XCTAssertEqual(try ids("tag:\"home stuff\"", in: items, index: built), ["home"])
+        XCTAssertEqual(try ids("tag:café", in: items, index: built), ["home"])
+        XCTAssertEqual(try ids("tag:work b", in: items, index: built), ["work"], "AND with text")
+        XCTAssertEqual(try ids("tag:nothing", in: items, index: built), [])
+    }
+
     func testRankingNamePrefixThenNameThenUserThenOther() throws {
         let items = [
             login("notes", "Groceries", notes: "buy apple"),

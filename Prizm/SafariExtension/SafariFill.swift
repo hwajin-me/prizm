@@ -193,8 +193,39 @@ nonisolated enum SafariFillProjection {
         return result
     }
 
+    /// Worked out once when the item was decrypted; parsing the seed again per request is slow.
     static func hasCode(_ login: LoginContent) -> Bool {
-        login.totp.flatMap { try? TOTPSeedParser.parse($0) } != nil
+        login.hasUsableOneTimeCode
+    }
+
+    /// Whether the login has a passkey the page may ask for: its relying party is the page's
+    /// host or a registrable parent of it (WebAuthn Level 3 §5.1.3, "effective domain"). Only
+    /// shown: macOS performs the sign-in, and its own check decides.
+    static func hasPasskey(_ login: LoginContent, origin: String, suffixes: PublicSuffixList = .shared) -> Bool {
+        guard !login.passkeys.isEmpty, let raw = URLComponents(string: origin)?.host?.lowercased(),
+              let host = PublicSuffixList.canonicalHost(raw) else { return false }
+        return login.passkeys.contains { passkey in
+            guard let party = passkey.rpId.flatMap({ PublicSuffixList.canonicalHost($0.lowercased()) }) else { return false }
+            return party == host || (host.hasSuffix("." + party) && suffixes.registrableDomain(for: party) != nil)
+        }
+    }
+
+    /// Name of the text field that imports use for tags.
+    private static let tagsFieldName = "tags"
+
+    /// What the popover's search finds besides title and username: saved hosts and tags. Never
+    /// a hidden field, a note or a whole address. Bounded, as a list holds up to 100 rows.
+    static func keywords(_ item: VaultItem) -> [String] {
+        var words: [String] = []
+        if case .login(let login) = item.content { words = login.uris.prefix(8).compactMap(SafariItemIndex.webHost) }
+        for field in item.metadataFields where field.type == .text && field.name.lowercased() == tagsFieldName {
+            if let tags = field.value { words.append(String(tags.prefix(128))) }
+        }
+        var room = 384
+        return words.filter { word in
+            room -= word.utf8.count
+            return room >= 0
+        }
     }
 
     /// `otp`: pass a known answer to skip parsing the seed (the Safari list never shows it).
@@ -672,9 +703,19 @@ nonisolated enum SafariSavePolicy {
 
     /// The same URI rules as filling: only logins whose own URIs match the page.
     static func candidates(_ items: [VaultItem], origin: String) -> [VaultItem] {
-        items.filter { item in
+        guard let site = SafariItemIndex.site(ofOrigin: origin) else { return [] }
+        // The full URI match is costly: only logins saved for the same site get that far.
+        var siteOfHost: [String: String] = [:]
+        func sameSite(_ uri: LoginURI) -> Bool {
+            guard let host = SafariItemIndex.webHost(uri) else { return false }
+            if let known = siteOfHost[host] { return known == site }
+            let found = SafariItemIndex.site(host)
+            siteOfHost[host] = found
+            return found == site
+        }
+        return items.filter { item in
             guard !item.isDeleted, case .login(let login) = item.content else { return false }
-            return login.uris.contains { $0.matches(service: origin) }
+            return login.uris.contains { sameSite($0) && $0.matches(service: origin) }
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -782,23 +823,44 @@ actor SafariFillSession {
     private var grants: [String: Grant] = [:]
     private var hints: [Int: (hint: SignInHint, created: Date)] = [:]
     private var lastUsed: [String: String] = [:]
+    /// The login filled last in each tab, for the one-time-code step that follows it.
+    private var tabLogins: [Int: (item: String, expires: Date)] = [:]
     private var memoryGeneration: UInt64?
     private var window = Date.distantPast
     private var count = 0
     /// Rebuilt only when the vault's items or the field-name settings change.
     private var index: SafariItemIndex?
+    private var indexSettings: [String] = []
+    private var indexRevision: UInt64?
+    /// Counts `forget()`, so an index prepared for a session that ended meanwhile is dropped.
+    private(set) var forgotten: UInt64 = 0
     private let signposter = OSSignposter(subsystem: "com.prizm", category: "SafariPerformance")
 
-    /// The index for this vault state: reused while the fingerprint holds.
-    func index(for items: [VaultItem]) -> SafariItemIndex {
+    /// The index for this vault state. `revision`, when the caller has a counter that changes
+    /// with the vault, saves even the cheap pass over all items; without it the fingerprint
+    /// decides. After an edit only the changed items are parsed again.
+    func index(for items: [VaultItem], revision: UInt64? = nil) -> SafariItemIndex {
         let integrations = FieldIntegrations.current
-        let fingerprint = SafariItemIndex.fingerprint(items, settings: integrations.readNames(.priority) + integrations.readNames(.signIn))
+        let settings = integrations.readNames(.priority) + integrations.readNames(.signIn)
+        let sameSettings = settings == indexSettings
+        if let index, sameSettings, let revision, revision == indexRevision { return index }
+        let fingerprint = SafariItemIndex.fingerprint(items, settings: settings)
+        indexRevision = revision
         if let index, index.fingerprint == fingerprint { return index }
         let state = signposter.beginInterval("index-build")
-        let built = SafariItemIndex(items: items, fingerprint: fingerprint)
+        // The field names decide which field is a link, so a change of settings starts over.
+        let built = SafariItemIndex(items: items, fingerprint: fingerprint, previous: sameSettings ? index : nil)
         signposter.endInterval("index-build", state)
         index = built
+        indexSettings = settings
         return built
+    }
+
+    /// Builds the index right after unlock, so the first popover does not wait for it.
+    /// `ticket` is `forgotten` as read before the items were: a lock in between wins.
+    func prewarm(_ items: [VaultItem], ticket: UInt64) {
+        guard ticket == forgotten, !items.isEmpty else { return }
+        _ = index(for: items)
     }
 
     /// Navigation or screen changes: outstanding grants are void, remembered order stays.
@@ -806,7 +868,9 @@ actor SafariFillSession {
 
     /// Lock, sign-out and account switch: forget every grant and remembered item ID.
     func forget() {
-        grants.removeAll(); hints.removeAll(); lastUsed.removeAll(); memoryGeneration = nil; index = nil
+        forgotten &+= 1
+        grants.removeAll(); hints.removeAll(); lastUsed.removeAll(); tabLogins.removeAll()
+        memoryGeneration = nil; index = nil; indexRevision = nil
     }
 
     func handlePending(_ data: Data, peerTrusted: Bool, generation: UInt64,
@@ -846,10 +910,11 @@ actor SafariFillSession {
         guard ["summaries", "fill"].contains(r.action) else { throw SafariFillError.invalid }
         guard let tab = r.tabID, let frame = r.frameID, tab >= 0, frame >= 0 else { throw SafariFillError.invalid }
         if memoryGeneration != generation {
-            hints.removeAll(); lastUsed.removeAll(); memoryGeneration = generation
+            hints.removeAll(); lastUsed.removeAll(); tabLogins.removeAll(); memoryGeneration = generation
         }
         grants = grants.filter { $0.value.expires > now && $0.value.generation == generation }
         hints = hints.filter { $0.value.hint.expires > now && $0.value.hint.generation == generation }
+        tabLogins = tabLogins.filter { $0.value.expires > now }
         let recentKey = r.kind + " " + r.origin
         var response: [String: Any] = ["version": 1, "status": "ok"]
         let lookup = index(for: items)
@@ -858,8 +923,10 @@ actor SafariFillSession {
             let links = r.kind == "login" ? signIns(for: eligible, index: lookup, items: items) : [:]
             let suggested = r.kind == "login" ? suggestedProvider(tab: tab) : nil
             // After a password fill, the second step of the same sign-in asks for that login's code.
-            let recent = lastUsed[recentKey] ?? (r.kind == "otp" ? lastUsed["login " + r.origin] : nil)
-            let ordered = SafariFillProjection.order(eligible, origin: r.origin, suggested: suggested, recent: recent)
+            // The tab decides first: the code page may be on another host of the same site.
+            let justUsed = r.kind == "otp" ? tabLogins[tab]?.item : nil
+            let recent = justUsed ?? lastUsed[recentKey] ?? (r.kind == "otp" ? lastUsed["login " + r.origin] : nil)
+            let ordered = SafariFillProjection.order(eligible, origin: r.origin, suggested: suggested ?? justUsed, recent: recent)
             var rows: [[String: Any]] = []
             for entry in ordered.prefix(100) {
                 let item = entry.item
@@ -880,6 +947,11 @@ actor SafariFillSession {
                     if let host = entry.reason.displayedSavedHost { row["host"] = String(host.prefix(253)) }
                     if !entry.reason.isAutoSelectable { row["sibling"] = true }
                 }
+                if r.kind == "login", case .login(let login) = item.content, SafariFillProjection.hasPasskey(login, origin: r.origin) {
+                    row["passkey"] = true
+                }
+                let keywords = SafariFillProjection.keywords(item)
+                if !keywords.isEmpty { row["keywords"] = keywords }
                 rows.append(row)
             }
             response["items"] = rows
@@ -906,9 +978,18 @@ actor SafariFillSession {
             if r.privateWindow != true {
                 if lastUsed.count >= 500 { lastUsed.removeAll() }
                 lastUsed[recentKey] = item.id
+                if r.kind == "login" {
+                    if tabLogins.count >= 100 { tabLogins.removeAll() }
+                    tabLogins[tab] = (item.id, now.addingTimeInterval(Self.signInHintLifetime))
+                }
             }
         }
-        let encoded = try JSONSerialization.data(withJSONObject: response)
+        var encoded = try JSONSerialization.data(withJSONObject: response)
+        if encoded.count > SafariSocket.limit, let rows = response["items"] as? [[String: Any]] {
+            // Unusually long names: the list matters more than finding rows by host or tag.
+            response["items"] = rows.map { $0.filter { $0.key != "keywords" } }
+            encoded = try JSONSerialization.data(withJSONObject: response)
+        }
         guard encoded.count <= SafariSocket.limit else { throw SafariFillError.invalid }
         return encoded
     }

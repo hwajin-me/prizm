@@ -83,8 +83,12 @@ final class SafariPopoverModel {
         case bridgeFailed
     }
 
-    struct Row: Identifiable, Equatable {
+    nonisolated struct Row: Identifiable, Equatable, Sendable {
+        /// Unique in the list: an identity can appear both for its passport number and for its
+        /// address, so rows of a second kind carry that kind in front.
         let id: String
+        let itemID: String
+        let kind: SafariFillKind
         let title: String
         let subtitle: String?
         /// The app's one-use grant for this row; renewed when it is about to expire.
@@ -99,12 +103,16 @@ final class SafariPopoverModel {
         var signIn: String?
         /// Set when the sign-in driver can continue this login automatically.
         var automatic: SafariSignInOption?
+        /// The login has a passkey whose relying party is this site.
+        var passkey = false
+        /// Saved hosts and tags, for searching only.
+        var keywords: [String] = []
         var used = false
 
         /// What the row promises, in plain words: what Prizm does by itself and what it never does.
         var automaticNote: String? {
             guard let automatic, automatic.ready, let provider = automatic.provider else { return nil }
-            return provider.fillsCredentials
+            return automatic.fills
                 ? "Signs in automatically: Prizm presses \(provider.name) on this page and fills \(provider.name)’s own sign-in page. It never approves permission screens or retries a rejected password."
                 : "Starts automatically: Prizm presses \(provider.name) on this page; you finish with \(provider.name)."
         }
@@ -126,8 +134,17 @@ final class SafariPopoverModel {
     private(set) var origin: String?
     private(set) var isPrivate = false
     var kind: SafariFillKind = .login
-    var search = ""
-    private(set) var rows: [Row] = []
+    var search = "" {
+        didSet { if search != oldValue { filterRows() } }
+    }
+    private(set) var rows: [Row] = [] {
+        didSet { filterRows() }
+    }
+    /// `rows` narrowed by `search`, worked out off the main actor. While a search runs, the
+    /// rows found last stay visible.
+    private(set) var visibleRows: [Row] = []
+    /// What the page asks for; empty until it was read.
+    private(set) var offer = SafariPageOffer()
     private(set) var notice: Notice?
     private(set) var signInNotice: String?
     private(set) var prompt: Prompt?
@@ -135,10 +152,15 @@ final class SafariPopoverModel {
     /// A note under the list, e.g. why embedded card fields may be missing.
     private(set) var hint: String?
 
-    var visibleRows: [Row] {
-        let query = search.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return rows }
-        return rows.filter { [$0.title, $0.subtitle ?? "", $0.signIn ?? ""].contains { $0.localizedCaseInsensitiveContains(query) } }
+    /// Logins with a passkey for this site, when the page takes one: shown above the list. The
+    /// sign-in itself is macOS's AutoFill sheet, so these rows explain instead of filling.
+    var passkeyRows: [Row] {
+        offer.passkey == nil ? [] : Array(rows.filter { $0.kind == .login && $0.passkey }.prefix(3))
+    }
+    var passkeyHelp: String {
+        offer.passkey == .autofill
+            ? "Click the user name box on the page and choose this passkey in the macOS AutoFill list."
+            : "Choose the page’s passkey button, then pick Prizm in the macOS sheet."
     }
     /// Keyboard focus starts on the first row, except a login saved for another host: a
     /// sibling subdomain's account is never preselected.
@@ -146,11 +168,22 @@ final class SafariPopoverModel {
         guard let first = visibleRows.first(where: { !$0.used }) else { return nil }
         return first.sibling ? nil : first.id
     }
-    var offersLoginActions: Bool { kind == .login && origin != nil && [Phase.ready, .locked].contains(phase) }
+    var offersLoginActions: Bool { (kind == .login || offer.isSignUp) && origin != nil && [Phase.ready, .locked].contains(phase) }
+    /// A sign-up form: a generated password is the first thing offered.
+    var suggestsNewPassword: Bool { offer.isSignUp && offersLoginActions }
 
     private let dependencies: Dependencies
     @ObservationIgnored private var tab: SafariTabID?
-    @ObservationIgnored private var target: Target?
+    @ObservationIgnored private var targets: [SafariFillKind: Target] = [:]
+    @ObservationIgnored private var filtering: Task<Void, Never>?
+    @ObservationIgnored private var filterPass: UInt64 = 0
+    /// A listing runs: a failure then belongs to the list, not to a fill.
+    @ObservationIgnored private var isListing = false
+    /// What each site's page asked for last, so the next opening lists that at once. Kinds
+    /// only, in memory only, and nothing from private windows.
+    @ObservationIgnored private var kindsByOrigin: [String: SafariFillKind] = [:]
+    /// The app's state when the popover closed: "locked" shows at once instead of a skeleton.
+    @ObservationIgnored private var lastPhase: Phase = .loading
     @ObservationIgnored private var promptAnswer: CheckedContinuation<Int?, Never>?
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var retryUntil: ContinuousClock.Instant?
@@ -164,7 +197,7 @@ final class SafariPopoverModel {
     /// The latest listing's request to the app: cancelled by a newer listing and on closing, so
     /// an outdated one does not stay in line ahead of it.
     @ObservationIgnored private var listingRequest: Task<[String: SafariJSON], any Error>?
-    @ObservationIgnored private var listedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var listedAt: [SafariFillKind: ContinuousClock.Instant] = [:]
     /// The top page's snapshot from the latest listing, reused by a fill while fresh.
     @ObservationIgnored private var page: (snapshot: SafariPageSnapshot, at: ContinuousClock.Instant)?
     /// Skeleton rows shown while listing: as many as the last list had (bounded).
@@ -218,10 +251,12 @@ final class SafariPopoverModel {
         listingRequest?.cancel(); listingRequest = nil
         retry?.cancel(); retry = nil; retryUntil = nil
         rows = []
-        target = nil
+        targets = [:]
         page = nil
-        listedAt = nil
+        listedAt = [:]
         busy = false
+        isListing = false
+        lastPhase = phase
         phase = .loading
         notice = nil
     }
@@ -243,7 +278,7 @@ final class SafariPopoverModel {
 
     func kindChanged() async {
         dependencies.defaults.set(kind.rawValue, forKey: Self.lastKindKey)
-        target = nil
+        targets = [:]
         retryUntil = nil
         await list(detectKind: false)
     }
@@ -252,7 +287,9 @@ final class SafariPopoverModel {
         session &+= 1
         busy = false
         retry?.cancel(); retry = nil; retryUntil = nil
-        rows = []; notice = nil; hint = nil; prompt = nil; target = nil; origin = nil; page = nil; phase = .loading
+        rows = []; notice = nil; hint = nil; prompt = nil; targets = [:]; origin = nil; page = nil
+        search = ""; offer = SafariPageOffer()
+        phase = Self.staysWhileListing(lastPhase) ? lastPhase : .loading
     }
 
     // MARK: - Listing
@@ -268,13 +305,17 @@ final class SafariPopoverModel {
         func live() -> Bool { session == self.session && listing == self.listing }
         let interval = signposter.beginInterval("list")
         defer { signposter.endInterval("list", interval) }
-        // While waiting for a busy Prizm the explanation stays; a skeleton would only flicker.
-        if phase != .busy { phase = .loading }
+        isListing = true
+        defer { if live() { isListing = false } }
+        // An explanation ("locked", "busy") stays while Prizm is asked again; a skeleton would
+        // only flicker.
+        if !Self.staysWhileListing(phase) { phase = .loading }
         rows = []
-        listedAt = nil
+        listedAt = [:]
         hint = nil
         notice = nil
         page = nil
+        offer = SafariPageOffer()
         let activeTab = await dependencies.channel.activeTab()
         guard live() else { return }
         guard let tab = activeTab else { return finish(.notWebPage) }
@@ -285,11 +326,12 @@ final class SafariPopoverModel {
         isPrivate = info.isPrivate
         guard let origin = info.origin else { return finish(.notWebPage) }
         self.origin = origin
+        if detectKind, let known = kindsByOrigin[origin] { kind = known }
         let requested = kind
         // In parallel: the page snapshot (one message) and the app's list (one socket request).
         async let reading = snapshotResult(tab: tab, origin: origin)
         if !([.login, .otp].contains(requested) && Self.insecure(origin)) {
-            await fetchRows(requested, tab: tab, origin: origin, live: live)
+            await fetchRows(requested, tab: tab, origin: origin, first: true, live: live)
         }
         let taken = await reading
         guard live() else { return }
@@ -301,15 +343,25 @@ final class SafariPopoverModel {
         case .failure: return finish(.notWebPage, notice: Notice(text: "The page changed. Choose Refresh.", isError: true))
         }
         page = (top, dependencies.now())
-        if detectKind, kind == requested, let detected = SafariPageAnalysis.detectKind(top).flatMap(SafariFillKind.init(rawValue:)),
-           detected != requested {
-            // The page asks for another kind: list that instead (the user's last choice is kept).
-            kind = detected
-            phase = .loading
-            rows = []
-            if !([.login, .otp].contains(detected) && Self.insecure(origin)) {
-                await fetchRows(detected, tab: tab, origin: origin, live: live)
-                guard live() else { return }
+        let path = info.url.path
+        let found = await Task.detached(priority: .userInitiated) { SafariPageOffer(top, siteOrigin: origin, path: path) }.value
+        guard live() else { return }
+        offer = found
+        if detectKind, kind == requested, let detected = found.kinds.first {
+            if !isPrivate {
+                if kindsByOrigin.count >= 100 { kindsByOrigin.removeAll() }
+                kindsByOrigin[origin] = detected
+            }
+            if detected != requested {
+                // The page asks for another kind: list that instead (the user's last choice is kept).
+                kind = detected
+                isListing = true
+                if !Self.staysWhileListing(phase) { phase = .loading }
+                rows = []
+                if !([.login, .otp].contains(detected) && Self.insecure(origin)) {
+                    await fetchRows(detected, tab: tab, origin: origin, first: true, live: live)
+                    guard live() else { return }
+                }
             }
         }
         if [.login, .otp].contains(kind) && Self.insecure(origin) {
@@ -319,10 +371,81 @@ final class SafariPopoverModel {
         if kind == .card, !Self.hasCardFields(top), !top.frames.isEmpty {
             hint = "The card fields may be in an embedded payment frame: choose a card and Prizm asks before filling it."
         }
+        guard phase == .ready else { return }
+        if kind == found.kinds.first {
+            // The same form's other half: a checkout's address, a passport holder's details.
+            for other in found.kinds.dropFirst() {
+                await fetchRows(other, tab: tab, origin: origin, first: false, live: live)
+                guard live() else { return }
+            }
+        }
+        preferPageProviders()
+        await narrowToTypedUser(top, tab: tab, origin: origin, live: live)
     }
 
-    /// One summaries request for the top page; rows show as soon as it answers.
-    private func fetchRows(_ kind: SafariFillKind, tab: SafariTabID, origin: String, live: () -> Bool) async {
+    /// The page only offers providers (no password box): logins that sign in through one of
+    /// them come first. With a password box the app's own order stands.
+    private func preferPageProviders() {
+        guard kind == .login, !offer.providers.isEmpty, !offer.hasPasswordField else { return }
+        func offered(_ row: Row) -> Bool {
+            guard row.kind == .login, let automatic = row.automatic, let provider = automatic.provider else { return false }
+            return offer.providers.contains(provider)
+        }
+        // The account suggested for a running sign-in keeps its place.
+        let leading = rows.filter { $0.badge == Self.suggestedBadge }
+        let rest = rows.filter { $0.badge != Self.suggestedBadge }
+        let ordered = leading + rest.filter(offered) + rest.filter { !offered($0) }
+        if ordered.map(\.id) != rows.map(\.id) { rows = ordered }
+    }
+
+    /// What the user typed into the page's user name box narrows the list, as a search they can
+    /// see and clear. Only that one box is read, on this opening of the popover; the text stays
+    /// in the popover and is never sent to Prizm or logged.
+    private func narrowToTypedUser(_ snapshot: SafariPageSnapshot, tab: SafariTabID, origin: String, live: () -> Bool) async {
+        guard kind == .login || kind == .otp, rows.count > 1, search.isEmpty, let element = offer.typedUser else { return }
+        let command = SafariReadLoginCommand(document: snapshot.document, sequence: snapshot.sequence, elements: [element])
+        let reply: [String: SafariJSON]
+        do {
+            reply = try await dependencies.channel.send(SafariPageMessage.readLogin, command.payload, to: tab,
+                                                        expectedOrigin: origin, timeout: dependencies.replyTimeout)
+        } catch {
+            logger.debug("User name box not read: \(String(describing: type(of: error)), privacy: .public)")
+            return
+        }
+        guard live(), search.isEmpty, let result = SafariCommandResult(json: reply), result.status == "ok",
+              let typed = result.values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty,
+              typed.count <= SafariSavePolicy.maxUsername,
+              rows.contains(where: { $0.subtitle?.localizedCaseInsensitiveContains(typed) == true }) else { return }
+        search = typed
+        if notice == nil { notice = Notice(text: "Narrowed to the user name typed on the page. Clear the search to see every login.", isError: false) }
+    }
+
+    // MARK: - Search
+
+    private func filterRows() {
+        filtering?.cancel(); filtering = nil
+        filterPass &+= 1
+        guard let filter = SafariRowFilter(search) else {
+            visibleRows = rows
+            return
+        }
+        // Changes to shown rows (used, a new grant, gone) show at once, the new result when ready.
+        let current = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        visibleRows = visibleRows.compactMap { current[$0.id] }
+        let pass = filterPass, rows = self.rows
+        filtering = Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) { filter.matching(rows.map { ($0.id, $0.searchTexts) }) }.value
+            guard let self, pass == self.filterPass else { return }
+            self.visibleRows = self.rows.filter { found.contains($0.id) }
+        }
+    }
+
+    /// Waits for the latest search, if one runs (tests).
+    func searchSettled() async { await filtering?.value }
+
+    /// One summaries request for the top page; rows show as soon as it answers. `first`: the
+    /// kind the list is about; later kinds are added below it, and stay out when they fail.
+    private func fetchRows(_ kind: SafariFillKind, tab: SafariTabID, origin: String, first: Bool, live: () -> Bool) async {
         let listed = Target(tab: tab, kind: kind, topOrigin: origin, frameOrigin: origin, confirmHTTP: false)
         let reply: [String: SafariJSON]
         let app = dependencies.app, message = request("summaries", listed)
@@ -331,15 +454,25 @@ final class SafariPopoverModel {
         do {
             reply = try await asking.value
         } catch {
-            if live() { appFailure(error) }
+            if live() && first { appFailure(error) }
+            if !first { logger.debug("Second list not shown: \(String(describing: type(of: error)), privacy: .public)") }
             return
         }
-        guard live(), self.kind == kind else { return }
-        guard reply["status"]?.string == "ok" else { return appStatus(reply["status"]?.string) }
+        guard live(), self.kind == kind || !first else { return }
+        guard reply["status"]?.string == "ok" else {
+            if first { appStatus(reply["status"]?.string) }
+            return
+        }
+        let listedRows = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: kind, first: first) }
+        targets[kind] = listed
+        listedAt[kind] = dependencies.now()
+        guard first else {
+            if rows.isEmpty && !listedRows.isEmpty { notice = nil }
+            rows += listedRows
+            return
+        }
         retryUntil = nil
-        target = listed
-        rows = (reply["items"]?.array ?? []).compactMap(Self.row)
-        listedAt = dependencies.now()
+        rows = listedRows
         placeholderCount = min(max(rows.count, 1), Self.maxPlaceholders)
         if rows.isEmpty {
             notice = Notice(text: emptyText(listed), isError: false)
@@ -347,6 +480,8 @@ final class SafariPopoverModel {
             notice = Notice(text: "Suggested: the account you chose to sign in with.", isError: false)
         }
         phase = .ready
+        // Shown: from here a failure belongs to what the user chooses.
+        isListing = false
         // "Sign in with" automation refines the rows in its own task: neither this listing
         // nor a kind correction after it waits for the driver.
         if let driver = dependencies.signIn, kind == .login {
@@ -357,14 +492,16 @@ final class SafariPopoverModel {
                 self.tasks[key] = nil
                 guard session == self.session, listing == self.listing, self.kind == kind else { return }
                 for index in self.rows.indices {
-                    self.rows[index].automatic = options[self.rows[index].id].flatMap { $0.ready ? $0 : nil }
+                    let option = self.rows[index].kind == kind ? options[self.rows[index].itemID] : nil
+                    self.rows[index].automatic = option.flatMap { $0.ready ? $0 : nil }
                 }
+                self.preferPageProviders()
             }
         }
     }
 
     private func snapshotResult(tab: SafariTabID, origin: String) async -> Result<SafariPageSnapshot, any Error> {
-        do { return .success(try await topSnapshot(tab: tab, origin: origin)) } catch { return .failure(error) }
+        do { return .success(try await topSnapshot(tab: tab, origin: origin, controls: true)) } catch { return .failure(error) }
     }
 
     private func finish(_ phase: Phase, notice: Notice? = nil) {
@@ -383,14 +520,19 @@ final class SafariPopoverModel {
     private static let suggestedBadge = "Suggested for this sign-in"
     static let maxPlaceholders = 6
 
-    private static func row(_ value: SafariJSON) -> Row? {
+    /// States that say why there is no list. They hold no vault value.
+    private static func staysWhileListing(_ phase: Phase) -> Bool { [.busy, .locked, .notRunning, .bridgeFailed].contains(phase) }
+
+    private static func row(_ value: SafariJSON, kind: SafariFillKind, first: Bool) -> Row? {
         guard let object = value.object, let id = object["id"]?.string, let title = object["title"]?.string,
               let requestID = object["requestID"]?.string else { return nil }
         let last4 = object["last4"]?.string.map { " •••• " + $0 } ?? ""
-        let badge = object["suggested"]?.bool == true ? suggestedBadge : object["recent"]?.bool == true ? "Last used here" : nil
-        return Row(id: id, title: title + last4, subtitle: object["subtitle"]?.string, requestID: requestID, badge: badge,
+        let badge = object["suggested"]?.bool == true ? suggestedBadge
+            : object["recent"]?.bool == true ? (kind == .otp ? "The login you just used" : "Last used here") : nil
+        return Row(id: first ? id : kind.rawValue + ":" + id, itemID: id, kind: kind, title: title + last4, subtitle: object["subtitle"]?.string, requestID: requestID, badge: badge,
                    favorite: object["favorite"]?.bool == true, savedHost: object["host"]?.string,
-                   sibling: object["sibling"]?.bool == true, signIn: object["signIn"]?.string)
+                   sibling: object["sibling"]?.bool == true, signIn: object["signIn"]?.string,
+                   passkey: object["passkey"]?.bool == true, keywords: (object["keywords"]?.array ?? []).prefix(16).compactMap(\.string))
     }
 
     static func hasCardFields(_ snapshot: SafariPageSnapshot) -> Bool {
@@ -439,7 +581,7 @@ final class SafariPopoverModel {
     /// while fresh, since the script re-checks every element before writing.
     func choose(_ row: Row) async {
         // The row's current state decides, not the caller's copy: a used grant is never retried.
-        guard !busy, let listed = target, let index = rows.firstIndex(where: { $0.id == row.id }), !rows[index].used else { return }
+        guard !busy, let listed = targets[row.kind], let index = rows.firstIndex(where: { $0.id == row.id }), !rows[index].used else { return }
         let session = self.session
         busy = true
         defer { if session == self.session { busy = false } }
@@ -449,9 +591,9 @@ final class SafariPopoverModel {
         rows[index].used = true
         do {
             if row.automatic != nil, let driver = dependencies.signIn {
-                let result = await driver.start(itemID: row.id)
+                let result = await driver.start(itemID: row.itemID)
                 try ensureLive(session)
-                let started = result.active || ["clicked", "frame"].contains(result.code)
+                let started = result.active || ["clicked", "frame", "apple", "handover"].contains(result.code)
                 // A refusal about the item itself falls back to the ordinary fill (it names the button).
                 let fallback = ["reprompt", "hidden", "uri", "chain", "link"].contains(result.code)
                 notice = Notice(text: result.text, isError: !started && !fallback)
@@ -500,7 +642,7 @@ final class SafariPopoverModel {
             for (key, value) in reply["fields"]?.object ?? [:] { if let text = value.string { values[key] = text } }
             try await apply(values, target: target, session: session)
             // A private window leaves no trace in the shared last-used dates.
-            if target.kind == .login && !isPrivate { dependencies.recordUse(row.id) }
+            if target.kind == .login && !isPrivate { dependencies.recordUse(row.itemID) }
             notice = Notice(text: "Filled \(row.title).", isError: false)
             dependencies.dismiss()
         } catch let error where session != self.session {
@@ -525,7 +667,7 @@ final class SafariPopoverModel {
         try await verify(target)
         try ensureLive(session)
         let requestID = try await grant(for: row, target: target, session: session, retarget: retarget)
-        var extra: [String: SafariJSON] = ["itemID": .string(row.id), "requestID": .string(requestID)]
+        var extra: [String: SafariJSON] = ["itemID": .string(row.itemID), "requestID": .string(requestID)]
         if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
         let reply = try await dependencies.app.request(request("fill", target, extra: extra))
         try ensureLive(session)
@@ -537,7 +679,7 @@ final class SafariPopoverModel {
     /// goes to a frame the list was not made for: the item is listed again for that target
     /// (whose page was just re-verified) and its new one-use grant is taken.
     private func grant(for row: Row, target: Target, session: UInt64, retarget: Bool) async throws -> String {
-        if !retarget, let listedAt, dependencies.now() - listedAt < Self.grantRenewal {
+        if !retarget, let listedAt = listedAt[row.kind], dependencies.now() - listedAt < Self.grantRenewal {
             // The listed row, not the caller's copy: an earlier renewal replaced its grant.
             return rows.first(where: { $0.id == row.id })?.requestID ?? row.requestID
         }
@@ -545,15 +687,19 @@ final class SafariPopoverModel {
         try ensureLive(session)
         if reply["status"]?.string == "appBusy" { throw AppBusy() }
         guard reply["status"]?.string == "ok" else { throw FillProblem(text: Self.statusText(reply["status"]?.string)) }
-        let fresh = (reply["items"]?.array ?? []).compactMap(Self.row)
-        guard let renewed = fresh.first(where: { $0.id == row.id }) else {
+        let fresh = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: row.kind, first: true) }
+        guard let renewed = fresh.first(where: { $0.itemID == row.itemID }) else {
             throw FillProblem(text: "“\(row.title)” no longer matches this page. Choose Refresh.")
         }
         if !retarget {
-            for index in rows.indices {
-                if let match = fresh.first(where: { $0.id == rows[index].id }) { rows[index].requestID = match.requestID }
+            let grants = Dictionary(fresh.map { ($0.itemID, $0.requestID) }, uniquingKeysWith: { first, _ in first })
+            rows = rows.map { listed in
+                guard listed.kind == row.kind, let grant = grants[listed.itemID] else { return listed }
+                var renewed = listed
+                renewed.requestID = grant
+                return renewed
             }
-            self.listedAt = dependencies.now()
+            listedAt[row.kind] = dependencies.now()
         }
         return renewed.requestID
     }
@@ -795,7 +941,7 @@ final class SafariPopoverModel {
     private func topSnapshot(tab: SafariTabID, origin: String, controls: Bool = false) async throws -> SafariPageSnapshot {
         let reply = try await dependencies.channel.send(SafariPageMessage.snapshot, SafariSnapshotRequest(controls: controls).payload,
                                                         to: tab, expectedOrigin: origin, timeout: dependencies.replyTimeout)
-        guard let object = reply["snapshot"]?.object, let snapshot = SafariPageSnapshot(json: object),
+        guard let object = reply["snapshot"]?.object, let snapshot = await SafariPageSnapshot.decode(object),
               snapshot.isTop, snapshot.scriptOrigin == origin else { throw SafariPageChannelError.malformedReply }
         return snapshot
     }
@@ -836,7 +982,7 @@ final class SafariPopoverModel {
         }
     }
 
-    private var listingPhase: Bool { phase == .loading || phase == .busy }
+    private var listingPhase: Bool { isListing || phase == .loading || phase == .busy }
 
     private func appFailure(_ error: any Error) {
         switch error {
@@ -894,5 +1040,66 @@ final class SafariPopoverModel {
         let choices = prompt?.choices.count ?? 0
         prompt = nil
         continuation.resume(returning: index.flatMap { $0 >= 0 && $0 < choices ? $0 : nil })
+    }
+}
+
+extension SafariPopoverModel.Row {
+    /// What a search looks at: title, user name or detail, provider, saved hosts and tags.
+    nonisolated var searchTexts: [String] { [title, subtitle ?? "", signIn ?? "", savedHost ?? ""] + keywords }
+}
+
+/// The popover's search: every word must occur somewhere in a row. Uses the app search's own
+/// folding, so case, accents, width, kana and Korean initial consonants ("ㄱㅁ" finds "국민")
+/// behave the same in both.
+nonisolated struct SafariRowFilter: Sendable {
+    private nonisolated struct Word: Sendable {
+        let bytes: [UInt8]
+        let initials: [UInt8]?
+        /// Full syllables of the word, which must match exactly even in an initials search.
+        let syllables: [Range<Int>]
+    }
+    private let words: [Word]
+
+    /// Nil when there is nothing to search for.
+    init?(_ text: String) {
+        words = SearchFolding.fold(String(text.prefix(512))).split(separator: " ").map { part in
+            let bytes = Array(part.utf8)
+            guard SearchFolding.containsInitialConsonant(String(part)) else { return Word(bytes: bytes, initials: nil, syllables: []) }
+            return Word(bytes: bytes, initials: SearchFolding.initialConsonantProjection(bytes) ?? bytes,
+                        syllables: SearchFolding.syllableRanges(bytes))
+        }
+        if words.isEmpty { return nil }
+    }
+
+    func matching(_ rows: [(id: String, texts: [String])]) -> Set<String> {
+        var found: Set<String> = []
+        for row in rows {
+            if Task.isCancelled { break }
+            if matches(row.texts) { found.insert(row.id) }
+        }
+        return found
+    }
+
+    func matches(_ texts: [String]) -> Bool {
+        // The separator never occurs in folded text, so no word matches across two fields.
+        var folded: [UInt8] = []
+        for text in texts where !text.isEmpty {
+            folded += SearchFolding.foldedBytes(text)
+            folded.append(SearchFolding.fieldSeparator)
+        }
+        let initials = words.contains { $0.initials != nil } ? SearchFolding.initialConsonantProjection(folded) ?? folded : folded
+        return words.allSatisfy { contains($0, folded: folded, initials: initials) }
+    }
+
+    private func contains(_ word: Word, folded: [UInt8], initials: [UInt8]) -> Bool {
+        guard let needle = word.initials else { return SearchFolding.find(word.bytes, in: folded) != nil }
+        var from = 0
+        while let offset = SearchFolding.find(needle, in: initials, from: from) {
+            if word.syllables.allSatisfy({ range in
+                folded[(offset + range.lowerBound)..<(offset + range.upperBound)].elementsEqual(word.bytes[range])
+            }) { return true }
+            from = offset + 1
+        }
+        return false
     }
 }

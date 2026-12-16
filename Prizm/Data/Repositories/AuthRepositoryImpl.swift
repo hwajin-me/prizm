@@ -62,6 +62,21 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     private var loadedUserId: String?
     private var unlockGeneration: UInt64 = 0
 
+    // MARK: - Accounts
+
+    /// User IDs signed in on this Mac (see `AccountRegistry`).
+    let accountRegistry: AccountRegistry
+    /// The account to return to when "Add Account" is cancelled.
+    private var addingFromAccountID: String?
+    private(set) var isAddingAccount = false
+    /// Whether the active account enrolled Touch ID; nil for an account from before
+    /// several accounts were supported, where the app-wide preference decides alone.
+    /// Cached so `biometricUnlockAvailable` stays a keychain-free check.
+    private var activeBiometricEnrolled: Bool?
+    /// The account list as last loaded (launch, sign-in, switch). Sign-out uses it instead of
+    /// reading the keychain, like `loadedUserId`.
+    private var loadedAccountIDs: [String]?
+
     // MARK: - Init
 
     init(
@@ -80,6 +95,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         self.offlineCache = offlineCache
         self.itemHistory = itemHistory
         self.credentialIdentities = credentialIdentities
+        self.accountRegistry = AccountRegistry(keychain: keychain)
     }
 
     // MARK: - Server configuration
@@ -98,7 +114,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     }
 
     func setServerEnvironment(_ environment: ServerEnvironment) async throws {
-        if let stored = storedAccount(), stored.serverEnvironment != environment {
+        // While another account is being added, the signed-in accounts keep their local data.
+        if !isAddingAccount, let stored = storedAccount(), stored.serverEnvironment != environment {
             LoginUsage.clear()
             SyncTimestampRepositoryImpl.clearAll()
             try await offlineCache?.wipe()
@@ -666,6 +683,9 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             logger.debug("No stored account — activeUserId not found")
             return nil
         }
+        activeBiometricEnrolled = biometricEnrollment(for: userId)
+        // Also adopts an account signed in before several accounts were supported.
+        loadedAccountIDs = accountRegistry.accountIDs()
         do {
             return try account(for: userId)
         } catch {
@@ -674,6 +694,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         }
     }
 
+    /// Signs out the active account. Other signed-in accounts stay: the next one becomes
+    /// active (locked), and only the signed-out account's tokens and keys are removed.
     func signOut() async throws {
         unlockGeneration &+= 1
         await crypto.lockVault()
@@ -682,40 +704,60 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         _ = await tokenRefreshTask?.result
         logger.info("Signing out — clearing session data")
         unsavedRefreshToken = nil
+        isAddingAccount = false
+        addingFromAccountID = nil
+        // Prefer the loaded identity: sign-out should not need a credential read. Launch
+        // loads the account outside this repository, so fall back to the account list then;
+        // guessing "last account" would delete every other account's sign-in.
+        let signingOut = loadedUserId ?? accountRegistry.activeID()
+        let remaining = signingOut.map { id in (loadedAccountIDs ?? accountRegistry.accountIDs()).filter { $0 != id } } ?? []
         var deletionError: Error?
         do {
-            LoginUsage.clear()
-            SyncTimestampRepositoryImpl.clearAll()
+            if remaining.isEmpty {
+                LoginUsage.clear()
+                SyncTimestampRepositoryImpl.clearAll()
+            } else if let signingOut, let email = try? readString(key: KeychainKey.user(signingOut, "email")) {
+                SyncTimestampRepositoryImpl.clear(email: email)
+            }
+            // One snapshot slot, written by the active account: it is this account's.
             try await offlineCache?.wipe()
         } catch {
             // Continue credential removal even when offline storage cannot be wiped.
             deletionError = error
         }
         do {
-            try await itemHistory?.clearAll()
+            // Each account has its own history; the others keep theirs.
+            if remaining.isEmpty { try await itemHistory?.clearAll() }
+            else if let signingOut { try await itemHistory?.clear(accountID: signingOut) }
         } catch {
             deletionError = deletionError ?? error
         }
-        // Use loaded identity only: disabling biometrics must not trigger a
-        // credential read while signing out an inaccessible keychain.
-        if let userId = loadedUserId {
+        if let userId = signingOut {
             do {
                 try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(userId))
-                AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+                if !remaining.contains(where: { biometricEnrollment(for: $0) == true }) {
+                    AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+                }
             } catch { deletionError = deletionError ?? error }
         }
 
-        // Delete the consolidated session before any reads or per-key mutations.
-        // A failure must reach the caller rather than reporting a completed sign-out.
-        do { try keychain.delete(key: KeychainKey.activeUserId) }
-        catch { deletionError = error }
-        if let userId = loadedUserId {
-            for suffix in ["accessToken", "refreshToken", "encUserKey", "kdfParams", "email", "name", "serverEnvironment"] {
-                do { try keychain.delete(key: KeychainKey.user(userId, suffix)) }
-                catch { deletionError = deletionError ?? error }
+        if let userId = signingOut, let next = remaining.first {
+            // Point at the next account first: an interrupted sign-out never leaves the
+            // signed-out account active. Deleting `activeUserId` would remove every account.
+            do { try writeString(next, key: KeychainKey.activeUserId) }
+            catch { deletionError = error }
+            deletionError = removeAccountEntries(userId) ?? deletionError
+        } else {
+            // Last account: delete the consolidated session before any reads or per-key
+            // mutations. A failure must reach the caller rather than reporting a completed sign-out.
+            do { try keychain.delete(key: KeychainKey.activeUserId) }
+            catch { deletionError = error }
+            // The list went with the consolidated item; rewriting it would recreate that item.
+            if let userId = signingOut {
+                deletionError = removeAccountEntries(userId, updatingList: false) ?? deletionError
             }
+            loadedUserId = nil
         }
-        loadedUserId = nil
 
         // Use self.lockVault() rather than crypto.lockVault() directly so that the
         // .vaultDidLock notification is posted — ItemEditViewModel observes it to
@@ -726,10 +768,45 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         // from a heap dump after sign-out (Constitution §III).
         await apiClient.clearAccessToken()
 
-        serverEnvironment = nil
+        loadedAccountIDs = remaining.isEmpty ? nil : remaining
+        if let next = remaining.first, let account = try? account(for: next) {
+            serverEnvironment = account.serverEnvironment
+            await apiClient.setBaseURL(account.serverEnvironment.base)
+            activeBiometricEnrolled = biometricEnrollment(for: next)
+        } else {
+            serverEnvironment = nil
+            activeBiometricEnrolled = nil
+        }
         await onAccountChanged?()
         pendingTwoFactor  = nil
         if let deletionError { throw deletionError }
+    }
+
+    /// Per-account entries removed at sign-out. The accepted-KDF and organization-key pins
+    /// stay on purpose: they protect the next sign-in to the same account.
+    private static let accountEntrySuffixes = ["accessToken", "refreshToken", "encUserKey", "kdfParams",
+                                               "email", "name", "serverEnvironment", "biometricUnlock", "avatarColor"]
+
+    /// Deletes one account's entries and its place in the account list; returns the first failure.
+    private func removeAccountEntries(_ userId: String, updatingList: Bool = true) -> Error? {
+        var failure: Error?
+        for suffix in Self.accountEntrySuffixes {
+            do { try keychain.delete(key: KeychainKey.user(userId, suffix)) }
+            catch KeychainError.itemNotFound { continue }
+            catch { failure = failure ?? error }
+        }
+        if updatingList {
+            do { try accountRegistry.remove(userId) }
+            catch { failure = failure ?? error }
+        }
+        return failure
+    }
+
+    /// The Touch ID enrollment recorded for an account; nil when none was recorded
+    /// (an account from the single-account version).
+    private func biometricEnrollment(for userId: String) -> Bool? {
+        guard let data = try? keychain.read(key: KeychainKey.user(userId, "biometricUnlock")) else { return nil }
+        return String(decoding: data, as: UTF8.self) == "1"
     }
 
     // MARK: - Lock
@@ -763,7 +840,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     var biometricUnlockAvailable: Bool {
         // Fast synchronous check for UI binding (design Decision 5).
         // Actual Keychain item existence is verified only inside unlockWithBiometrics().
-        guard AppDefaults.store.bool(forKey: "biometricUnlockEnabled") else { return false }
+        guard AppDefaults.store.bool(forKey: "biometricUnlockEnabled"), activeBiometricEnrolled != false else { return false }
         var error: NSError?
         let available = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
         logBiometricAvailabilityFailure(error)
@@ -801,6 +878,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             data: data,
             key: KeychainKey.biometricVaultKey(userId)
         )
+        try writeString("1", key: KeychainKey.user(userId, "biometricUnlock"))
+        activeBiometricEnrolled = true
         AppDefaults.store.set(true, forKey: "biometricUnlockEnabled")
         logger.info("Biometric unlock enabled")
     }
@@ -808,7 +887,13 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     func disableBiometricUnlock() async throws {
         let userId = try readString(key: KeychainKey.activeUserId)
         try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(userId))
-        AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+        activeBiometricEnrolled = false
+        if accountRegistry.accountIDs().count > 1 {
+            try writeString("0", key: KeychainKey.user(userId, "biometricUnlock"))
+        }
+        // The app-wide preference stays on while another account still uses Touch ID.
+        let othersEnrolled = accountRegistry.accountIDs().contains { $0 != userId && biometricEnrollment(for: $0) == true }
+        if !othersEnrolled { AppDefaults.store.set(false, forKey: "biometricUnlockEnabled") }
         logger.info("Biometric unlock disabled")
     }
 
@@ -1008,12 +1093,22 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         logger.info("Session finalized for user \(userId, privacy: .private)")
         unsavedRefreshToken = nil
 
-        if let previousID = try? readString(key: KeychainKey.activeUserId), previousID != userId {
-            LoginUsage.clear()
-            SyncTimestampRepositoryImpl.clearAll()
-            try await offlineCache?.wipe()
-            try await itemHistory?.clearAll()
-            try await disableBiometricUnlock()
+        let previousID = try? readString(key: KeychainKey.activeUserId)
+        let knownAccounts = accountRegistry.accountIDs()
+        if let previousID, previousID != userId {
+            if knownAccounts.contains(previousID) {
+                // Another account signs in beside the previous one, which stays signed in.
+                // Its vault must not stay decrypted next to this one (normally already locked
+                // by `beginAddingAccount`); its local data stays for when it is used again.
+                await onVaultLocked?()
+                await credentialIdentities?.clear()
+            } else {
+                LoginUsage.clear()
+                SyncTimestampRepositoryImpl.clearAll()
+                try await offlineCache?.wipe()
+                try await itemHistory?.clearAll()
+                try await disableBiometricUnlock()
+            }
         }
 
         // Decrypt the encrypted user key using the stretched master keys.
@@ -1048,6 +1143,22 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         try keychain.write(data: envJSON, key: KeychainKey.user(userId, "serverEnvironment"))
 
         await apiClient.setAccessToken(accessToken)
+
+        if !knownAccounts.contains(userId) {
+            do {
+                // An account added beside others has not enrolled Touch ID yet.
+                if !knownAccounts.isEmpty { try writeString("0", key: KeychainKey.user(userId, "biometricUnlock")) }
+                try accountRegistry.add(userId)
+            } catch {
+                // The account works as the active one (the registry always lists it); it is
+                // only missing from the switcher while another account is active.
+                logger.error("Recording the new account failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        activeBiometricEnrolled = biometricEnrollment(for: userId)
+        loadedAccountIDs = accountRegistry.accountIDs()
+        isAddingAccount = false
+        addingFromAccountID = nil
 
         await onAccountChanged?()
         return Account(
@@ -1216,5 +1327,96 @@ nonisolated enum CoreSecurityError: LocalizedError, Equatable {
         case .kdfDowngradeRejected:
             "Sign-in stopped: the server asked for weaker master password protection than before. Nothing derived from your password was sent."
         }
+    }
+}
+
+// MARK: - Several accounts
+
+extension AuthRepositoryImpl: AccountDirectory {
+
+    func accounts() -> [AccountSummary] { accountRegistry.summaries() }
+
+    var activeAccountID: String? { accountRegistry.activeID() }
+
+    /// - Security goal: one decrypted vault at a time. The active vault is locked first
+    ///   (keys zeroed, decrypted items, key caches and the AutoFill index cleared, bearer
+    ///   token dropped); the chosen account then needs its own unlock.
+    func switchAccount(to id: String) async throws {
+        guard accountRegistry.accountIDs().contains(id), let target = try? account(for: id) else {
+            throw AccountError.unknownAccount
+        }
+        if pendingTwoFactor != nil { cancelTwoFactor() }
+        isAddingAccount = false
+        addingFromAccountID = nil
+        guard id != accountRegistry.activeID() else { return }
+        tokenRefreshTask?.cancel()
+        unsavedRefreshToken = nil
+        await lockVault()
+        try writeString(id, key: KeychainKey.activeUserId)
+        serverEnvironment = target.serverEnvironment
+        await apiClient.setBaseURL(target.serverEnvironment.base)
+        activeBiometricEnrolled = biometricEnrollment(for: id)
+        loadedAccountIDs = accountRegistry.accountIDs()
+        logger.info("Switched the active account")
+        await onAccountChanged?()
+    }
+
+    func beginAddingAccount() async {
+        if pendingTwoFactor != nil { cancelTwoFactor() }
+        if !isAddingAccount { addingFromAccountID = accountRegistry.activeID() }
+        isAddingAccount = true
+        tokenRefreshTask?.cancel()
+        await lockVault()
+        logger.info("Adding an account")
+    }
+
+    func cancelAddingAccount() async {
+        guard isAddingAccount else { return }
+        if pendingTwoFactor != nil { cancelTwoFactor() }
+        isAddingAccount = false
+        let previous = addingFromAccountID
+        addingFromAccountID = nil
+        // The sign-form may have pointed the API client at another server.
+        if let previous, let account = try? account(for: previous) {
+            serverEnvironment = account.serverEnvironment
+            await apiClient.setBaseURL(account.serverEnvironment.base)
+        }
+        logger.info("Adding an account was cancelled")
+    }
+
+    /// Stores the avatar color from the synced profile for the switcher; writes only on change.
+    func recordAvatarColor(_ color: String?, for accountID: String) {
+        guard accountRegistry.accountIDs().contains(accountID) else { return }
+        let key = KeychainKey.user(accountID, "avatarColor")
+        let stored = (try? keychain.read(key: key)).map { String(decoding: $0, as: UTF8.self) }
+        guard stored != color else { return }
+        do {
+            if let color, AccountRegistry.isHexColor(color) { try writeString(color, key: key) }
+            else { try keychain.delete(key: key) }
+        } catch {
+            // Cosmetic only: the switcher falls back to a color derived from the account.
+            logger.error("Saving the avatar color failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func signOut(accountID: String) async throws {
+        guard accountID != accountRegistry.activeID() else {
+            try await signOut()
+            return
+        }
+        guard accountRegistry.accountIDs().contains(accountID) else { throw AccountError.unknownAccount }
+        var failure: Error?
+        if let email = try? readString(key: KeychainKey.user(accountID, "email")) {
+            SyncTimestampRepositoryImpl.clear(email: email)
+        }
+        do { try await itemHistory?.clear(accountID: accountID) }
+        catch { failure = error }
+        do { try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(accountID)) }
+        catch { failure = failure ?? error }
+        failure = removeAccountEntries(accountID) ?? failure
+        loadedAccountIDs = accountRegistry.accountIDs()
+        logger.info("Signed out an inactive account")
+        await onAccountChanged?()
+        if let failure { throw failure }
     }
 }

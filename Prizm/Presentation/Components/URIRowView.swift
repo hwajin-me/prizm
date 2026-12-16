@@ -35,19 +35,24 @@ struct URIRowView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            // Open sits on the row next to Copy, as a link button, instead of a small button below.
+            HStack(alignment: .lastTextBaseline, spacing: Spacing.headerGap) {
             FieldRowView(label: label, value: uri, itemId: itemId, onCopy: onCopy)
-            Button("Open") {
+            Button {
                 // App and server links ask first, showing the full address (LoginLinkOpener).
                 message = opener?.open(uri)
                 if let message {
                     NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                         userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
                 }
+            } label: {
+                Image(systemName: "arrow.up.right.square").foregroundStyle(AccentStyle.text)
             }
-                .font(Typography.utility)
                 .buttonStyle(.borderless)
+                .help("Open")
                 .disabled(kind == .mobileApp || kind == .rejected || opener == nil)
                 .accessibilityLabel("Open \(label.lowercased())")
+            }
             if isServer {
                 Text("Opens in the app registered for this address after you confirm. Never used for AutoFill.")
                     .font(Typography.fieldLabel).foregroundStyle(.secondary)

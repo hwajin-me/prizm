@@ -42,11 +42,8 @@ struct AttachmentsSectionView: View {
     var body: some View {
         NativeDetailSection("Attachments") {
             Group {
-                if visibleAttachments.isEmpty {
-                    emptyState
-                } else {
-                    attachmentRows
-                }
+                // No "No attachments" row: the Add button alone says it.
+                attachmentRows
                 addButton
             }
         }
@@ -60,17 +57,6 @@ struct AttachmentsSectionView: View {
     }
 
     // MARK: - Subviews
-
-    @ViewBuilder
-    private var emptyState: some View {
-        HStack {
-            Text("No attachments")
-                .font(Typography.fieldLabel)
-                .foregroundStyle(.tertiary)
-            Spacer()
-        }
-        .padding(.vertical, Spacing.rowVertical)
-    }
 
     @ViewBuilder
     private var attachmentRows: some View {
@@ -95,15 +81,15 @@ struct AttachmentsSectionView: View {
                 } else {
                     Image(systemName: "paperclip")
                 }
-                Text("Add Attachment")
+                Text("Add Attachment…")
                     .font(Typography.fieldValue)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isPicking ? Color.secondary : Color.accentColor)
+        .foregroundStyle(isPicking ? Color.secondary : AccentStyle.text)
         .disabled(isPicking)
-        .padding(.vertical, Spacing.rowVertical)
+        .padding(.vertical, Spacing.formRowVertical)
         .accessibilityLabel("Add Attachment")
         .accessibilityIdentifier(AccessibilityID.Attachment.addButton)
         .vaultMutationControl()

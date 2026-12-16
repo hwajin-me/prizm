@@ -63,6 +63,8 @@ nonisolated enum SidebarSelection {
     case collection(String)
     /// Transient state while the user is typing a new collection name inline.
     case newCollection(organizationId: String)
+    /// Items with this tag or one nested under it (`ItemTags`); the full path ("Work/Clients").
+    case tag(String)
 }
 
 extension SidebarSelection {
@@ -80,6 +82,7 @@ extension SidebarSelection {
         case .organization:                  return "Organization"
         case .collection:                    return "Collection"
         case .newCollection:                 return "New Collection"
+        case .tag(let path):                 return path
         }
     }
 }
@@ -99,6 +102,7 @@ nonisolated extension SidebarSelection: Hashable {
         case (.collection(let a), .collection(let b)):                   return a == b
         case (.newCollection(let a), .newCollection(let b)):             return a == b
         case (.template(let a), .template(let b)): return a == b
+        case (.tag(let a), .tag(let b)):                                 return a == b
         default:                                                         return false
         }
     }
@@ -117,6 +121,7 @@ nonisolated extension SidebarSelection: Hashable {
         case .verificationCodes:                 hasher.combine(9)
         case .template(let template): hasher.combine(10); hasher.combine(template.rawValue)
         case .securityCheck:                     hasher.combine(11)
+        case .tag(let path):                     hasher.combine(12); hasher.combine(path)
         }
     }
 }

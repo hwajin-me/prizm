@@ -13,6 +13,7 @@ import SwiftUI
 struct UnlockView: View {
 
     @ObservedObject var viewModel: UnlockViewModel
+    @Environment(AccountSwitcherModel.self) private var accounts: AccountSwitcherModel?
 
     @FocusState private var passwordFocused: Bool
 
@@ -82,14 +83,32 @@ struct UnlockView: View {
                     .accessibilityIdentifier(AccessibilityID.Unlock.errorMessage)
             }
 
-            // MARK: Sign in with a different account — FR-039
-            Button("Sign in with a different account") {
-                viewModel.signInWithDifferentAccount()
+            // MARK: Other accounts — FR-039
+            if let accounts {
+                // Several accounts: switch to another one or add one; this account stays signed in.
+                Menu("Use Another Account") {
+                    ForEach(accounts.others) { other in
+                        Button("\(other.displayName) — \(other.serverHost)") { accounts.onSwitch(other.id) }
+                            .accessibilityLabel("Switch to \(other.accessibilityDescription)")
+                    }
+                    if !accounts.others.isEmpty { Divider() }
+                    Button("Add Account…") { accounts.onAdd() }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .font(Typography.screenBody)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
+            } else {
+                Button("Sign in with a different account") {
+                    viewModel.signInWithDifferentAccount()
+                }
+                .buttonStyle(.plain)
+                .font(Typography.screenBody)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
             }
-            .buttonStyle(.plain)
-            .font(Typography.screenBody)
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
         }
         .padding(Spacing.authCardPadding)
         .frame(width: Spacing.authCardWidth)

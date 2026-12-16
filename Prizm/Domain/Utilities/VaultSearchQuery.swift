@@ -6,7 +6,8 @@ import Foundation
 /// Grammar, informally:
 /// - words separated by whitespace must all match (AND), each in any field;
 /// - "quoted phrases" (also “…”, 「…」, 『…』) match as one unit, spaces included;
-/// - `type:`, `folder:`, `url:`, `user:` take a text value (quotes allowed: `folder:"Work 2"`);
+/// - `type:`, `folder:`, `url:`, `user:`, `tag:` take a text value (quotes allowed:
+///   `folder:"Work 2"`); `tag:Work` also finds the nested tag "Work/Clients";
 /// - `has:otp`, `has:passkey`, `has:attachment`, `is:favorite`, `is:shared` are flags; an
 ///   unknown flag value ("has:cake") is plain text;
 /// - consecutive number words ("+82 10 1234 5678", "4242 4242") also match as one number with
@@ -20,10 +21,13 @@ nonisolated struct VaultSearchQuery: Equatable, Sendable {
         let initials: [UInt8]?
         /// Syllables in `bytes` that a projection match must still match exactly.
         let syllables: [Range<Int>]
+        /// As typed (trimmed), for matches that are not folded text searches (`tag:`).
+        let text: String
 
         init?(_ text: String) {
             let folded = SearchFolding.fold(text).trimmingCharacters(in: .whitespaces)
             guard !folded.isEmpty else { return nil }
+            self.text = text.trimmingCharacters(in: .whitespaces)
             bytes = Array(folded.utf8)
             if SearchFolding.containsInitialConsonant(folded) {
                 initials = SearchFolding.initialConsonantProjection(bytes) ?? bytes
@@ -32,6 +36,11 @@ nonisolated struct VaultSearchQuery: Equatable, Sendable {
                 initials = nil
                 syllables = []
             }
+        }
+
+        /// Needles are equal when they search for the same folded text, however it was typed.
+        static func == (lhs: Needle, rhs: Needle) -> Bool {
+            lhs.bytes == rhs.bytes && lhs.initials == rhs.initials && lhs.syllables == rhs.syllables
         }
     }
 
@@ -55,6 +64,8 @@ nonisolated struct VaultSearchQuery: Equatable, Sendable {
         case folder(Needle)
         case url(Needle)
         case user(Needle)
+        /// A tag path ("Work/Clients"); matches the tag and tags nested under it.
+        case tag(Needle)
         case has(Feature)
         case flag(Flag)
     }
@@ -138,6 +149,7 @@ nonisolated struct VaultSearchQuery: Equatable, Sendable {
         case "folder": return Needle(value).map(Filter.folder)
         case "url":    return Needle(value).map(Filter.url)
         case "user":   return Needle(value).map(Filter.user)
+        case "tag":    return ItemTags.normalized([value]).first.flatMap(Needle.init).map(Filter.tag)
         case "has":    return features[flag].map(Filter.has)
         case "is":     return flags[flag].map(Filter.flag)
         default:       return nil

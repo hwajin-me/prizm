@@ -47,6 +47,11 @@ actor SyncTimestampRepositoryImpl: SyncTimestampRepository {
         }
     }
 
+    /// Removes one account's timestamp (its sign-out); other signed-in accounts keep theirs.
+    nonisolated static func clear(email: String, in defaults: UserDefaults = AppDefaults.store) {
+        defaults.removeObject(forKey: keyPrefix + email.lowercased())
+    }
+
     /// - Parameters:
     ///   - email: The account email used to scope the UserDefaults key. Lowercased before use
     ///     to match the Bitwarden server's email normalisation convention, so different

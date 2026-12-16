@@ -39,12 +39,13 @@ final class SafariPageAnalysisTests: XCTestCase {
     private typealias F = SafariSnapshotFixture
     private let login = ["username": "ann", "current-password": "pw"]
 
-    /// The patterns are built with `try!` from constants: touching every table here turns a
-    /// typo into a test failure instead of an extension crash.
-    func testEveryPatternCompiles() {
-        XCTAssertFalse(SafariPageAnalysis.rules.isEmpty)
-        XCTAssertFalse(SafariPageAnalysis.nationalRules.isEmpty)
-        XCTAssertFalse(SafariPageAnalysis.documentIssued.test(""))
+    /// The word tables and the remaining date patterns are built from constants on first use:
+    /// touching them here turns a typo into a test failure instead of an extension crash.
+    func testEveryTableBuilds() {
+        XCTAssertFalse(SafariPageAnalysis.vocabulary.isEmpty)
+        XCTAssertFalse(SafariPageAnalysis.lexicon.hits(SafariFieldWords("card number")).isEmpty)
+        XCTAssertFalse(SafariPageAnalysis.contextLexicon.hits(SafariFieldWords("passport")).isEmpty)
+        XCTAssertEqual(SafariPageAnalysis.date(F.field(0, label: "TT.MM.JJJJ"), "1990-01-31", language: "de"), "31.01.1990")
         XCTAssertNil(SafariPageAnalysis.classify(autocomplete: "", hint: "", type: "text"))
     }
 

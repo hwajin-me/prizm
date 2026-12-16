@@ -88,7 +88,7 @@ final class TOTPCodesViewModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshNow(items: items)
-                try? await Task.sleep(for: self.delayUntilNextSecond())
+                try? await Task.sleep(for: self.delayUntilNextCode())
             }
         }
     }
@@ -227,9 +227,12 @@ final class TOTPCodesViewModel: ObservableObject {
     // MARK: - Timing
 
     /// Sleeps to the next whole second so countdowns tick in step with the clock (SC-004).
-    private func delayUntilNextSecond() -> Duration {
+    /// Codes change only with their period, so the loop sleeps until the first one ends. The
+    /// views count down by themselves; copying reads the clock again (`currentCopyValue`).
+    private func delayUntilNextCode() -> Duration {
         let seconds = now().timeIntervalSince1970
-        let fraction = seconds - seconds.rounded(.down)
-        return .milliseconds(Int((1 - fraction) * 1000))
+        let periods = Set(cached.values.map { Double(max($0.code.period, 1)) }).union([30])
+        let wait = periods.map { $0 - seconds.truncatingRemainder(dividingBy: $0) }.min() ?? 1
+        return .milliseconds(Int((max(wait, 0) * 1000).rounded(.up)) + 5)
     }
 }

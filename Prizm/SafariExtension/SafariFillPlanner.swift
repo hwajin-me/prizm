@@ -15,7 +15,9 @@ nonisolated extension SafariPageAnalysis {
     /// One form only: the visible form with the most fields that have a value. Ambiguous
     /// national-number boxes count, so their form is refused rather than another one chosen.
     static func plan(values: [String: String], snapshot: SafariPageSnapshot, preferredLanguages: [String] = Locale.preferredLanguages) -> FillPlan {
+        let values = expanded(values)
         let national = nationalKeys.first { values[$0] != nil }
+        func isNational(_ key: String?) -> Bool { key != nil && (key == national || (national == "ssn" && key == "ssn-last4")) }
         let all = entries(snapshot, values: values)
         var order: [Int?] = []
         var stats: [Int?: (count: Int, visible: Bool)] = [:]
@@ -30,7 +32,7 @@ nonisolated extension SafariPageAnalysis {
         for form in order { if let s = stats[form], s.visible, s.count > best { chosen = .some(form); best = s.count } }
         guard best > 0, let form = chosen else { return .nothing }
         let scoped = all.filter { $0.field.form == form }
-        if let national, !scoped.contains(where: { $0.key == national }) {
+        if national != nil, !scoped.contains(where: { isNational($0.key) }) {
             return scoped.contains(where: { $0.key == "national-ambiguous" }) ? .ambiguous : .nothing
         }
         var context = Context(languages: [snapshot.language] + preferredLanguages + ["en"])
@@ -53,8 +55,8 @@ nonisolated extension SafariPageAnalysis {
                 var j = i + 1
                 while j < scoped.count && group.count < 3 {
                     let next = scoped[j]
-                    if next.key == "tel" || (next.key == nil && (next.field.maxLength ?? 0) > 0 && (next.field.maxLength ?? 0) <= 4) { group.append(next.field) } else { break }
-                    j += 1
+                    guard next.key == "tel" else { break }
+                    group.append(next.field); j += 1
                 }
                 let digits = (context.separateCode ? values["tel-subscriber"] : nil) ?? values["tel-national"]
                 if group.count > 1, let digits, let parts = phoneParts(group, digits: digits, values: values) {
@@ -74,11 +76,20 @@ nonisolated extension SafariPageAnalysis {
                 var group = [field]
                 var j = i + 1
                 while j < scoped.count && scoped[j].key == key { group.append(scoped[j].field); j += 1 }
-                if let parts = nationalParts(key, raw, count: group.count) { zip(group, parts).forEach { set($0, $1) } }
+                if let parts = nationalParts(key, raw, boxes: group) { zip(group, parts).forEach { set($0, $1) } }
                 i += group.count - 1
                 continue
             }
             guard let value = value(for: key, field: field, values: values, context: context), !value.isEmpty else { continue }
+            if key == "email", field.after.hasPrefix("@"), let local = values["email-local"] { set(field, local); continue }
+            if nationalKeys.contains(key), field.maxLength != nil {
+                let group = scoped[i...].prefix { $0.key == key }.map(\.field)
+                if group.count > 1, let parts = nationalParts(key, raw, boxes: group) {
+                    zip(group, parts).forEach { set($0, $1) }
+                    i += group.count - 1
+                    continue
+                }
+            }
             let splittable = key == "one-time-code" || key == "cc-number" || nationalKeys.contains(key) || key == "kr-license-serial"
                 || (key == "postal-code" && value.replacingOccurrences(of: #"[\s-]"#, with: "", options: .regularExpression).allSatisfy(\.isASCIIDigit))
             if splittable, let max = field.maxLength, max < value.count {
@@ -90,9 +101,7 @@ nonisolated extension SafariPageAnalysis {
                 var j = i + 1
                 while j < scoped.count && capacity < whole.count {
                     let next = scoped[j]
-                    // 주민등록번호 뒷자리 is often a masked box with no label of its own.
-                    let back = key == "kr-rrn" && next.key == "current-password" && next.field.maxLength == 7
-                    guard next.key == key || next.key == nil || back, let size = next.field.maxLength, next.field.tag != "select" else { break }
+                    guard next.key == key, let size = next.field.maxLength, next.field.tag != "select" else { break }
                     group.append(next.field); capacity += size; j += 1
                 }
                 guard capacity >= whole.count else { continue }
@@ -115,6 +124,23 @@ nonisolated extension SafariPageAnalysis {
         var separateCode = false
     }
 
+    /// Adds the parts a form may ask for separately: a date's year, month and day, the last
+    /// four digits of an SSN, the two sides of an e-mail address.
+    static func expanded(_ values: [String: String]) -> [String: String] {
+        var out = values
+        for key in ["bday", "document-expiry", "document-issued"] {
+            guard let parts = values[key]?.split(separator: "-").map(String.init), parts.count == 3, parts[0].count == 4 else { continue }
+            for (name, part) in zip(["year", "month", "day"], parts) where out[key + "-" + name] == nil { out[key + "-" + name] = part }
+        }
+        // The month and year are kept on their own; a single expiry box takes both.
+        if out["cc-exp"] == nil, let month = values["cc-exp-month"], let year = values["cc-exp-year"] { out["cc-exp"] = month + "/" + year }
+        if let digits = values["ssn"]?.filter(\.isASCIIDigit), digits.count == 9 { out["ssn-last4"] = String(digits.suffix(4)) }
+        if let email = values["email"], let at = email.lastIndex(of: "@") {
+            out["email-local"] = String(email[..<at]); out["email-domain"] = String(email[email.index(after: at)...])
+        }
+        return out
+    }
+
     // MARK: - Values
 
     static func value(for key: String, field: SafariFieldSnapshot, values: [String: String], context: Context) -> String? {
@@ -133,22 +159,30 @@ nonisolated extension SafariPageAnalysis {
         if key == "cc-exp", let monthValue = values["cc-exp-month"], let year = values["cc-exp-year"] {
             let month = monthValue.count < 2 ? "0" + monthValue : monthValue
             let fullYear = year.count == 2 ? "20" + year : year
-            let hint = field.placeholder + " " + field.ariaLabel
             candidate = field.type == "month" ? fullYear + "-" + month
-                : hint.range(of: "yyyy", options: .caseInsensitive) != nil || field.maxLength == 7 ? month + "/" + fullYear
-                : month + "/" + String(fullYear.suffix(2))
+                : DateStyle(field: field, monthOnly: true, language: context.languages.first ?? "").text(year: fullYear, month: month, day: "")
         }
         guard var value = candidate, !value.isEmpty else { return nil }
         // Prefer digits: grouping can exceed the site's maximum length.
         if key == "cc-number" { value = value.filter(\.isASCIIDigit) }
-        if key == "cc-exp-month" && text && field.maxLength == 2 && value.count < 2 { value = "0" + value }
-        if key == "cc-exp-year" && text && field.maxLength == 2 { value = String(value.suffix(2)) }
-        if key == "cc-exp-year" && text && field.maxLength == 4 && value.count == 2 { value = "20" + value }
+        if text, key.hasSuffix("-month") || key.hasSuffix("-day"), value.count < 2 { value = "0" + value }
+        if text, key.hasSuffix("-year") {
+            let short = field.maxLength == 2 || (field.maxLength == nil && folded(field.placeholder) == "yy")
+            if short { value = String(value.suffix(2)) } else if value.count == 2 { value = "20" + value }
+        }
+        if text, key == "country", !field.autocomplete.split(separator: " ").contains("country") { value = countryName(value, language: context.languages.first ?? "") }
+        if text, key == "address-level1", field.maxLength == 2, value.count > 2,
+           let code = usStates.first(where: { folded($0.value) == folded(value) })?.key { value = code }
+        // "123-45-6789" for a box that takes digits only.
+        if text, nationalKeys.contains(key) || key == "postal-code", !fits(field, value) {
+            let digits = value.filter { $0 != "-" && $0 != " " }
+            if fits(field, digits) { value = digits }
+        }
         if key == "street-address" && field.tag != "textarea" { value = value.replacingOccurrences(of: "\n", with: ", ") }
         // ZIP+4 into a five-character ZIP box.
         if key == "postal-code" && text && field.maxLength == 5,
            value.range(of: #"^\d{5}-\d{4}$"#, options: .regularExpression) != nil { value = String(value.prefix(5)) }
-        if (key == "document-expiry" || key == "document-issued") && text { value = date(field, value) }
+        if ["document-expiry", "document-issued", "bday"].contains(key) && text { value = date(field, value, language: context.languages.first ?? "") }
         if !text { return option(field, key: key, value: value, values: values, languages: context.languages)?.value }
         return value
     }
@@ -207,16 +241,91 @@ nonisolated extension SafariPageAnalysis {
         return [head] + parts
     }
 
-    /// Template dates are stored yyyy-mm-dd; match the box's own format where it says one.
-    static func date(_ field: SafariFieldSnapshot, _ value: String) -> String {
-        guard value.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return value }
+    /// How a page writes a date: from its own hint ("MM/YY", "TT.MM.JJJJ", "1990-01-31"),
+    /// the size of the box, then the page's language.
+    struct DateStyle: Equatable, Sendable {
+        enum Part: Equatable, Sendable { case year, shortYear, month, day }
+        var parts: [Part] = [.year, .month, .day]
+        var separator = "-"
+
+        private static let word = #"(yyyy|yy|jjjj|jj|aaaa|aa|mm|dd|tt|gg)"#
+        private static let gap = #"\s*([/.\-–년월]?)\s*"#
+        private static let three = Pattern(#"(?<![a-z])"# + word + gap + word + gap + word + #"(?![a-z])"#, caseInsensitive: true)
+        private static let two = Pattern(#"(?<![a-z])"# + word + gap + word + #"(?![a-z])"#, caseInsensitive: true)
+        private static let yearFirst = Pattern(#"\b(?:19|20)\d{2}([/.\-]?)\d{2}\1\d{2}\b"#)
+        private static let yearLast = Pattern(#"\b(\d{2})([/.\-])(\d{2})\2(?:19|20)\d{2}\b"#)
+
+        private static func groups(_ pattern: Pattern, _ text: String) -> [String]? {
+            guard let match = pattern.regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+            return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
+        }
+
+        /// "jj" is a French day beside "aaaa" and a German year otherwise.
+        private static func part(_ word: String, among all: [String]) -> Part {
+            switch word {
+            case "yyyy", "jjjj", "aaaa": .year
+            case "yy", "aa": .shortYear
+            case "jj": all.contains { $0.hasPrefix("a") } ? .day : .shortYear
+            case "mm": .month
+            default: .day
+            }
+        }
+
+        init(field: SafariFieldSnapshot, monthOnly: Bool = false, language: String) {
+            let hint = [field.placeholder, field.described, field.label, field.ariaLabel, field.title, field.before].joined(separator: " ").lowercased()
+            if !monthOnly, let found = Self.groups(Self.three, hint) {
+                let words = [found[1], found[3], found[5]]
+                (parts, separator) = (words.map { Self.part($0, among: words) }, found[2])
+                return
+            }
+            if monthOnly, let found = Self.groups(Self.two, hint) {
+                let words = [found[1], found[3]]
+                let read = words.map { Self.part($0, among: ["yy"]) }
+                if read.contains(.month), !read.contains(.day) { (parts, separator) = (read, found[2]); return }
+            }
+            if monthOnly {
+                let long = [6, 7].contains(field.maxLength ?? 0)
+                (parts, separator) = ([.month, long ? .year : .shortYear], [4, 6].contains(field.maxLength ?? 0) ? "" : "/")
+                return
+            }
+            if let found = Self.groups(Self.yearFirst, hint) { (parts, separator) = ([.year, .month, .day], found[1]); return }
+            let locale = language.lowercased()
+            let monthFirst = locale == "en-us"
+            if let found = Self.groups(Self.yearLast, hint) {
+                let first = Int(found[1]) ?? 0, second = Int(found[3]) ?? 0
+                (parts, separator) = (second > 12 || (first <= 12 && monthFirst) ? [.month, .day, .year] : [.day, .month, .year], found[2])
+                return
+            }
+            let size = field.maxLength ?? 99
+            if size == 6 { (parts, separator) = ([.shortYear, .month, .day], ""); return }
+            switch locale.prefix(2) {
+            case "de": (parts, separator) = ([.day, .month, .year], ".")
+            case "fr", "es", "it", "pt": (parts, separator) = ([.day, .month, .year], "/")
+            case "en" where locale.count > 2: (parts, separator) = (monthFirst ? [.month, .day, .year] : [.day, .month, .year], "/")
+            default: (parts, separator) = ([.year, .month, .day], locale.hasPrefix("ja") ? "/" : "-")
+            }
+            if size < 10 { separator = "" }
+        }
+
+        func text(year: String, month: String, day: String) -> String {
+            parts.map { part in
+                switch part {
+                case .year: year
+                case .shortYear: String(year.suffix(2))
+                case .month: month
+                case .day: day
+                }
+            }.joined(separator: ["년", "월"].contains(separator) ? "-" : separator)
+        }
+    }
+
+    /// Dates are stored yyyy-mm-dd; written the way the box asks for.
+    static func date(_ field: SafariFieldSnapshot, _ value: String, language: String = "") -> String {
+        let parts = value.split(separator: "-").map(String.init)
+        guard parts.map(\.count) == [4, 2, 2], parts.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }) else { return value }
         if field.type == "date" { return value }
         if field.type == "month" { return String(value.prefix(7)) }
-        let hint = (field.placeholder + " " + field.ariaLabel).lowercased()
-        if field.maxLength == 8 || hint.contains("yyyymmdd") { return value.replacingOccurrences(of: "-", with: "") }
-        if hint.range(of: #"yyyy\s*/\s*mm"#, options: .regularExpression) != nil { return value.replacingOccurrences(of: "-", with: "/") }
-        if hint.range(of: #"yyyy\s*\.\s*mm"#, options: .regularExpression) != nil { return value.replacingOccurrences(of: "-", with: ".") }
-        return value
+        return DateStyle(field: field, language: language).text(year: parts[0], month: parts[1], day: parts[2])
     }
 
     // MARK: - Dropdowns
@@ -232,16 +341,70 @@ nonisolated extension SafariPageAnalysis {
         "WI": "Wisconsin", "WY": "Wyoming", "PR": "Puerto Rico", "GU": "Guam", "VI": "U.S. Virgin Islands", "AS": "American Samoa",
         "MP": "Northern Mariana Islands"]
 
-    /// Names a region code goes by: the page's language, the user's languages and English.
-    static func countryNames(_ value: String, languages: [String]) -> Set<String> {
-        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        var names: Set<String> = [raw.lowercased()]
-        guard raw.count == 2, raw.allSatisfy({ $0.isASCII && $0.isLetter }) else { return names }
-        for language in languages where !language.isEmpty {
-            if let name = Locale(identifier: language).localizedString(forRegionCode: raw.uppercased()) { names.insert(name.lowercased()) }
+    /// ISO 3166 alpha-3 codes and the everyday names the system's own lists leave out.
+    private static let countryAliases: [String: String] = [
+        "US": "usa|united states of america|the united states|u s a|america|미합중국|米国|アメリカ合衆国|美利坚合众国|estados unidos de america|etats unis d amerique",
+        "KR": "kor|korea|republic of korea|korea republic of|south korea|korea south|korea south republic of|대한민국|한국|韓国|大韓民国|韩国|republik korea|coree|corea", "KP": "prk|north korea",
+        "JP": "jpn|일본|日本国", "CN": "chn|people s republic of china|中国|中國|중화인민공화국|mainland china", "TW": "twn|taiwan|대만|台湾|台灣", "HK": "hkg|hong kong|홍콩|香港",
+        "MO": "mac|macau|macao", "GB": "gbr|uk|great britain|united kingdom of great britain and northern ireland|england|영국|英国|英國|grossbritannien",
+        "DE": "deu|ger|독일|ドイツ|德国", "FR": "fra|프랑스|フランス|法国", "ES": "esp|espana", "IT": "ita", "PT": "prt", "BR": "bra", "CA": "can", "AU": "aus", "NZ": "nzl",
+        "IN": "ind", "MX": "mex", "CH": "che", "AT": "aut", "NL": "nld|holland|the netherlands", "BE": "bel", "SE": "swe", "NO": "nor", "DK": "dnk", "FI": "fin", "PL": "pol",
+        "IE": "irl|republic of ireland", "SG": "sgp", "VN": "vnm|vietnam|viet nam", "TH": "tha", "PH": "phl", "ID": "idn", "MY": "mys", "RU": "rus|russia|russian federation",
+        "TR": "tur|turkey|turkiye", "UA": "ukr", "CZ": "cze|czech republic|czechia", "GR": "grc", "HU": "hun", "IL": "isr", "AE": "are|uae", "SA": "sau", "ZA": "zaf", "AR": "arg",
+        "CL": "chl", "CO": "col", "EG": "egy"]
+
+    /// Folded country name or code → alpha-2 code, in every language Prizm recognizes forms in.
+    /// Names two countries share are left out.
+    private static let regionCodes: [String: String] = {
+        var names: [String: String] = [:]
+        var shared: Set<String> = []
+        func add(_ name: String, _ code: String) {
+            if let known = names[name], known != code { shared.insert(name) } else { names[name] = code }
         }
+        let locales = ["en", "ko", "ja", "zh-Hans", "zh-Hant", "de", "fr", "es", "pt", "it"].map(Locale.init(identifier:))
+        for region in Locale.Region.isoRegions where region.identifier.count == 2 && region.identifier.allSatisfy(\.isLetter) {
+            for locale in locales { if let name = locale.localizedString(forRegionCode: region.identifier) { add(folded(name), region.identifier) } }
+        }
+        for name in shared { names[name] = nil }
+        for (code, list) in countryAliases { for name in list.split(separator: "|") { names[String(name)] = code } }
+        for region in Locale.Region.isoRegions where region.identifier.count == 2 && region.identifier.allSatisfy(\.isLetter) { names[region.identifier.lowercased()] = region.identifier }
         return names
+    }()
+
+    /// The country a stored value or an option means: "KR", "KOR", "대한민국", "South Korea (+82)".
+    static func regionCode(_ text: String) -> String? {
+        let name = folded(text)
+        if let code = regionCodes[name] { return code }
+        let outside = text.prefix { $0 != "(" && $0 != "[" }.drop { !$0.isLetter }
+        guard outside.count >= 3, outside.count < text.count else { return nil }
+        return regionCodes[folded(String(outside))]
     }
+
+    /// A stored country code spelled out for a text box, in the page's language.
+    private static func countryName(_ value: String, language: String) -> String {
+        guard value.count == 2, let code = regionCode(value) else { return value }
+        return Locale(identifier: language.isEmpty ? "en" : language).localizedString(forRegionCode: code) ?? value
+    }
+
+    /// Korean provinces and Japanese prefectures under their full, short and English names.
+    private static let provinces: [[String]] = [
+        "서울특별시|서울|서울시|seoul", "부산광역시|부산|부산시|busan", "대구광역시|대구|대구시|daegu", "인천광역시|인천|인천시|incheon", "광주광역시|광주|광주시|gwangju",
+        "대전광역시|대전|대전시|daejeon", "울산광역시|울산|울산시|ulsan", "세종특별자치시|세종|세종시|sejong", "경기도|경기|gyeonggi|gyeonggi-do", "강원특별자치도|강원도|강원|gangwon|gangwon-do",
+        "충청북도|충북|chungbuk|chungcheongbuk-do", "충청남도|충남|chungnam|chungcheongnam-do", "전북특별자치도|전라북도|전북|jeonbuk|jeollabuk-do", "전라남도|전남|jeonnam|jeollanam-do",
+        "경상북도|경북|gyeongbuk|gyeongsangbuk-do", "경상남도|경남|gyeongnam|gyeongsangnam-do", "제주특별자치도|제주도|제주|jeju|jeju-do",
+        "北海道|hokkaido", "青森県|青森|aomori", "岩手県|岩手|iwate", "宮城県|宮城|miyagi", "秋田県|秋田|akita", "山形県|山形|yamagata", "福島県|福島|fukushima", "茨城県|茨城|ibaraki",
+        "栃木県|栃木|tochigi", "群馬県|群馬|gunma", "埼玉県|埼玉|saitama", "千葉県|千葉|chiba", "東京都|東京|tokyo", "神奈川県|神奈川|kanagawa", "新潟県|新潟|niigata", "富山県|富山|toyama",
+        "石川県|石川|ishikawa", "福井県|福井|fukui", "山梨県|山梨|yamanashi", "長野県|長野|nagano", "岐阜県|岐阜|gifu", "静岡県|静岡|shizuoka", "愛知県|愛知|aichi", "三重県|三重|mie",
+        "滋賀県|滋賀|shiga", "京都府|京都|kyoto", "大阪府|大阪|osaka", "兵庫県|兵庫|hyogo", "奈良県|奈良|nara", "和歌山県|和歌山|wakayama", "鳥取県|鳥取|tottori", "島根県|島根|shimane",
+        "岡山県|岡山|okayama", "広島県|広島|hiroshima", "山口県|山口|yamaguchi", "徳島県|徳島|tokushima", "香川県|香川|kagawa", "愛媛県|愛媛|ehime", "高知県|高知|kochi", "福岡県|福岡|fukuoka",
+        "佐賀県|佐賀|saga", "長崎県|長崎|nagasaki", "熊本県|熊本|kumamoto", "大分県|大分|oita", "宮崎県|宮崎|miyazaki", "鹿児島県|鹿児島|kagoshima", "沖縄県|沖縄|okinawa",
+        "ontario|on", "quebec|qc", "british columbia|bc", "alberta|ab", "manitoba|mb", "saskatchewan|sk", "nova scotia|ns", "new brunswick|nb",
+        "newfoundland and labrador|nl", "prince edward island|pe", "yukon|yt", "northwest territories|nt", "nunavut|nu",
+    ].map { $0.split(separator: "|").map { folded(String($0)) } } + usStates.map { [folded($0.key), folded($0.value)] }
+
+    private static let sexNames: [Set<String>] = [
+        ["male", "m", "man", "남", "남성", "남자", "男", "男性", "mannlich", "herr", "homme", "masculin", "hombre", "masculino", "maschio", "uomo", "homem"],
+        ["female", "f", "woman", "여", "여성", "여자", "女", "女性", "weiblich", "frau", "femme", "feminin", "mujer", "femenino", "femmina", "donna", "mulher", "feminino"]]
 
     private static let plusCode = Pattern(#"\+\s?(\d{1,3})\b"#)
     private static let regionToken = Pattern(#"(?:^|[^A-Z])([A-Z]{2})(?:[^A-Z]|$)"#)
@@ -275,22 +438,32 @@ nonisolated extension SafariPageAnalysis {
     static func option(_ field: SafariFieldSnapshot, key: String, value: String, values: [String: String], languages: [String]) -> SafariSelectOption? {
         let options = field.options.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
         if key == "tel-country-code" { return callingCodeOption(options, values: values) }
-        func norm(_ v: String) -> String { v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        if let exact = options.first(where: { norm($0.value) == norm(value) || norm($0.text) == norm(value) }) { return exact }
-        if key == "country" || key == "country-name" {
-            let wanted = countryNames(value, languages: languages)
-            return options.first { wanted.contains(norm($0.text)) || !countryNames($0.value, languages: languages).isDisjoint(with: wanted) }
+        let wanted = folded(value)
+        if let exact = options.first(where: { folded($0.value) == wanted || folded($0.text) == wanted }), key != "cc-exp-month" { return exact }
+        if key == "country" || key == "country-name" || key == "nationality" {
+            guard let code = regionCode(value) else { return nil }
+            return options.first { regionCode($0.text) == code || regionCode($0.value) == code }
         }
-        if key == "cc-exp-month" { return options.first { Int($0.value) != nil && Int($0.value) == Int(value) } }
-        if key == "cc-exp-year" { return options.first { $0.value.suffix(2) == value.suffix(2) } }
-        if key == "address-level1", let alias = usStates.first(where: { norm($0.key) == norm(value) || norm($0.value) == norm(value) }),
-           let match = options.first(where: { [norm($0.value), norm($0.text)].contains { $0 == norm(alias.key) || $0 == norm(alias.value) } }) {
-            return match
+        if key.hasSuffix("-month") || key.hasSuffix("-day") {
+            guard let number = Int(value) else { return nil }
+            // The text first: "January" may carry the value 0.
+            func stands(_ option: SafariSelectOption) -> Int? {
+                (key.hasSuffix("-month") ? monthNumber(name: option.text) : nil) ?? optionNumber(option) ?? Int(option.value)
+            }
+            return options.first { stands($0) == number }
         }
+        if key.hasSuffix("-year") {
+            return options.first { $0.value == value } ?? options.first { ($0.value.suffix(2) == value.suffix(2)) && Int($0.value) != nil }
+                ?? options.first { optionNumber($0).map { $0 % 100 == (Int(value) ?? -1) % 100 } ?? false }
+        }
+        if key == "sex", let names = sexNames.first(where: { $0.contains(wanted) }) {
+            return options.first { names.contains(folded($0.text)) || names.contains(folded($0.value)) }
+        }
+        if key == "address-level1", let names = provinces.first(where: { $0.contains(wanted) }),
+           let match = options.first(where: { names.contains(folded($0.text)) || names.contains(folded($0.value)) }) { return match }
         if key == "address-level1" || key == "address-level2" {
-            // "서울" ↔ "서울특별시", "東京" ↔ "東京都": only a single unambiguous prefix match.
-            let v = norm(value)
-            let prefixed = v.count < 2 ? [] : options.filter { let t = norm($0.text); return t.hasPrefix(v) || (t.count >= 2 && v.hasPrefix(t)) }
+            // "성남시" ↔ "성남시 분당구": only a single unambiguous prefix match.
+            let prefixed = wanted.count < 2 ? [] : options.filter { let t = folded($0.text); return t.hasPrefix(wanted) || (t.count >= 2 && wanted.hasPrefix(t)) }
             if prefixed.count == 1 { return prefixed[0] }
         }
         return nil
@@ -298,11 +471,12 @@ nonisolated extension SafariPageAnalysis {
 
     // MARK: - National numbers
 
-    /// Known box layouts of national numbers, used only when the page states no box sizes.
-    static func nationalParts(_ key: String, _ value: String, count: Int) -> [String]? {
+    /// Known box layouts of national numbers; nil when the boxes say they are sized otherwise.
+    static func nationalParts(_ key: String, _ value: String, boxes: [SafariFieldSnapshot]) -> [String]? {
         let digits = value.filter { !$0.isWhitespace && $0 != "-" }
-        let layouts: [String: [Int: [Int]]] = ["kr-rrn": [2: [6, 7]], "jp-my-number": [3: [4, 4, 4]], "license-number": [4: [2, 2, 6, 2]]]
-        guard let sizes = layouts[key]?[count], sizes.reduce(0, +) == digits.count else { return nil }
+        let layouts: [String: [Int: [Int]]] = ["kr-rrn": [2: [6, 7]], "jp-my-number": [3: [4, 4, 4]], "license-number": [4: [2, 2, 6, 2]], "ssn": [3: [3, 2, 4]]]
+        guard let sizes = layouts[key]?[boxes.count], sizes.reduce(0, +) == digits.count,
+              zip(boxes, sizes).allSatisfy({ ($0.maxLength ?? $1) >= $1 }) else { return nil }
         var rest = Substring(digits)
         return sizes.map { size in defer { rest = rest.dropFirst(size) }; return String(rest.prefix(size)) }
     }

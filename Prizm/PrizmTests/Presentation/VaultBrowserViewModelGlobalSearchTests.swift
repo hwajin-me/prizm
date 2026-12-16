@@ -490,3 +490,78 @@ extension VaultBrowserViewModelGlobalSearchTests {
         XCTAssertEqual(model.sidebarSelection, .trash)
     }
 }
+
+// MARK: - Sidebar tags and hidden categories
+
+extension VaultBrowserViewModelGlobalSearchTests {
+
+    private func tagged(_ id: String, _ tags: String?) -> VaultItem {
+        let fields = tags.map { [CustomField(name: "Tags", value: $0, type: .text, linkedId: nil)] } ?? []
+        return VaultItem(id: id, name: id, isFavorite: false, isDeleted: false,
+                         creationDate: Date(timeIntervalSince1970: 0), revisionDate: Date(timeIntervalSince1970: 0),
+                         content: .secureNote(SecureNoteContent(notes: nil, customFields: fields)))
+    }
+
+    private func taggedSUT() async -> (VaultBrowserViewModel, [VaultItem]) {
+        let items = [tagged("a", "Work"), tagged("b", "Work/Clients"), tagged("c", "Home"), tagged("d", nil)]
+        // The model loads the vault list (and so the tags) itself when it starts.
+        await vault.populate(items: items, folders: [], organizations: [], collections: [], syncedAt: .now)
+        let stub = LargeVaultSearchStub(count: 0)
+        stub.items = items
+        let model = rankedSUT(stub)
+        await wait("the tag tree is built") { !model.tagTree.isEmpty }
+        return (model, items)
+    }
+
+    func testTagTreeIsBuiltFromTheVaultList() async {
+        let (model, _) = await taggedSUT()
+        XCTAssertEqual(model.tagTree.map(\.path), ["Home", "Work"])
+        XCTAssertEqual(model.tagTree.last?.count, 2)
+        XCTAssertEqual(model.tagTree.last?.children.map(\.path), ["Work/Clients"])
+    }
+
+    func testSelectingATagListsItsItemsAndNestedOnes() async {
+        let (model, _) = await taggedSUT()
+        model.sidebarSelection = .tag("Work")
+        await wait("the tag's items are listed") { Set(model.displayedItems.map(\.id)) == ["a", "b"] }
+        model.sidebarSelection = .tag("Work/Clients")
+        await wait("only the nested tag's item is listed") { model.displayedItems.map(\.id) == ["b"] }
+    }
+
+    func testASelectedTagThatNoItemHasAnyMoreSelectsAllItems() async {
+        let (model, items) = await taggedSUT()
+        model.sidebarSelection = .tag("Home")
+        model.metadataItems = items.filter { $0.id != "c" }
+        await wait("the selection moves to All Items") { model.sidebarSelection == .allItems }
+    }
+
+    func testHidingTheSelectedCategorySelectsAllItems() async {
+        let (model, _) = await taggedSUT()
+        model.sidebarSelection = .favorites
+        model.hiddenSidebarCategories = [HiddenSidebarCategories.verificationCodes]
+        XCTAssertEqual(model.sidebarSelection, .favorites, "hiding another category keeps the selection")
+        XCTAssertFalse(model.showsInSidebar(.verificationCodes))
+        model.hiddenSidebarCategories.insert(HiddenSidebarCategories.favorites)
+        XCTAssertEqual(model.sidebarSelection, .allItems)
+
+        model.sidebarSelection = .tag("Work")
+        model.hiddenSidebarCategories.insert(HiddenSidebarCategories.tags)
+        XCTAssertEqual(model.sidebarSelection, .allItems, "hiding Tags hides every tag")
+        XCTAssertTrue(model.showsInSidebar(.trash))
+    }
+
+    func testHiddenCategoryItemsStayInAllItems() async {
+        let (model, items) = await taggedSUT()
+        model.hiddenSidebarCategories = Set(HiddenSidebarCategories.all)
+        model.refreshItems()
+        await wait("every item is listed") { model.displayedItems.count == items.count }
+    }
+
+    func testLockForgetsTags() async {
+        let (model, _) = await taggedSUT()
+        model.sidebarSelection = .tag("Work")
+        model.clear()
+        XCTAssertTrue(model.tagTree.isEmpty)
+        XCTAssertEqual(model.sidebarSelection, .allItems)
+    }
+}

@@ -17,9 +17,13 @@ struct SafariPopoverView: View {
         }
         .padding(Spacing.rowHorizontal)
         .frame(width: ControlMetrics.compactSheetWidth)
-        .onChange(of: model.rows) { _, _ in selection = model.preselected }
+        .onChange(of: model.visibleRows.map(\.id)) { _, ids in
+            // A choice made in the list survives rows that are added or narrowed around it.
+            if focus == .list, let selection, ids.contains(selection) { return }
+            selection = model.preselected
+        }
         // Each opening starts loading: re-read Settings > Appearance from the app then.
-        .sharedInterfaceAppearance(reloadingOn: model.phase == .loading)
+        .sharedInterfaceAppearance(reloadingOn: model.origin == nil)
     }
 
     // MARK: - Header
@@ -103,6 +107,8 @@ struct SafariPopoverView: View {
                     .accessibilityLabel("Search items")
             }
             if let prompt = model.prompt { promptPanel(prompt) }
+            if model.suggestsNewPassword { newPassword }
+            if !model.passkeyRows.isEmpty { passkeys }
             if !model.rows.isEmpty { list }
             if let notice = model.notice { message(notice.text, systemImage: notice.isError ? "exclamationmark.triangle" : "info.circle", isError: notice.isError) }
             if let hint = model.hint {
@@ -142,7 +148,7 @@ struct SafariPopoverView: View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
             ForEach(0..<model.placeholderCount, id: \.self) { _ in
                 HStack(spacing: Spacing.itemRowGap) {
-                    Image(systemName: icon).frame(width: Spacing.itemRowIconSize).foregroundStyle(.secondary)
+                    Image(systemName: Self.icon(model.kind)).frame(width: Spacing.itemRowIconSize).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
                         Text(verbatim: "Placeholder item name").font(Typography.listTitle)
                         Text(verbatim: "placeholder@example.com").font(Typography.listSubtitle)
@@ -154,6 +160,33 @@ struct SafariPopoverView: View {
         .padding(.vertical, Spacing.compact)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading")
+    }
+
+    /// A sign-up form: the generator comes before the logins already saved for this site.
+    private var newPassword: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text("This form asks for a new password.").font(Typography.bannerText)
+            Button("Generate and Fill a Password") { model.perform { await $0.generatePassword() } }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.busy)
+                .help("Fills a new password from Prizm’s generator into this form, then offers to save it.")
+        }
+    }
+
+    /// Passkeys come before passwords. macOS performs the sign-in, so this only says how.
+    private var passkeys: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            ForEach(model.passkeyRows) { row in
+                Label {
+                    Text(["Passkey: \(row.title)", row.subtitle].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+                } icon: {
+                    Image(systemName: "person.badge.key")
+                }
+                .font(Typography.listTitle)
+            }
+            Text(model.passkeyHelp).font(Typography.utility).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var list: some View {
@@ -177,7 +210,7 @@ struct SafariPopoverView: View {
 
     private func rowView(_ row: SafariPopoverModel.Row) -> some View {
         HStack(alignment: .top, spacing: Spacing.itemRowGap) {
-            Image(systemName: icon)
+            Image(systemName: Self.icon(row.kind))
                 .frame(width: Spacing.itemRowIconSize)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
@@ -198,6 +231,9 @@ struct SafariPopoverView: View {
                 if let note = row.automaticNote {
                     Text(note).font(Typography.utility).fixedSize(horizontal: false, vertical: true)
                 }
+                if row.passkey && model.passkeyRows.isEmpty {
+                    Text("Has a passkey for this site").font(Typography.utility).foregroundStyle(.secondary)
+                }
                 if let badge = row.badge {
                     Text(badge).font(Typography.utility).foregroundStyle(.secondary)
                 }
@@ -208,8 +244,8 @@ struct SafariPopoverView: View {
         .accessibilityHint(row.used ? "Already used. Choose Refresh for a new list." : "Fills this item into the page.")
     }
 
-    private var icon: String {
-        switch model.kind {
+    private static func icon(_ kind: SafariFillKind) -> String {
+        switch kind {
         case .login: "person.crop.circle"
         case .otp: "number"
         case .card: "creditcard"
@@ -222,8 +258,10 @@ struct SafariPopoverView: View {
         HStack(spacing: Spacing.headerGap) {
             Button("Save Login…") { model.perform { await $0.saveLogin() } }
                 .help("Reads the username and password you typed on this page and opens Prizm’s Save Login window.")
-            Button("Generate Password") { model.perform { await $0.generatePassword() } }
-                .help("Fills a new password from Prizm’s generator into this sign-up form, then offers to save it.")
+            if !model.suggestsNewPassword {
+                Button("Generate Password") { model.perform { await $0.generatePassword() } }
+                    .help("Fills a new password from Prizm’s generator into this sign-up form, then offers to save it.")
+            }
         }
         .disabled(model.busy)
     }

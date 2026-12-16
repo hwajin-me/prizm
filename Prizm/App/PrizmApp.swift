@@ -35,12 +35,14 @@ struct PrizmApp: App {
         let _ = lifetime.configureOnce { configureReopen() }
         WindowGroup(id: "main") {
             rootView
+                .environment(rootVM.accountSwitcher)
                 .prizmWindowChrome()
                 .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
                 .onReceive(NotificationCenter.default.publisher(for: AppVisibilityController.openNotification)) { _ in
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
+                .tracksWindowCoverage()
                 .modifier(CredentialExchangePresentation(viewModel: container.credentialExchange))
                 .modifier(SafariSavePresentation(saves: container.safariSaves))
                 .modifier(SecurityPromptPresentation(prompts: container.securityPrompts))
@@ -157,6 +159,7 @@ struct PrizmApp: App {
                          quickAccessStatus: container.quickAccessStatus,
                          navigation: container.settingsNavigation,
                          itemHistory: container.itemHistory)
+                .environment(rootVM.accountSwitcher)
                 .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
                 .prizmWindowChrome()
         }
@@ -169,6 +172,10 @@ struct PrizmApp: App {
         lifetime.openMainWindow = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         container.safariSaves.openMainWindow = {
             AppVisibilityController.showMainWindow(open: { openWindow(id: "main") })
+        }
+        rootVM.accountSwitcher.onOpenSettings = {
+            container.settingsNavigation.pane = .accounts
+            openSettings()
         }
         appDelegate.settingsProvider = { container.settingsSyncViewModel.settings }
         appDelegate.hasUnsavedEdit = { rootVM.vaultBrowserVM.editSheetOpen }
@@ -294,9 +301,12 @@ protocol RootViewModelDependencies: AnyObject {
     /// Returns a fresh sync timestamp repository and use case scoped to the given email.
     /// Called after login/unlock to re-scope to the correct account before the first sync.
     func makeSyncTimestampDependencies(for email: String) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase)
+    /// The signed-in accounts; nil where only one account is supported (test doubles).
+    var accountDirectory: (any AccountDirectory)? { get }
 }
 
 extension RootViewModelDependencies {
+    var accountDirectory: (any AccountDirectory)? { nil }
     func refreshAppleSync() async {}
     func clearAppleSync() async throws {}
     func loadInitialAccount() async -> Account? { authRepo.storedAccount() }
@@ -314,6 +324,7 @@ extension AppContainer: RootViewModelDependencies {
     func clearAppleSync() async throws { try await appleSyncStore.clearAll() }
     var authRepo: any AuthRepository { authRepository }
     var vaultRepo: any VaultRepository { vaultStore }
+    var accountDirectory: (any AccountDirectory)? { authRepository }
 }
 
 /// Top-level state machine that decides which screen to show.
@@ -347,6 +358,8 @@ final class RootViewModel: ObservableObject {
 
     let loginVM:          LoginViewModel
     @Published var unlockVM: UnlockViewModel?
+    /// Signed-in accounts for the sidebar footer, unlock screen and Settings.
+    let accountSwitcher = AccountSwitcherModel()
     let vaultBrowserVM:   VaultBrowserViewModel
 
     private let container: any RootViewModelDependencies
@@ -365,7 +378,11 @@ final class RootViewModel: ObservableObject {
         self.loginVM        = container.makeLoginViewModel()
         self.vaultBrowserVM = container.makeVaultBrowserViewModel()
 
-        let shouldRestore = restoreSession ?? !AppContainer.isRunningTests
+        var shouldRestore = restoreSession ?? !AppContainer.isRunningTests
+        #if DEBUG
+        // The seeded vault replaces the stored account; a lookup that ends later would show login over it.
+        if UITestFixtures.isEnabled { shouldRestore = false }
+        #endif
         self.screen = shouldRestore ? .starting : .login
         self.unlockVM = nil
         self.isStarting = shouldRestore
@@ -374,6 +391,7 @@ final class RootViewModel: ObservableObject {
                 let account = await container.loadInitialAccount()
                 guard let self, self.isStarting else { return }
                 self.isStarting = false
+                self.refreshAccounts()
                 if let account {
                     self.unlockVM = container.makeUnlockViewModel(account: account)
                     self.screen = .unlock
@@ -388,6 +406,7 @@ final class RootViewModel: ObservableObject {
         }
 
         subscribeToFlowStates()
+        configureAccountSwitcher()
 
         #if DEBUG
         // XCUITest seam: skip login and show a seeded in-memory vault (see UITestFixtures).
@@ -399,6 +418,7 @@ final class RootViewModel: ObservableObject {
                     collections: [], syncedAt: Date()
                 )
                 self.transitionToVault(caller: "UITestFixtures")
+                if UITestFixtures.staysOnSync { self.screen = .syncing(message: "Syncing vault…"); return }
 
                 // Optional: open straight on the Codes list with an item selected (screenshots).
                 if UITestFixtures.opensOnCodes {
@@ -488,6 +508,7 @@ final class RootViewModel: ObservableObject {
     /// logic is identical in both flows. `caller` is included in the error log so the
     /// originating flow is identifiable when the account is unexpectedly missing.
     private func transitionToVault(caller: String) {
+        refreshAccounts()
         // Re-scope before recording: on first login the AppContainer was initialised without
         // a known email; this corrects the UserDefaults key before handleSyncCompleted writes to it.
         if let email = container.authRepo.storedAccount()?.email {
@@ -549,6 +570,7 @@ final class RootViewModel: ObservableObject {
             }
             if let result = loginVM.latestSyncResult { vaultBrowserVM.recordSyncResult(result) }
             else { vaultBrowserVM.markOfflineReadOnly() }
+            refreshAccounts()
             transitionToVault(caller: "handleLoginFlow")
         }
         logger.info("Screen transition → \(String(describing: state))")
@@ -565,8 +587,11 @@ final class RootViewModel: ObservableObject {
     /// Shows a confirmation alert before signing out (FR-014).
     func confirmSignOut() {
         let alert = NSAlert()
-        alert.messageText = "Sign Out"
-        alert.informativeText = "All local data will be cleared."
+        let email = accountSwitcher.active?.email
+        alert.messageText = email.map { "Sign out of \($0)?" } ?? "Sign Out"
+        alert.informativeText = accountSwitcher.accounts.count > 1
+            ? "This account's sign-in and local data are removed from this Mac. Other accounts stay signed in."
+            : "All local data will be cleared."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Sign Out")
         alert.addButton(withTitle: "Cancel")
@@ -577,6 +602,7 @@ final class RootViewModel: ObservableObject {
     /// Clears all session data and returns to the login screen.
     func signOut() {
         isStarting = false
+        let signedOutID = container.accountDirectory?.activeAccountID
         let previousUnlock = unlockVM
         previousUnlock?.invalidate()
         loginVM.invalidate()
@@ -619,10 +645,22 @@ final class RootViewModel: ObservableObject {
             await container.vaultKeyCache.clear()
             await container.orgKeyCache.clear()
             guard generation == shutdownGeneration else { return }
-            unlockVM = nil
             awaitingTOTP = false
-            screen   = .login
-            if let signOutError { loginVM.errorMessage = signOutError.localizedDescription }
+            refreshAccounts()
+            // Only another account that is still signed in may follow; with one account (or
+            // no account directory) sign-out always ends on login.
+            if let directory = container.accountDirectory, let nextID = directory.activeAccountID,
+               nextID != signedOutID, let next = container.authRepo.storedAccount(), next.userId == nextID {
+                // Another account is still signed in: it becomes active, locked.
+                let model = container.makeUnlockViewModel(account: next)
+                model.errorMessage = signOutError?.localizedDescription
+                unlockVM = model
+                screen = .unlock
+            } else {
+                unlockVM = nil
+                screen   = .login
+                if let signOutError { loginVM.errorMessage = signOutError.localizedDescription }
+            }
             logger.info("Sign out completed")
         }
     }
@@ -637,8 +675,16 @@ final class RootViewModel: ObservableObject {
     /// restore task owns the first screen, so a lock then is a no-op.
     /// - Parameter reason: Shown on the rebuilt unlock screen, e.g. why the session ended.
     func lockVault(reason: String? = nil) {
+        shutDownVault(reason: reason, then: nil)
+    }
+
+    /// What happens after the vault is locked: another account becomes active, or the
+    /// login screen adds one.
+    private enum AfterLock { case switchTo(String), addAccount }
+
+    private func shutDownVault(reason: String?, then next: AfterLock?) {
         if isStarting { return }
-        if case .login = screen, safariLocksInProgress == 0 { return }
+        if next == nil, case .login = screen, safariLocksInProgress == 0 { return }
         let previousUnlock = unlockVM
         previousUnlock?.invalidate()
         loginVM.invalidate()
@@ -664,10 +710,33 @@ final class RootViewModel: ObservableObject {
             await container.clearSessionImages()
             await container.vaultKeyCache.clear()
             await container.orgKeyCache.clear()
+            var message = reason
+            if let next, let directory = container.accountDirectory {
+                switch next {
+                case .switchTo(let id):
+                    do { try await directory.switchAccount(to: id) }
+                    catch {
+                        message = error.localizedDescription
+                        logger.error("Switching accounts failed: \(error.localizedDescription, privacy: .public)")
+                    }
+                case .addAccount:
+                    await directory.beginAddingAccount()
+                }
+            }
             guard generation == shutdownGeneration else { return }
+            refreshAccounts()
+            if case .addAccount? = next {
+                unlockVM = nil
+                loginVM.serverURL = ""
+                loginVM.email = ""
+                loginVM.errorMessage = nil
+                screen = .login
+                logger.info("Vault locked to add an account")
+                return
+            }
             if let account = container.authRepo.storedAccount() {
                 let model = container.makeUnlockViewModel(account: account)
-                model.errorMessage = reason
+                model.errorMessage = message
                 unlockVM = model
                 screen = .unlock
             } else {
@@ -675,6 +744,80 @@ final class RootViewModel: ObservableObject {
                 screen = .login
             }
             logger.info("Vault locked")
+        }
+    }
+
+    // MARK: - Accounts
+
+    private func configureAccountSwitcher() {
+        accountSwitcher.onSwitch = { [weak self] id in self?.switchAccount(to: id) }
+        accountSwitcher.onAdd = { [weak self] in self?.addAccount() }
+        accountSwitcher.onCancelAdd = { [weak self] in self?.cancelAddingAccount() }
+        accountSwitcher.onLock = { [weak self] in self?.lockVault() }
+        accountSwitcher.onSignOut = { [weak self] id in self?.signOut(accountID: id) }
+    }
+
+    func refreshAccounts() {
+        guard let directory = container.accountDirectory else { return }
+        accountSwitcher.update(accounts: directory.accounts(), activeID: directory.activeAccountID,
+                               isAddingAccount: directory.isAddingAccount)
+    }
+
+    /// Locks the current vault (decrypted items and keys are cleared) and shows the unlock
+    /// screen of `id`. Only one vault is decrypted at a time.
+    func switchAccount(to id: String) {
+        guard id != accountSwitcher.activeID || accountSwitcher.isAddingAccount else { return }
+        if case .login = screen, !accountSwitcher.isAddingAccount { return }
+        shutDownVault(reason: nil, then: .switchTo(id))
+    }
+
+    /// Locks the current vault and shows the login screen with Cancel.
+    func addAccount() {
+        if case .login = screen { return }
+        shutDownVault(reason: nil, then: .addAccount)
+    }
+
+    /// Leaves "Add Account" for the previous account's unlock screen.
+    func cancelAddingAccount() {
+        guard let directory = container.accountDirectory, directory.isAddingAccount else { return }
+        loginVM.invalidate()
+        shutdownGeneration &+= 1
+        let generation = shutdownGeneration
+        let previousShutdown = shutdownTask
+        shutdownTask = Task {
+            await previousShutdown?.value
+            await loginVM.finishInvalidation()
+            // A sign-in that finished in the meantime already unlocked its account.
+            await container.authRepo.lockVault()
+            await container.vaultRepo.clearVault()
+            await directory.cancelAddingAccount()
+            guard generation == shutdownGeneration else { return }
+            refreshAccounts()
+            awaitingTOTP = false
+            if let account = container.authRepo.storedAccount() {
+                unlockVM = container.makeUnlockViewModel(account: account)
+                screen = .unlock
+            } else {
+                unlockVM = nil
+                screen = .login
+            }
+        }
+    }
+
+    /// Signs out one account after the caller's confirmation. The active account goes
+    /// through the full sign-out; another account only loses its stored sign-in.
+    func signOut(accountID: String) {
+        guard let directory = container.accountDirectory, accountID != directory.activeAccountID else {
+            signOut()
+            return
+        }
+        Task {
+            do { try await directory.signOut(accountID: accountID) }
+            catch {
+                logger.error("Signing out an account failed: \(error.localizedDescription, privacy: .public)")
+                accountSwitcher.errorMessage = error.localizedDescription
+            }
+            refreshAccounts()
         }
     }
 

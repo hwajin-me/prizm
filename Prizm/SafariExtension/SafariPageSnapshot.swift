@@ -41,6 +41,8 @@ nonisolated enum SafariPageMessage {
     static let maxReplyNodes = 60_000
     static let maxReplyCharacters = 1_000_000
     static let maxTotalOptions = 3_000
+    /// Texts around a field (nearest texts, heading, group name, form hints).
+    static let maxNearText = 240
 }
 
 /// "prizm.snapshot" request options.
@@ -98,9 +100,26 @@ nonisolated struct SafariFieldSnapshot: Equatable, Sendable {
     var name = ""
     var idAttribute = ""
     var autocomplete = ""
-    /// Text of the element's `<label>`s.
+    /// Text of the element's `<label>`s, without the options or values of controls inside them.
     var label = ""
     var ariaLabel = ""
+    /// Text of the `aria-labelledby` elements, or of a label drawn over an otherwise unnamed box.
+    var labelledBy = ""
+    /// Text of the `aria-describedby` elements: often the expected format ("MM/YYYY").
+    var described = ""
+    var title = ""
+    /// Values of the naming attributes frameworks and payment libraries use (`formcontrolname`,
+    /// `data-stripe`, `data-testid`, …).
+    var dataHint = ""
+    /// Name of the enclosing `<fieldset>` or ARIA group.
+    var legend = ""
+    /// The nearest heading above the field in document order.
+    var heading = ""
+    /// Last visible texts between the previous field and this one, nearest last, one per line.
+    /// Only for fields without a label of their own.
+    var before = ""
+    /// First text after the field, e.g. "월" or "@".
+    var after = ""
     var placeholder = ""
     /// Index of the owning form among the snapshot's forms; nil for form-less fields.
     var form: Int?
@@ -123,7 +142,7 @@ nonisolated struct SafariFieldSnapshot: Equatable, Sendable {
     var visibility = SafariVisibility()
 
     /// The hint text the matcher reads, as fields.js joined it.
-    var hint: String { [label, name, idAttribute, ariaLabel, placeholder].joined(separator: " ") }
+    var hint: String { [label, name, idAttribute, ariaLabel, labelledBy, title, placeholder].joined(separator: " ") }
 }
 
 /// A button, link, `[role=button]` or submit input: what sign-in analysis presses.
@@ -140,12 +159,17 @@ nonisolated struct SafariControlSnapshot: Equatable, Sendable {
     var imageAlt = ""
     var idAttribute = ""
     var classes: [String] = []
-    /// data-provider / data-social, when present.
+    /// data-provider, data-social, data-oauth, data-idp, data-connection and similar, joined.
     var dataProvider = ""
+    /// Names of icons inside the control: SVG `<title>`, a child's aria-label or title, the
+    /// symbol an SVG `<use>` draws.
+    var iconText = ""
     /// Host of a link's absolute `href` (lowercased); empty for non-links or javascript: URLs.
     var hrefHost = ""
     /// Scheme of a link's `href` ("https", "javascript", …).
     var hrefScheme = ""
+    /// Path of a link's absolute `href`, without query or fragment (they can carry tokens).
+    var hrefPath = ""
     /// Host of the owning form's `action` (or the button's `formaction`), lowercased.
     var formActionHost = ""
     /// The nearest enclosing landmark: "nav", "footer", "aside", "header" or "" (ads and
@@ -187,8 +211,15 @@ nonisolated struct SafariPageSnapshot: Equatable, Sendable {
     var viewport: SafariRect
     /// `document.documentElement.lang`, for country names in the page's language.
     var language = ""
+    /// A field asks for passkeys from AutoFill (`autocomplete="… webauthn"`, WebAuthn
+    /// conditional mediation), visible or not.
+    var conditionalPasskey = false
     /// Number of forms; field and control `form` indexes are below it.
     var formCount: Int
+    /// For each form: its id, name, action path and submit buttons' texts.
+    var formHints: [String] = []
+    /// Texts of submit buttons outside any form, after the first field.
+    var looseHint = ""
     var fields: [SafariFieldSnapshot]
     var controls: [SafariControlSnapshot] = []
     var frames: [SafariFrameSnapshot] = []
@@ -261,6 +292,9 @@ nonisolated extension SafariJSON {
 }
 
 nonisolated extension SafariPageSnapshot {
+    /// `init(json:)` away from the main actor: a full snapshot has tens of thousands of values.
+    @concurrent static func decode(_ json: [String: SafariJSON]) async -> SafariPageSnapshot? { SafariPageSnapshot(json: json) }
+
     init?(json: [String: SafariJSON]) {
         func int(_ value: SafariJSON?) -> Int? { value?.index }
         guard let document = json["document"]?.string, (8...64).contains(document.count),
@@ -300,11 +334,15 @@ nonisolated extension SafariPageSnapshot {
         let ancestors: [String] = ancestorValues.compactMap { $0.string.map { Self.bounded($0, 2048) } }
         let alertValues: ArraySlice<SafariJSON> = (json["alerts"]?.array ?? []).prefix(10)
         let alertTexts: [String] = alertValues.compactMap { $0.string.map { Self.bounded($0, SafariPageMessage.maxText) } }
+        let hintValues: ArraySlice<SafariJSON> = (json["formHints"]?.array ?? []).prefix(formCount)
+        let hints: [String] = hintValues.map { Self.bounded($0.string, SafariPageMessage.maxNearText) }
         let focusedField: Int? = focused.flatMap { index in fields.contains { $0.element == index } ? index : nil }
         self.init(document: document, sequence: sequence, scriptOrigin: Self.bounded(scriptOrigin, 2048),
                   isTop: json["isTop"]?.bool ?? false,
                   ancestorOrigins: ancestors, viewport: viewport,
-                  language: Self.bounded(json["language"]?.string, 35), formCount: formCount, fields: fields, controls: controls, frames: frames,
+                  language: Self.bounded(json["language"]?.string, 35),
+                  conditionalPasskey: json["conditionalPasskey"]?.bool ?? false, formCount: formCount,
+                  formHints: hints, looseHint: Self.bounded(json["looseHint"]?.string, SafariPageMessage.maxNearText), fields: fields, controls: controls, frames: frames,
                   focusedField: focusedField,
                   pageText: Self.bounded(json["pageText"]?.string, SafariPageMessage.maxPageText),
                   alerts: alertTexts,
@@ -353,6 +391,9 @@ nonisolated extension SafariFieldSnapshot {
         self.init(element: element, tag: tag, type: text("type").lowercased())
         name = text("name"); idAttribute = text("idAttribute"); autocomplete = text("autocomplete").lowercased()
         label = text("label"); ariaLabel = text("ariaLabel"); placeholder = text("placeholder")
+        func near(_ key: String) -> String { SafariPageSnapshot.bounded(json[key]?.string, SafariPageMessage.maxNearText) }
+        labelledBy = near("labelledBy"); described = near("described"); title = text("title"); dataHint = near("dataHint")
+        legend = near("legend"); heading = near("heading"); before = near("before"); after = near("after")
         form = count("form").flatMap { $0 < formCount ? $0 : nil }
         maxLength = count("maxLength").flatMap { $0 > 0 ? $0 : nil }
         minLength = count("minLength").flatMap { $0 > 0 ? $0 : nil }
@@ -379,7 +420,8 @@ nonisolated extension SafariControlSnapshot {
         func text(_ key: String) -> String { SafariPageSnapshot.bounded(json[key]?.string, SafariPageMessage.maxText) }
         self.init(element: element, tag: SafariPageSnapshot.bounded(tag, 32).lowercased())
         role = text("role").lowercased(); self.text = text("text"); ariaLabel = text("ariaLabel"); title = text("title")
-        imageAlt = text("imageAlt"); idAttribute = text("idAttribute")
+        imageAlt = text("imageAlt"); idAttribute = text("idAttribute"); iconText = text("iconText")
+        hrefPath = SafariPageSnapshot.bounded(json["hrefPath"]?.string, 128)
         classes = (json["classes"]?.array ?? []).prefix(32).compactMap { $0.string.map { SafariPageSnapshot.bounded($0, 128) } }
         dataProvider = text("dataProvider").lowercased(); hrefHost = text("hrefHost").lowercased(); hrefScheme = text("hrefScheme").lowercased()
         formActionHost = text("formActionHost").lowercased()

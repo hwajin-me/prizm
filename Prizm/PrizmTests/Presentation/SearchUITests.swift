@@ -25,6 +25,16 @@ final class SearchUITests: XCTestCase {
         XCTAssertEqual(folders.map(\.completion), ["folder:Work "], "names with spaces are not offered")
     }
 
+    func testTagSuggestionsOfferExistingTags() {
+        let tags = ["Work", "Work/Clients", "Home Stuff"]
+        XCTAssertEqual(SearchOperators.suggestions(for: "tag:W", folderNames: [], tagNames: tags).map(\.completion),
+                       ["tag:Work ", "tag:Work/Clients "])
+        XCTAssertEqual(SearchOperators.suggestions(for: "bank tag:h", folderNames: [], tagNames: tags).map(\.completion),
+                       ["bank tag:\"Home Stuff\" "], "names with spaces are quoted")
+        XCTAssertTrue(SearchOperators.keys.contains("tag"))
+        XCTAssertFalse(SearchOperators.suggestions(for: "ta", folderNames: [], tagNames: tags).isEmpty)
+    }
+
     func testResultSectionsApplyTheListFilter() {
         let otp = VaultItem(id: "o", name: "B", isFavorite: false, isDeleted: false, creationDate: .now, revisionDate: .now,
                             content: .login(LoginContent(username: nil, password: nil, uris: [], totp: "JBSWY3DPEHPK3PXP",

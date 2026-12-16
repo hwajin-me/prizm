@@ -26,7 +26,7 @@ struct SignInPage {
 
     @discardableResult
     mutating func field(_ type: String, name: String = "", id: String = "", autocomplete: String = "", form: Int? = 0,
-                        maxLength: Int? = nil, readOnly: Bool = false, ariaLabel: String = "", hidden: Bool = false) -> Int {
+                        maxLength: Int? = nil, readOnly: Bool = false, ariaLabel: String = "", hidden: Bool = false, hasValue: Bool = false) -> Int {
         counter += 1
         let rect = Self.rect(y: Double(60 + 40 * counter))
         var object: [String: SafariJSON] = ["element": .number(Double(counter)), "tag": .string("input"), "type": .string(type),
@@ -35,6 +35,7 @@ struct SignInPage {
                                             "rect": rect, "visibility": Self.visibility(rect, hidden: hidden)]
         if let form { object["form"] = .number(Double(form)) }
         if let maxLength { object["maxLength"] = .number(Double(maxLength)) }
+        if hasValue { object["hasValue"] = .bool(true) }
         fields.append(object)
         return counter
     }
@@ -42,7 +43,7 @@ struct SignInPage {
     @discardableResult
     mutating func control(_ text: String, tag: String = "button", ariaLabel: String = "", imageAlt: String = "", classes: [String] = [],
                           id: String = "", dataProvider: String = "", host: String = "", scheme: String = "", form: Int? = nil,
-                          disabled: Bool = false, hidden: Bool = false, opacity: Double = 1, covered: Bool = false,
+                          landmark: String = "", disabled: Bool = false, hidden: Bool = false, opacity: Double = 1, covered: Bool = false,
                           rect: SafariJSON? = nil) -> Int {
         counter += 1
         let rect = rect ?? Self.rect(y: Double(60 + 40 * counter))
@@ -52,6 +53,7 @@ struct SignInPage {
                                             "hrefHost": .string(host), "hrefScheme": .string(scheme), "disabled": .bool(disabled),
                                             "rect": rect, "visibility": Self.visibility(rect, hidden: hidden, opacity: opacity, covered: covered)]
         if let form { object["form"] = .number(Double(form)) }
+        if !landmark.isEmpty { object["landmark"] = .string(landmark) }
         controls.append(object)
         return counter
     }
@@ -156,6 +158,100 @@ final class SafariSignInRulesTests: XCTestCase {
         XCTAssertEqual(find({ element = $0.control("카카오 로그인") }, provider: .kakao), .press(element))
         XCTAssertEqual(find({ $0.control("카카오페이로 결제") }, provider: .kakao), .none)
         XCTAssertEqual(find({ element = $0.control("", id: "appleid-signin") }, provider: .apple), .press(element))
+    }
+
+    func testEveryProviderInSeveralLanguages() {
+        let labels: [(String, SafariSignInProvider)] = [
+            ("Sign in with Apple", .apple), ("Microsoft로 로그인", .microsoft), ("Mit Microsoft anmelden", .microsoft), ("使用 Google 登录", .google),
+            ("使用谷歌登录", .google), ("Continuer avec Facebook", .facebook), ("Sign in with X", .x), ("Twitterでログイン", .x),
+            ("Continuar con LinkedIn", .linkedin), ("Sign in with Slack", .slack), ("Entrar com Discord", .discord),
+            ("Yahoo! JAPAN IDでログイン", .yahooJapan), ("Log in with PayPal", .paypal), ("Accedi con Amazon", .amazon), ("Log in with Okta", .okta),
+            ("토스로 로그인", .toss), ("PASS 인증하기", .pass), ("Sign in with SSO", .sso), ("Use single sign-on", .sso), ("シングルサインオン", .sso),
+        ]
+        for (label, provider) in labels {
+            var element = 0
+            XCTAssertEqual(find({ element = $0.control(label) }, provider: provider), .press(element), label)
+        }
+    }
+
+    func testMarkupAndSignInHostsNeedNoWording() {
+        var element = 0
+        XCTAssertEqual(find({ element = $0.control("", dataProvider: "google-oauth2") }), .press(element))
+        XCTAssertEqual(find({ element = $0.control("", classes: ["kakaoLoginBtn"]) }, provider: .kakao), .press(element))
+        XCTAssertEqual(find({ element = $0.control("", classes: ["sign-in-github"]) }, provider: .github), .press(element))
+        XCTAssertEqual(find({ element = $0.control("", tag: "a", classes: ["login-naver"], host: "shop.test", scheme: "https") }, provider: .naver), .press(element))
+        XCTAssertEqual(find({ element = $0.control("", tag: "a", imageAlt: "G", host: "accounts.google.com", scheme: "https") }), .press(element))
+        // One class says "line", another says "login": not a LINE button.
+        XCTAssertEqual(find({ $0.control("Enter", classes: ["under-line", "login-button"]) }, provider: .line), .none)
+        XCTAssertEqual(find({ $0.control("Show password", classes: ["login-pass"]) }, provider: .pass), .none)
+    }
+
+    func testSocialLinksSharingAndAccountLinkingAreNeverPressed() {
+        for (label, provider) in [("Share on Facebook", SafariSignInProvider.facebook), ("페이스북 공유", .facebook), ("Follow us on X", .x), ("X", .x),
+                                  ("Link your Google account", .google), ("Connect your Slack", .slack), ("카카오 계정 연동", .kakao), ("LINE連携", .line),
+                                  ("Join our Discord server", .discord), ("Continue with PayPal", .paypal), ("Amazon Pay", .amazon)] {
+            XCTAssertEqual(find({ $0.field("password"); $0.control(label) }, provider: provider), .none, label)
+        }
+        XCTAssertEqual(find({ $0.field("password"); $0.control("Facebook", tag: "a", host: "www.facebook.com", scheme: "https", landmark: "footer") },
+                            provider: .facebook), .none)
+        XCTAssertEqual(find({ $0.field("password"); $0.control("Facebook", tag: "a", host: "www.facebook.com", scheme: "https") }, provider: .facebook), .none)
+    }
+
+    func testANameAloneCountsOnlyOnASignInPage() {
+        var element = 0
+        XCTAssertEqual(find { $0.control("Google") }, .none)
+        XCTAssertEqual(find { $0.field("password"); element = $0.control("Google") }, .press(element))
+        var page = SignInPage(shop)
+        element = page.control("Google")
+        XCTAssertEqual(SafariSignInRules.findButton(page.snapshot, provider: .google, siteOrigin: shop, path: "/blog/google"), .none)
+        for path in ["/login", "/users/sign-in", "/users/sign_in", "/ko/signIn", "/oauth/authorize"] {
+            XCTAssertEqual(SafariSignInRules.findButton(page.snapshot, provider: .google, siteOrigin: shop, path: path), .press(element), path)
+        }
+        // Wording wins over a bare name.
+        var worded = 0
+        XCTAssertEqual(find { $0.field("password"); $0.control("Google"); worded = $0.control("Sign in with Google") }, .press(worded))
+        page.control("GitHub")
+        XCTAssertEqual(SafariSignInRules.providers(on: page.snapshot, siteOrigin: shop, path: "/login"), [.google, .github])
+    }
+
+    // MARK: What the page asks for
+
+    private func offer(_ path: String = "/", _ build: (inout SignInPage) -> Void) -> SafariPageOffer {
+        var page = SignInPage(shop)
+        build(&page)
+        return SafariPageOffer(page.snapshot, siteOrigin: shop, path: path)
+    }
+
+    func testOfferFollowsTheForm() {
+        XCTAssertEqual(offer { $0.field("text", autocomplete: "username"); $0.field("password", autocomplete: "current-password") }.kinds, [.login])
+        // A shop's header may hold a sign-in box; the payment form is what the page is about.
+        let checkout = offer {
+            $0.field("text", autocomplete: "username"); $0.field("password", autocomplete: "current-password")
+            $0.field("text", autocomplete: "cc-number", form: nil); $0.field("text", autocomplete: "cc-csc", form: nil)
+            $0.field("text", autocomplete: "address-line1", form: nil)
+        }
+        XCTAssertEqual(checkout.kinds, [.card, .identity])
+        XCTAssertEqual(offer { $0.field("text", autocomplete: "given-name"); $0.field("text", ariaLabel: "Passport number") }.kinds, [.passport, .identity])
+        XCTAssertEqual(offer { $0.field("text", autocomplete: "one-time-code") }.kinds, [.otp])
+        XCTAssertEqual(offer { _ in }.kinds, [])
+    }
+
+    func testSignUpAndChangePasswordForms() {
+        let signUp = offer { $0.field("email", autocomplete: "email"); $0.field("password", autocomplete: "new-password") }
+        XCTAssertTrue(signUp.isSignUp)
+        XCTAssertEqual(signUp.kinds, [.login])
+        let change = offer { $0.field("password", autocomplete: "current-password"); $0.field("password", autocomplete: "new-password") }
+        XCTAssertFalse(change.isSignUp)
+        XCTAssertFalse(offer { $0.field("password") }.isSignUp)
+    }
+
+    func testPasskeyOffers() {
+        XCTAssertEqual(offer { $0.field("text", autocomplete: "username webauthn") }.passkey, .autofill)
+        for label in ["Sign in with a passkey", "패스키로 로그인", "パスキーでログイン", "使用通行密钥登录"] {
+            XCTAssertEqual(offer { $0.control(label) }.passkey, .button, label)
+        }
+        for label in ["Create a passkey", "패스키 만들기", "What is a passkey?"] { XCTAssertNil(offer { $0.control(label) }.passkey, label) }
+        XCTAssertNil(offer { $0.control("Sign in with a passkey", hidden: true) }.passkey)
     }
 
     // MARK: Provider pages
@@ -350,7 +446,7 @@ final class SafariSignInRulesTests: XCTestCase {
         for code in ["consent", "captcha", "passkey", "approval", "sms", "change", "error", "unknown", "again", "wrongAccount", "noSubmit",
                      "stalled", "otpMissing", "expired", "locked", "appBusy", "left", "closed", "success", "finished", "none", "ambiguous", "signup",
                      "foreign", "frame", "clicked", "apple", "websiteAccess", "reprompt", "hidden", "uri", "chain", "link", "unavailable",
-                     "untrusted", "missing", "noNavigation", "changed", "cancelled", "identity", "windows", "wrongSite"] {
+                     "untrusted", "missing", "noNavigation", "changed", "cancelled", "identity", "windows", "wrongSite", "handover", "frameHandover"] {
             XCTAssertNotEqual(SafariSignInMessages.text(code, provider: "Google"), fallback, code)
         }
         XCTAssertTrue(SafariSignInMessages.text("websiteAccess", provider: "Google", host: "accounts.google.com").contains("accounts.google.com"))

@@ -101,7 +101,10 @@ struct IdentityEditForm: View {
                     OptionalEditFieldRow(label: "City",         value: $draft.city)
                     OptionalEditFieldRow(label: "State",        value: $draft.state)
                     OptionalEditFieldRow(label: "Postal Code",  value: $draft.postalCode)
-                    OptionalEditFieldRow(label: "Country",      value: $draft.country)
+                    // Bitwarden keeps free text here: a chosen country is stored as its ISO code,
+                    // text typed elsewhere stays until another country is chosen.
+                    CountryField(label: "Country", value: Binding(get: { draft.country ?? "" },
+                                                                  set: { draft.country = $0.isEmpty ? nil : $0 }))
                 }
             }
 

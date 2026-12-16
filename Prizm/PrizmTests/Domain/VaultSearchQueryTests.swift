@@ -82,6 +82,16 @@ final class VaultSearchQueryTests: XCTestCase {
         XCTAssertEqual(VaultSearchQuery("TYPE:Login").filters, [.type(VaultSearchQuery.Needle("login")!)])
     }
 
+    func testTagOperatorKeepsNestedPathsAndQuotedNames() throws {
+        XCTAssertEqual(VaultSearchQuery("tag:Work/Clients").filters, [.tag(try XCTUnwrap(VaultSearchQuery.Needle("work/clients")))])
+        let quoted = VaultSearchQuery("tag:\"Home Stuff\" bank")
+        XCTAssertEqual(quoted.filters, [.tag(try XCTUnwrap(VaultSearchQuery.Needle("Home Stuff")))])
+        XCTAssertEqual(texts(quoted), ["bank"])
+        guard case .tag(let needle)? = VaultSearchQuery("tag:Café").filters.first else { return XCTFail("tag filter") }
+        XCTAssertEqual(needle.text, "Café", "the typed spelling is kept for tag matching")
+        XCTAssertEqual(texts(VaultSearchQuery("tag:")), ["tag:"], "no value is text")
+    }
+
     func testUnknownOperatorsAndValuesAreText() {
         XCTAssertEqual(texts(VaultSearchQuery("note:x has:cake is:nice https://a.example")),
                        ["note:x", "has:cake", "is:nice", "https://a.example"])

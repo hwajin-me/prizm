@@ -107,6 +107,8 @@ final class MockVaultRepository: VaultRepository {
             return populatedItems.filter { $0.collectionIds.contains(colId) }
         case .newCollection, .securityCheck:
             return []
+        case .tag(let path):
+            return populatedItems.filter { !$0.isDeleted && ItemTags.item($0, hasTag: path) }
         }
     }
 

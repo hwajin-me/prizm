@@ -20,7 +20,7 @@ final class AppLifetimeController: ObservableObject {
     private let container: AppContainer
     private weak var root: RootViewModel?
     private var subscriptions = Set<AnyCancellable>()
-    private var timer: AnyCancellable?
+    private var timer: Timer?
     private var unlockedAt = Date()
     private var nextSync = Date.distantFuture
     private var syncTask: Task<Void, Never>?
@@ -55,7 +55,12 @@ final class AppLifetimeController: ObservableObject {
             switch screen { case .vault, .syncing: return true; default: return false }
         }.removeDuplicates().sink { [weak self] unlocked in
             self?.setUnlocked(unlocked)
+            // Lock and account switches clear the browser; the synced choice applies again.
+            if unlocked { self?.applyHiddenSidebarCategories() }
         }.store(in: &subscriptions)
+        container.settingsSyncViewModel.$settings.map(\.hiddenSidebarCategories).removeDuplicates()
+            .sink { [weak self] hidden in self?.root?.vaultBrowserVM.hiddenSidebarCategories = hidden }
+            .store(in: &subscriptions)
         root.$screen.sink { [weak self] screen in
             if case .vault = screen { self?.resumeImport() }
         }.store(in: &subscriptions)
@@ -65,6 +70,11 @@ final class AppLifetimeController: ObservableObject {
         startUpdateChecks()
         startFieldIntegrations()
         publishSharedPreferences()
+    }
+
+    /// Copies the synced "hidden sidebar categories" setting into the vault browser.
+    private func applyHiddenSidebarCategories() {
+        root?.vaultBrowserVM.hiddenSidebarCategories = container.settingsSyncViewModel.settings.hiddenSidebarCategories
     }
 
     // MARK: - Custom field integrations
@@ -151,12 +161,38 @@ final class AppLifetimeController: ObservableObject {
     deinit { monitor.cancel() }
 
     private func setUnlocked(_ unlocked: Bool) {
-        timer?.cancel(); timer = nil
+        timer?.invalidate(); timer = nil
         if !unlocked { syncTask?.cancel(); return }
         unlockedAt = Date()
         scheduleSync(container.settingsSyncViewModel.settings.syncInterval)
-        timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-            .sink { [weak self] now in self?.tick(now) }
+        scheduleTick()
+    }
+
+    /// Wakes when the vault may have to lock or sync next, not every second. Settings and
+    /// activity can move that moment, so it looks again after at most 15 seconds.
+    private func scheduleTick() {
+        timer?.invalidate()
+        let now = Date()
+        let used = min(Self.secondsSinceLastInput, now.timeIntervalSince(unlockedAt))
+        let timeout = container.settingsSyncViewModel.settings.lockTimeout
+        let wait = AppVisibilityPolicy.nextCheck(
+            untilLock: timeout > 0 ? timeout - used : .infinity,
+            untilSync: online && syncTask == nil ? nextSync.timeIntervalSince(now) : .infinity)
+        let next = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.timer = nil
+                self.tick(Date())
+                if self.root?.isVaultUnlocked == true { self.scheduleTick() }
+            }
+        }
+        next.tolerance = wait / 10
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+
+    private static var secondsSinceLastInput: TimeInterval {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
     }
 
     private func resumeImport() {
@@ -188,10 +224,9 @@ final class AppLifetimeController: ObservableObject {
 
     private func tick(_ now: Date) {
         guard let root, root.isVaultUnlocked else { return }
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
+        let idle = Self.secondsSinceLastInput
         if AppVisibilityPolicy.shouldLock(timeout: container.settingsSyncViewModel.settings.lockTimeout,
                                         idle: idle, unlockedFor: now.timeIntervalSince(unlockedAt)) {
-            timer?.cancel(); timer = nil
             syncTask?.cancel()
             root.lockVault(); return
         }

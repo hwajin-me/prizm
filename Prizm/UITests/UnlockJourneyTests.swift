@@ -102,20 +102,29 @@ final class UnlockJourneyTests: XCTestCase {
         XCTAssertTrue(header.exists, "Should remain on unlock screen after wrong password")
     }
 
-    // MARK: - US2 Scenario 5: "Sign in with a different account" returns to login
+    // MARK: - US2 Scenario 5: "Use Another Account" adds an account without signing out
 
-    /// Verifies that tapping "Sign in with a different account" clears the session
-    /// and returns to the login screen.
-    func testSwitchAccountReturnsToLogin() {
-        let switchBtn = app.buttons["unlock.switchAccount"]
-        XCTAssertTrue(switchBtn.waitForExistence(timeout: 5))
-        switchBtn.click()
+    /// Verifies that "Use Another Account" > "Add Account…" shows the login screen with
+    /// Cancel, and that Cancel returns to this account's unlock screen (nothing signed out).
+    func testUseAnotherAccountAddsAccountAndCancelReturns() {
+        // A Menu reports as a menu button on macOS; match by identifier whatever its type.
+        let menu = app.descendants(matching: .any)["unlock.switchAccount"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.click()
+
+        let addAccount = app.menuItems["Add Account…"]
+        XCTAssertTrue(addAccount.waitForExistence(timeout: 5), "The menu should offer Add Account…")
+        addAccount.click()
 
         let serverURL = app.textFields["login.serverURL"]
-        XCTAssertTrue(
-            serverURL.waitForExistence(timeout: 5),
-            "Login screen should appear after switching account"
-        )
+        XCTAssertTrue(serverURL.waitForExistence(timeout: 5),
+                      "Login screen should appear to add an account")
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Adding an account can be cancelled")
+        cancel.click()
+
+        XCTAssertTrue(app.staticTexts["unlock.headerTitle"].waitForExistence(timeout: 5),
+                      "Cancel returns to the previous account's unlock screen")
     }
 
     // MARK: - US2 Scenario 6: Unlock button disabled when password empty

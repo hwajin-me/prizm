@@ -36,7 +36,7 @@ struct LoginDetailView: View {
     var body: some View {
         Group {
 
-                if hasCredentials {
+                if hasCredentials || login.passkeys.isEmpty {
                     NativeDetailSection("Credentials") {
                         if let username = login.username, !username.isEmpty {
                             FieldRowView(
@@ -55,6 +55,7 @@ struct LoginDetailView: View {
                                 onCopy:   onCopy
                             )
                         }
+                        if login.passkeys.isEmpty { passkeySetupRow }
                     }
                 }
 
@@ -62,50 +63,11 @@ struct LoginDetailView: View {
                     NativeDetailSection("Passkey") {
                         ForEach(login.passkeys.indices, id: \.self) { index in
                             let passkey = login.passkeys[index]
-                            VStack(alignment: .leading, spacing: Spacing.headerGap) {
-                                Text(passkey.rpId ?? "Unknown relying party")
-                                    .font(Typography.fieldValue)
-                                if let userName = passkey.userName {
-                                    Text(userName).font(Typography.fieldLabel)
-                                }
-                                if let date = passkey.creationDate {
-                                    Text(date, format: .dateTime.year().month().day())
-                                        .font(Typography.utility)
-                                }
-                            }
-                            .padding(.vertical, Spacing.rowVertical)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel("Passkey")
-                            .accessibilityValue([
-                                passkey.rpId, passkey.userName,
-                                passkey.creationDate.map { $0.formatted(date: .abbreviated, time: .omitted) }
-                            ].compactMap { $0 }.joined(separator: ", "))
-                            if let credentialID = passkey.credentialId, removePasskey != nil {
-                                Button("Remove Passkey", role: .destructive) {
-                                    // A write outside the editor: re-prompt items verify first.
-                                    if gate.isLocked { gate.unlock? { pendingRemoval = credentialID } }
-                                    else { pendingRemoval = credentialID }
-                                }
-                                    .disabled(removing)
-                                    .vaultMutationControl()
-                                    .accessibilityLabel("Remove passkey for \(passkey.rpId ?? "website")")
-                            }
-
+                            passkeyRow(passkey)
                         }
                     }
                 }
 
-                if login.passkeys.isEmpty {
-                Section {
-
-                    Button("Add Passkey in AutoFill & Passwords Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Passwords-Settings.extension") { openURL(url) }
-                    }
-                    .accentLinkButton()
-                } footer: {
-                    Text("Create passkeys on websites using the Prizm AutoFill provider.")
-                }
-                }
                 if let removalError { InlineNotice(message: removalError, isError: true) }
 
                 if item.hasTOTPSeed, let makeCodesViewModel {
@@ -127,16 +89,8 @@ struct LoginDetailView: View {
                     }
                 }
 
-                if !CustomFieldsSection.visibleFields(login.customFields).isEmpty {
-                    NativeDetailSection("Custom Fields") {
-                        CustomFieldsSection(
-                            fields: login.customFields,
-                            itemId: item.id,
-                            content: item.content,
-                            onCopy: onCopy
-                        )
-                    }
-                }
+                // Ungrouped fields, then one section per custom field section.
+                CustomFieldGroupSections(fields: login.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
 
                 if !login.passwordHistory.isEmpty {
                     NativeDetailSection("Password History") { passwordHistoryRow }
@@ -171,6 +125,61 @@ struct LoginDetailView: View {
 
     }
 
+    /// One passkey as a row: a tile, the site and account, and an actions menu at the trailing
+    /// edge, so Remove is a deliberate second step instead of a bare red button under the text.
+    private func passkeyRow(_ passkey: PasskeySummary) -> some View {
+        HStack(spacing: Spacing.itemRowGap) {
+            SymbolTile(symbol: "person.badge.key.fill", size: Spacing.itemRowIconSize)
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                Text(passkey.rpId ?? "Unknown website")
+                    .font(Typography.fieldValue)
+                Text([passkey.userName,
+                      passkey.creationDate.map { "Created \($0.formatted(date: .abbreviated, time: .omitted))" }]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(Typography.listSubtitle)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: Spacing.headerGap)
+            if removing { ProgressView().controlSize(.small) }
+            if let credentialID = passkey.credentialId, removePasskey != nil {
+                Menu {
+                    Button("Remove Passkey…", systemImage: "trash", role: .destructive) {
+                        // A write outside the editor: re-prompt items verify first.
+                        if gate.isLocked { gate.unlock? { pendingRemoval = credentialID } }
+                        else { pendingRemoval = credentialID }
+                    }
+                    .vaultMutationControl()
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(removing)
+                .help("Passkey actions")
+                .accessibilityLabel("Actions for the passkey for \(passkey.rpId ?? "website")")
+            }
+        }
+        .padding(.vertical, Spacing.formRowVertical)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Passkey for \(passkey.rpId ?? "unknown website")")
+    }
+
+    /// A website creates the passkey; this opens the setting that lets Prizm store it.
+    private var passkeySetupRow: some View {
+        Button {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Passwords-Settings.extension") { openURL(url) }
+        } label: {
+            Label("Set Up Passkey…", systemImage: "person.badge.key")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accentLinkButton()
+        .help("Turn on Prizm in AutoFill & Passwords settings, then create the passkey on the website")
+        .accessibilityLabel("Set up a passkey in AutoFill & Passwords settings")
+        .font(Typography.fieldValue)
+        .padding(.vertical, Spacing.formRowVertical)
+    }
+
     private var canRestorePassword: Bool {
         onRestorePassword != nil && !readOnly && editBlockedReason == nil
     }
@@ -184,7 +193,7 @@ struct LoginDetailView: View {
             LabeledContent(summary) {
                 Label(reason, systemImage: "eye.slash").labelStyle(.iconOnly).help(reason)
             }
-            .padding(.vertical, Spacing.rowVertical)
+            .padding(.vertical, Spacing.formRowVertical)
             .accessibilityElement(children: .combine)
             .accessibilityValue(reason)
         } else {
@@ -194,7 +203,7 @@ struct LoginDetailView: View {
                 }
                 .help(gate.isLocked ? "Verify your master password to see earlier passwords" : "Show earlier passwords")
             }
-            .padding(.vertical, Spacing.rowVertical)
+            .padding(.vertical, Spacing.formRowVertical)
         }
     }
 }

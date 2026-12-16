@@ -167,7 +167,7 @@ struct SymbolTile: View {
     let symbol: String
     var size: CGFloat = Spacing.itemRowIconSize
     var body: some View {
-        RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize)
+        RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize, style: .continuous)
             .fill(.quaternary)
             .overlay {
                 Image(systemName: symbol)
@@ -189,7 +189,7 @@ struct MonogramTile: View {
     static let palette: [Color] = [.blue, .indigo, .purple, .pink, .red, .orange, .green, .teal]
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize)
+        RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize, style: .continuous)
             .fill(Self.palette[monogram.tint % Self.palette.count].gradient)
             .overlay {
                 Text(monogram.letter)

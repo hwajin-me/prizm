@@ -18,16 +18,16 @@ struct ItemMetadataIcon: View {
         Group {
             switch icon {
             case .symbol(let name):
-                Image(systemName: name).resizable().scaledToFit()
+                SymbolTile(symbol: name, size: size)
             case .url, .attachment:
                 if let image {
-                    Image(nsImage: image).resizable().scaledToFit()
+                    Image(nsImage: image).resizable().scaledToFit().iconTile(size: size)
+                } else if let faviconLoader, fallbackType == .login {
+                    // While loading, or when the image cannot be shown: what the item would show
+                    // without a custom icon.
+                    FaviconView(domain: fallbackDomain, itemType: fallbackType, loader: faviconLoader, size: size)
                 } else {
-                    if let faviconLoader {
-                        FaviconView(domain: fallbackDomain, itemType: fallbackType, loader: faviconLoader, size: size)
-                    } else {
-                        Image(systemName: fallbackSymbol).font(Typography.pageTitle)
-                    }
+                    SymbolTile(symbol: fallbackSymbol, size: size)
                 }
             }
         }

@@ -43,6 +43,8 @@ actor SyncRepositoryImpl: SyncRepository {
     private let accessState: VaultAccessState?
     private let organizationKeyPins: OrganizationKeyPins?
     private var onOrganizationKeysChanged: (@MainActor @Sendable ([OrganizationKeyChange]) -> Void)?
+    /// Receives the profile's avatar color after an online sync (account switcher).
+    private var onProfileSynced: (@MainActor @Sendable (_ accountID: String, _ avatarColor: String?) -> Void)?
     /// Organizations whose key differs from its pin, with the digest of the key the user
     /// was asked about. Writes into them stay blocked until `trustOrganizationKeys`.
     private var untrustedOrganizations: [String: Data] = [:]
@@ -80,6 +82,10 @@ actor SyncRepositoryImpl: SyncRepository {
         self.accessState = accessState
         self.credentialIdentities = credentialIdentities
         self.organizationKeyPins = organizationKeyPins
+    }
+
+    func setOnProfileSynced(_ handler: (@MainActor @Sendable (_ accountID: String, _ avatarColor: String?) -> Void)?) {
+        onProfileSynced = handler
     }
 
     /// Called on the main actor with organizations whose key changed since it was pinned.
@@ -454,6 +460,10 @@ actor SyncRepositoryImpl: SyncRepository {
         )
 
         try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        if cachedRevision == nil, let onProfileSynced {
+            let profileID = syncResponse.profile.id, color = syncResponse.profile.avatarColor
+            await MainActor.run { onProfileSynced(profileID, color) }
+        }
         await rememberDecryption(items: items, digests: cipherDigests, accountID: accountID,
                                  cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration,
                                  orgKeyDigests: orgKeyDigests)

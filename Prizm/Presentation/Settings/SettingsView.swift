@@ -9,12 +9,13 @@ import os.log
 @MainActor
 final class SettingsNavigation: ObservableObject {
     enum Pane: String, CaseIterable, Identifiable {
-        case general, appearance, security, customFields, sync, importExport, updates
+        case general, accounts, appearance, security, customFields, sync, importExport, updates
         var id: Self { self }
 
         var title: String {
             switch self {
             case .general: "General"
+            case .accounts: "Accounts"
             case .appearance: "Appearance"
             case .security: "Security"
             case .customFields: "Custom Fields"
@@ -27,6 +28,7 @@ final class SettingsNavigation: ObservableObject {
         var systemImage: String {
             switch self {
             case .general: "gearshape"
+            case .accounts: "person.crop.circle"
             case .appearance: "textformat.size"
             case .security: "lock"
             case .customFields: "list.bullet.rectangle"
@@ -134,6 +136,8 @@ private struct SettingsSplitView: View {
 
     @ViewBuilder private var detail: some View {
         switch navigation.pane {
+        case .accounts:
+            AccountsSettingsView()
         case .general:
             if let settingsSync {
                 GeneralSettingsTab(viewModel: settingsSync, quickAccessStatus: quickAccessStatus)

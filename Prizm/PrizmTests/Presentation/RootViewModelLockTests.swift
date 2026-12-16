@@ -78,6 +78,25 @@ final class RootViewModelLockTests: XCTestCase {
         XCTAssertTrue(mockAuth.signOutCalled)
     }
 
+    /// With another account still signed in, sign-out ends on that account's unlock screen
+    /// (locked), never on the signed-out account.
+    func testSignOutWithAnotherAccountLeftShowsItsUnlockScreen() async throws {
+        let other = Account(userId: "user-002", email: "bob@example.net", name: nil,
+                            serverEnvironment: stubAccount.serverEnvironment)
+        let directory = FakeAccountDirectory(auth: mockAuth, before: "user-001", after: "user-002")
+        let deps = MockRootDependencies(auth: mockAuth, vault: mockVault)
+        deps.directory = directory
+        let model = RootViewModel(container: deps)
+        mockAuth.stubbedStoredAccount = stubAccount
+        model.screen = .vault
+        model.signOut()
+        // The repository has activated the remaining account by the time the task reads it.
+        mockAuth.stubbedStoredAccount = other
+        try await waitUntil { if case .unlock = model.screen { return true }; return false }
+        XCTAssertEqual(model.unlockVM?.email, "bob@example.net")
+        XCTAssertTrue(mockAuth.signOutCalled)
+    }
+
     func testLaunchRestoresAccountWithoutLoginFlash() async throws {
         mockAuth.stubbedStoredAccount = stubAccount
         let model = RootViewModel(container: MockRootDependencies(auth: mockAuth, vault: mockVault), restoreSession: true)
@@ -203,6 +222,9 @@ final class MockRootDependencies: RootViewModelDependencies {
     let vaultRepo: any VaultRepository
     let vaultKeyCache = VaultKeyCache()
     let orgKeyCache   = OrgKeyCache()
+    /// Nil: a single-account setup, as before several accounts were supported.
+    var directory: (any AccountDirectory)?
+    var accountDirectory: (any AccountDirectory)? { directory }
 
     private let mockLoginUseCase = MockLoginUseCase()
     private let mockSyncUseCase = MockSyncUseCase()
@@ -293,4 +315,24 @@ private struct UnusedGenerateTOTPCode: GenerateTOTPCodeUseCase {
     func execute(seed: String, at date: Date) async throws -> TOTPCode {
         throw TOTPError.invalidSecret
     }
+}
+
+/// Two accounts: `before` is active until the auth mock reports a sign-out, then `after`.
+@MainActor
+final class FakeAccountDirectory: AccountDirectory {
+    private let auth: MockAuthRepository
+    private let before: String
+    private let after: String
+    init(auth: MockAuthRepository, before: String, after: String) {
+        self.auth = auth; self.before = before; self.after = after
+    }
+    func accounts() -> [AccountSummary] {
+        [after].map { AccountSummary(id: $0, email: "\($0)@example.net", name: nil, serverHost: "vault.example.com") }
+    }
+    var activeAccountID: String? { auth.signOutCalled ? after : before }
+    var isAddingAccount: Bool { false }
+    func switchAccount(to id: String) async throws {}
+    func beginAddingAccount() async {}
+    func cancelAddingAccount() async {}
+    func signOut(accountID: String) async throws {}
 }

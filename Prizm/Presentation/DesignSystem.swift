@@ -99,6 +99,9 @@ enum Spacing {
     static var headerGap: CGFloat { InterfaceAppearance.points(8) }
     /// Vertical padding inside a field row (top and bottom).
     static var rowVertical: CGFloat { InterfaceAppearance.points(9) }
+    /// Extra vertical padding for a row of a grouped Form. The Form already insets its rows, so
+    /// `rowVertical` there would count twice.
+    static var formRowVertical: CGFloat { InterfaceAppearance.points(1) }
     /// Horizontal padding inside a field row (left and right).
     static var rowHorizontal: CGFloat { InterfaceAppearance.points(12) }
     /// Uniform padding inside the item metadata footer (created / updated dates).
@@ -628,6 +631,23 @@ extension View {
         transformEnvironment(\.sidebarRowSize) { size in
             if let preferred = InterfaceAppearance.shared.values.size.sidebarRowSize { size = preferred }
         }
+    }
+
+    /// Draws artwork (favicon, uploaded or attachment icon) on a white rounded tile, the same
+    /// footprint and continuous corners as monograms and symbol tiles. Artwork is often
+    /// transparent and drawn for a white page, so the tile stays white in dark mode too; a
+    /// small inset keeps edge-to-edge logos off the corners, and the hairline separates a
+    /// white tile from a white card.
+    func iconTile(size: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize,
+                                     style: .continuous)
+        // 1/10 of the side: about 2.6 pt in a 26 pt list row, matching the system's app icon grid.
+        let inset = size / 10
+        return padding(inset)
+            .frame(width: size, height: size)
+            .background(Color.white, in: shape)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.separator, lineWidth: ControlMetrics.cardBorderWidth) }
     }
 
     /// A text-only button in the theme's accent. `.link` always draws the system link blue.

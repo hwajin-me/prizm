@@ -12,6 +12,7 @@ import os
     private let signIn = SafariSignInFlows()
     private var lastEpoch: UInt64?
     private var watcher: Task<Void, Never>?
+    private var prewarming: Task<Void, Never>?
     private weak var root: RootViewModel?
     private let vault: VaultRepositoryImpl
     /// Save Login and Generate Password. Nil: the bridge answers those with "rejected".
@@ -32,8 +33,30 @@ import os
         watcher = Task { [weak self] in
             for await _ in screens {
                 guard let self else { return }
+                self.prewarming?.cancel()
                 await self.session.forget()
                 await self.signIn.forget()
+                self.prewarmIndex()
+            }
+        }
+    }
+
+    /// After unlock, builds the site index off the main actor, so the first popover answers as
+    /// fast as the later ones. The vault may still be loading, so it looks again for a while.
+    private func prewarmIndex() {
+        let vault = self.vault, session = self.session
+        prewarming = Task { [weak self] in
+            for _ in 0..<30 {
+                guard !Task.isCancelled, let root = self?.root, root.isVaultUnlocked, !root.safariBlocked else { return }
+                let ticket = await session.forgotten
+                do {
+                    let items = try await vault.allItems()
+                    if !items.isEmpty { return await session.prewarm(items, ticket: ticket) }
+                    try await Task.sleep(for: .milliseconds(500))
+                } catch {
+                    Self.log.debug("Safari index not prepared: \(String(describing: type(of: error)), privacy: .public)")
+                    return
+                }
             }
         }
     }
@@ -47,6 +70,22 @@ import os
     private static func report(_ failure: String?) {
         if let failure { log.error("Safari connection unavailable: \(failure, privacy: .public)") }
         SharedPreferences.store?.set(failure, forKey: SafariSocket.failureKey)
+    }
+
+    /// A kernel queue that becomes readable when an entry of the socket's folder is added,
+    /// removed or renamed. Nil when the folder cannot be watched.
+    private static func watchFolder(of path: String) -> (queue: Int32, folder: Int32)? {
+        let folder = open((path as NSString).deletingLastPathComponent, O_EVTONLY)
+        guard folder >= 0 else { return nil }
+        let queue = kqueue()
+        var change = kevent(ident: UInt(folder), filter: Int16(EVFILT_VNODE), flags: UInt16(EV_ADD | EV_CLEAR),
+                            fflags: UInt32(NOTE_WRITE | NOTE_DELETE | NOTE_RENAME), data: 0, udata: nil)
+        guard queue >= 0, kevent(queue, &change, 1, nil, 0, nil) == 0 else {
+            if queue >= 0 { close(queue) }
+            close(folder)
+            return nil
+        }
+        return (queue, folder)
     }
 
     private func listen() {
@@ -80,23 +119,33 @@ import os
         guard lstat(path, &node) == 0 else { let code = errno; close(fd); return Self.report("lstat errno=\(code)") }
         let inode = node.st_ino
         Self.report(nil)
+        let watch = Self.watchFolder(of: path)
         Thread.detachNewThread { [weak self] in
             while true {
                 var current = stat()
                 if lstat(path, &current) != 0 || current.st_ino != inode {
                     close(fd)
+                    if let watch { close(watch.queue); close(watch.folder) }
                     Task { @MainActor [weak self] in self?.listen() }
                     return
                 }
-                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                let polled = poll(&ready, 1, 1000)
+                // Sleeps until a connection arrives or the folder changes (the socket was
+                // replaced); without the folder watch it has to look now and then.
+                var ready = [pollfd(fd: fd, events: Int16(POLLIN), revents: 0),
+                             pollfd(fd: watch?.queue ?? -1, events: Int16(POLLIN), revents: 0)]
+                let polled = poll(&ready, 2, watch == nil ? 5_000 : 60_000)
                 if polled == 0 { continue }
+                if let watch, polled > 0, ready[1].revents != 0 {
+                    var event = kevent(); var now = timespec()
+                    _ = kevent(watch.queue, nil, 0, &event, 1, &now)   // Consumes the notification.
+                }
                 if polled < 0 {
                     let code = errno
                     Logger(subsystem: "com.prizm", category: "Safari").error("poll errno=\(code)")
                     if code != EINTR { Thread.sleep(forTimeInterval: 0.1) }
                     continue
                 }
+                guard ready[0].revents != 0 else { continue }
                 let peer = accept(fd, nil, nil)
                 if peer < 0 {
                     let code = errno
@@ -207,7 +256,8 @@ import os
             let vault = self.vault
             let items = try await vault.allItems()
             let collections = try await vault.collections()
-            let response = try await signIn.handle(request, generation: generation, items: items, collections: collections,
+            let index = await session.index(for: items)
+            let response = try await signIn.handle(request, generation: generation, items: items, index: index, collections: collections,
                 oneTimeCode: { seed in
                     try await GenerateTOTPCodeUseCaseImpl(crypto: PrizmCryptoServiceImpl()).execute(seed: seed, at: Date()).digits
                 })

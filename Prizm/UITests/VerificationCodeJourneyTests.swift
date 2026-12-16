@@ -105,6 +105,10 @@ final class VerificationCodeJourneyTests: XCTestCase {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.click()
+        // Right after launch the window can still be taking key status, so the first click may
+        // not focus the field; click again until it has focus.
+        let focused = expectation(for: NSPredicate(format: "hasKeyboardFocus == true"), evaluatedWith: search)
+        if XCTWaiter().wait(for: [focused], timeout: 3) != .completed { search.click() }
         search.typeText("Beta")
         XCTAssertTrue(element("verificationCodes.row.beta").waitForExistence(timeout: 5))
         XCTAssertFalse(element("verificationCodes.row.alpha").waitForExistence(timeout: 2))

@@ -24,16 +24,8 @@ struct SecureNoteDetailView: View {
                     }
                 }
 
-                if !CustomFieldsSection.visibleFields(secureNote.customFields).isEmpty {
-                    NativeDetailSection("Custom Fields") {
-                        CustomFieldsSection(
-                            fields: secureNote.customFields,
-                            itemId: item.id,
-                            content: item.content,
-                            onCopy: onCopy
-                        )
-                    }
-                }
+                // Ungrouped fields, then one section per custom field section.
+                CustomFieldGroupSections(fields: secureNote.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
             }
     }
 }

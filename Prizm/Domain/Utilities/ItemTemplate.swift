@@ -25,7 +25,7 @@ nonisolated enum ItemTemplate: String, CaseIterable {
 
     /// How a field is edited. `masked` is the concealed kind and `choice` the menu kind; the
     /// original names stay so existing editors keep compiling.
-    enum FieldKind: Equatable { case text, masked, date, url, choice, toggle, phone }
+    enum FieldKind: Equatable { case text, masked, date, url, choice, toggle, phone, country }
 
     struct Field: Equatable {
         let key: String
@@ -47,6 +47,9 @@ nonisolated enum ItemTemplate: String, CaseIterable {
         /// A national identification number. Always stored concealed, and never placed in a
         /// list subtitle, a search match or a log line.
         var nationalNumber: Bool = false
+        /// A country or region: Prizm stores an ISO 3166-1 alpha-2 code (`CountryRegion`); text
+        /// typed by another client stays valid and is shown as written.
+        var country: Bool = false
         /// Derived from the legacy flags so existing editors remain source compatible.
         var kind: FieldKind {
             if hidden || nationalNumber { return .masked }
@@ -54,6 +57,7 @@ nonisolated enum ItemTemplate: String, CaseIterable {
             if toggle { return .toggle }
             if !options.isEmpty { return .choice }
             if phone { return .phone }
+            if country { return .country }
             return url ? .url : .text
         }
         /// The value in its canonical stored form (unchanged when the field has no format).
@@ -169,6 +173,21 @@ nonisolated enum ItemTemplate: String, CaseIterable {
         default: nil
         }
     }
+    /// The country that issues every document of this template, when the template is for one
+    /// country only; other documents name it in their `issuingCountry` field.
+    var issuingRegion: String? {
+        switch self {
+        case .jpMyNumberCard, .jpResidenceCard, .jpDriversLicense: "JP"
+        case .krDriversLicense, .krResidentRegistrationCard: "KR"
+        default: nil
+        }
+    }
+
+    /// The issuing country as a code: the template's own, or a code stored in `issuingCountry`.
+    func issuingCountryCode(in fields: [CustomField]) -> String? {
+        issuingRegion ?? CountryRegion.code(value("issuingCountry", in: fields))
+    }
+
     /// Security Check reports the document as "expiring soon" this many months ahead.
     /// Passports get six: many countries require that much validity on entry.
     var expiringSoonMonths: Int { self == .passport ? 6 : 3 }
@@ -184,7 +203,8 @@ nonisolated enum ItemTemplate: String, CaseIterable {
                     .init(key: "accountType", label: "Account Type", options: ["Checking", "Savings", "Other"]),
                     .init(key: "accountNumber", label: "Account Number", hidden: true), .init(key: "routingCode", label: "Routing / Sort Code"),
                     .init(key: "swift", label: "SWIFT / BIC"), .init(key: "iban", label: "IBAN", hidden: true),
-                    .init(key: "branchAddress", label: "Branch Address"), .init(key: "branchPhone", label: "Branch Phone", phone: true), .init(key: "pin", label: "PIN", hidden: true)]
+                    .init(key: "branchAddress", label: "Branch Address"), .init(key: "branchCountry", label: "Branch Country", country: true),
+                    .init(key: "branchPhone", label: "Branch Phone", phone: true), .init(key: "pin", label: "PIN", hidden: true)]
         case .router:
             return [.init(key: "baseStation", label: "Base Station Name"), .init(key: "stationPassword", label: "Station Password", hidden: true), .init(key: "ipAddress", label: "IP Address"), .init(key: "adminURL", label: "Admin URL", url: true),
                     .init(key: "adminUsername", label: "Admin Username"), .init(key: "adminPassword", label: "Admin Password", hidden: true),
@@ -202,9 +222,9 @@ nonisolated enum ItemTemplate: String, CaseIterable {
             // Number and holder name (surname = lastName, given names = firstName) are the
             // identity's own fields. The keys below predate the document templates; keep them.
             return [.init(key: "type", label: "Type", hint: "P = ordinary passport"),
-                    .init(key: "issuingCountry", label: "Issuing Country"),
+                    .init(key: "issuingCountry", label: "Issuing Country", country: true),
                     .init(key: "nativeName", label: "Name in Native Script", hint: "e.g. 홍길동, 山田 太郎"),
-                    .init(key: "sex", label: "Sex"), .init(key: "nationality", label: "Nationality"),
+                    .init(key: "sex", label: "Sex"), .init(key: "nationality", label: "Nationality", country: true),
                     .init(key: "dateOfBirth", label: "Date of Birth", date: true), .init(key: "placeOfBirth", label: "Place of Birth"),
                     .init(key: "issuedOn", label: "Issued On", date: true), .init(key: "expiry", label: "Expiry Date", date: true, expiry: true),
                     .init(key: "issuingAuthority", label: "Issuing Authority"),
@@ -222,15 +242,15 @@ nonisolated enum ItemTemplate: String, CaseIterable {
                     .init(key: "purchaseDate", label: "Purchase Date", date: true), .init(key: "orderNumber", label: "Order Number"),
                     .init(key: "orderTotal", label: "Order Total"), .init(key: "expiry", label: "Expiry Date", date: true, expiry: true)]
         case .idCard:
-            return [.init(key: "issuingCountry", label: "Issuing Country"),
+            return [.init(key: "issuingCountry", label: "Issuing Country", country: true),
                     .init(key: "number", label: "ID Number", hidden: true, nationalNumber: true),
                     .init(key: "documentType", label: "Card Type"),
-                    .init(key: "nationality", label: "Nationality"),
+                    .init(key: "nationality", label: "Nationality", country: true),
                     .init(key: "dateOfBirth", label: "Date of Birth", date: true), .init(key: "sex", label: "Sex"),
                     .init(key: "issuedOn", label: "Issued On", date: true), .init(key: "expiry", label: "Expiry Date", date: true, expiry: true),
                     .init(key: "issuingAuthority", label: "Issuing Authority")]
         case .driversLicense:
-            return [.init(key: "issuingCountry", label: "Issuing Country"), .init(key: "region", label: "State / Region"),
+            return [.init(key: "issuingCountry", label: "Issuing Country", country: true), .init(key: "region", label: "State / Region"),
                     .init(key: "classes", label: "Classes"), .init(key: "conditions", label: "Restrictions / Conditions"),
                     .init(key: "dateOfBirth", label: "Date of Birth", date: true),
                     .init(key: "issuedOn", label: "Issued On", date: true), .init(key: "expiry", label: "Expiry Date", date: true, expiry: true),
@@ -239,6 +259,8 @@ nonisolated enum ItemTemplate: String, CaseIterable {
             return [.init(key: "individualNumber", label: "Individual Number", hidden: true, hint: "個人番号",
                           format: .myNumber, nationalNumber: true),
                     .init(key: "nameKana", label: "Name (Kana)", hint: "氏名（フリガナ）"),
+                    // Foreign residents hold this card too; the card itself is always issued by Japan.
+                    .init(key: "nationality", label: "Nationality / Region", hint: "国籍・地域", country: true),
                     .init(key: "dateOfBirth", label: "Date of Birth", date: true, hint: "生年月日"),
                     .init(key: "sex", label: "Sex", options: ["Male", "Female"], hint: "性別"),
                     .init(key: "expiry", label: "Card Valid Until", date: true, hint: "有効期限", expiry: true),
@@ -252,7 +274,7 @@ nonisolated enum ItemTemplate: String, CaseIterable {
         case .jpResidenceCard:
             return [.init(key: "cardNumber", label: "Card Number", hidden: true, hint: "在留カード番号",
                           format: .jpResidenceCard, nationalNumber: true),
-                    .init(key: "nationality", label: "Nationality / Region", hint: "国籍・地域"),
+                    .init(key: "nationality", label: "Nationality / Region", hint: "国籍・地域", country: true),
                     .init(key: "dateOfBirth", label: "Date of Birth", date: true, hint: "生年月日"),
                     .init(key: "sex", label: "Sex", options: ["Male", "Female"], hint: "性別"),
                     .init(key: "statusOfResidence", label: "Status of Residence", hint: "在留資格"),
@@ -456,7 +478,7 @@ nonisolated extension VaultItem {
         }
         let context: String?
         switch template {
-        case .idCard, .driversLicense: context = template.value("issuingCountry", in: fields)
+        case .idCard, .driversLicense: context = template.value("issuingCountry", in: fields).map { CountryRegion.display($0).name }
         case .jpResidenceCard: context = template.value("statusOfResidence", in: fields)
         default: context = nil
         }
@@ -468,10 +490,9 @@ nonisolated extension VaultItem {
 }
 
 nonisolated extension IdentityContent {
-    var formattedAddress: String {
-        [address1, address2, address3, [city, state, postalCode].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " "), country]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-    }
+    /// The address in its country's order (`PostalAddress`), with a stored country code shown
+    /// as the country's name.
+    var formattedAddress: String { postalAddress.formatted() }
 }
 
 nonisolated extension DraftVaultItem {

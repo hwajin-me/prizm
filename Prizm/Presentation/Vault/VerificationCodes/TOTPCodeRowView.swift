@@ -34,6 +34,7 @@ struct TOTPCodeRowView: View {
     let onCopy: (String) -> Void
 
     @FocusState private var copyFocused: Bool
+    @Environment(\.windowIsCovered) private var windowIsCovered
     @State private var isHovered = false
     @State private var showCopied = false
     @State private var showsLargeType = false
@@ -53,12 +54,19 @@ struct TOTPCodeRowView: View {
     }
 
     private var row: some View {
-        HStack(spacing: Spacing.itemRowGap) {
+        // In the detail card the label sits above the code, like every other field row.
+        VStack(alignment: .leading, spacing: Spacing.compact) {
             if let label {
                 Text(label)
-                    .font(Typography.fieldValue)
-                Spacer(minLength: Spacing.headerGap)
+                    .font(Typography.fieldLabel)
+                    .foregroundStyle(.secondary)
             }
+            line
+        }
+    }
+
+    private var line: some View {
+        HStack(spacing: Spacing.itemRowGap) {
             if showsName {
                 VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
                     Text(name)
@@ -80,11 +88,14 @@ struct TOTPCodeRowView: View {
             }
             switch state {
             case .code(let code):
-                if label == nil && !showsName { Spacer(minLength: Spacing.headerGap) }
-                copyButton
-                // Only the countdown is redrawn every second, not the name, icon and menus.
-                TimelineView(.periodic(from: Self.secondBoundary, by: 1)) { context in
-                    codeView(Self.code(code, at: context.date))
+                if label != nil {
+                    codeView(code)
+                    Spacer(minLength: Spacing.headerGap)
+                    copyButton
+                } else {
+                    if !showsName { Spacer(minLength: Spacing.headerGap) }
+                    copyButton
+                    codeView(code)
                 }
             case .unavailable:
                 if label == nil && !showsName { Spacer(minLength: 0) }
@@ -117,46 +128,64 @@ struct TOTPCodeRowView: View {
 
     private func codeView(_ code: TOTPCode) -> some View {
         HStack(spacing: Spacing.itemRowGap) {
-            Text(code.grouped)
-                .font(Typography.fieldValue.monospaced())
-                // The list has no countdown ring, so the code itself warns in the last seconds:
-                // orange and semibold (not color alone), matching the detail view's ring.
-                .fontWeight(!showsCountdown && code.isExpiringSoon ? .semibold : nil)
-                .foregroundStyle(!showsCountdown && code.isExpiringSoon ? Color.orange : Color.primary)
-                .textSelection(.enabled)
-            if showsCountdown { countdown(code) }
+            if showsCountdown {
+                digits(code, warns: false)
+                // In the last seconds (FR-001a) the ring turns orange and thickens and the number
+                // turns bold, so the cue is not carried by color alone.
+                CountdownRingView(period: code.period, isRunning: !windowIsCovered)
+                    .frame(width: ControlMetrics.countdownRing, height: ControlMetrics.countdownRing)
+                    .accessibilityHidden(true) // spoken through the code element's value
+            } else {
+                // Without a ring the code itself warns in the last seconds: orange and semibold
+                // (not color alone), matching the ring.
+                // It changes twice per period, so a long list does not lay itself out every second.
+                warning(code) { digits(code, warns: $0) }
+            }
         }
-        // One element, no per-rotation announcement. `.updatesFrequently` tells VoiceOver the
-        // value changes on its own so it does not treat each change as news.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Verification code for \(name)")
-        .accessibilityValue(showsCountdown
-            ? "\(spokenDigits(code)), \(code.secondsRemaining) seconds remaining"
-            : spokenDigits(code))
-        .accessibilityAddTraits(.updatesFrequently)
-        .accessibilityIdentifier(AccessibilityID.VerificationCodes.code(itemId))
+        // One element, no per-rotation announcement. The representation is only built while
+        // VoiceOver or another assistive app is reading, so its seconds cost nothing otherwise.
+        .accessibilityRepresentation {
+            ticking(code) { current in
+                Text(code.grouped)
+                    .accessibilityLabel("Verification code for \(name)")
+                    .accessibilityValue(showsCountdown
+                        ? "\(spokenDigits(code)), \(current.secondsRemaining) seconds remaining"
+                        : spokenDigits(code))
+                    // Tells VoiceOver that the value changes on its own, so it is not news.
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .accessibilityIdentifier(AccessibilityID.VerificationCodes.code(itemId))
+            }
+        }
     }
 
-    /// Ring plus seconds. In the last seconds (FR-001a) the ring turns orange and thickens and
-    /// the number turns bold, so the cue is not carried by color alone.
-    private func countdown(_ code: TOTPCode) -> some View {
-        let expiring = code.isExpiringSoon
-        let progress = Double(code.secondsRemaining) / Double(max(code.period, 1))
-        return HStack(spacing: Spacing.readOnlyField) {
-            ZStack {
-                Circle()
-                    .stroke(.quaternary, lineWidth: expiring ? 4 : 2)
-                Circle()
-                    .trim(from: 0, to: progress)
-                    .stroke(expiring ? Color.orange : Color.accentColor,
-                            style: StrokeStyle(lineWidth: expiring ? 4 : 2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(code.secondsRemaining)")
-                    .font(Typography.utility.monospacedDigit().weight(expiring ? .bold : .regular))
+    private func digits(_ code: TOTPCode, warns: Bool) -> some View {
+        Text(code.grouped)
+            .font(Typography.fieldValue.monospaced())
+            .fontWeight(warns ? .semibold : nil)
+            .foregroundStyle(warns ? Color.orange : Color.primary)
+            .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func ticking<Content: View>(_ code: TOTPCode, @ViewBuilder content: @escaping (TOTPCode) -> Content) -> some View {
+        if windowIsCovered {
+            content(Self.code(code, at: .now))
+        } else {
+            TimelineView(.periodic(from: Self.secondBoundary, by: 1)) { context in
+                content(Self.code(code, at: context.date))
             }
-            .frame(width: ControlMetrics.countdownRing, height: ControlMetrics.countdownRing)
         }
-        .accessibilityHidden(true) // spoken through the code element's value
+    }
+
+    @ViewBuilder
+    private func warning<Content: View>(_ code: TOTPCode, @ViewBuilder content: @escaping (Bool) -> Content) -> some View {
+        if windowIsCovered {
+            content(false)
+        } else {
+            TimelineView(CodeWarningSchedule(period: code.period)) { context in
+                content(Self.code(code, at: context.date).isExpiringSoon)
+            }
+        }
     }
 
     /// Matches the "COPY" / "COPIED" hover label used by every other field (`FieldRowView`).
@@ -190,5 +219,29 @@ struct TOTPCodeRowView: View {
 
     private func spokenDigits(_ code: TOTPCode) -> String {
         code.digits.map(String.init).joined(separator: " ")
+    }
+}
+
+// MARK: - CodeWarningSchedule
+
+/// The moments at which a code starts or stops warning that it is about to expire.
+nonisolated struct CodeWarningSchedule: TimelineSchedule {
+    let period: Int
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var next: Date? = startDate
+        return AnyIterator {
+            guard let current = next else { return nil }
+            next = change(after: current)
+            return current
+        }
+    }
+
+    func change(after date: Date) -> Date {
+        let period = Double(max(1, period))
+        let now = date.timeIntervalSince1970
+        let start = (now / period).rounded(.down) * period
+        let warning = start + period - Double(TOTPCode.warningSeconds)
+        return Date(timeIntervalSince1970: now < warning && warning > start ? warning : start + period)
     }
 }

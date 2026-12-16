@@ -173,7 +173,7 @@ nonisolated struct VaultSearchIndex: Sendable {
             if position & 255 == 0 { try Task.checkCancellation() }
             let entry = entries[item.id]
                 ?? Self.entry(for: item, canView: item.canViewPassword(in: collections), fingerprint: 0)
-            guard passes(query.filters, entry) else { continue }
+            guard passes(query.filters, entry, item: item) else { continue }
             let concealed = concealedMatches[item.id]
             var worst = 0
             var total = 0
@@ -250,7 +250,7 @@ nonisolated struct VaultSearchIndex: Sendable {
         return worst
     }
 
-    private func passes(_ filters: [VaultSearchQuery.Filter], _ entry: Entry) -> Bool {
+    private func passes(_ filters: [VaultSearchQuery.Filter], _ entry: Entry, item: VaultItem) -> Bool {
         for filter in filters {
             let passed: Bool
             switch filter {
@@ -262,6 +262,8 @@ nonisolated struct VaultSearchIndex: Sendable {
                 passed = entry.firstMatch(needle, where: \.isWebsite) != nil
             case .user(let needle):
                 passed = entry.firstMatch(needle, where: \.isUser) != nil
+            case .tag(let needle):
+                passed = ItemTags.item(item, hasTag: needle.text)
             case .has(.oneTimeCode): passed = entry.hasOneTimeCode
             case .has(.passkey): passed = entry.hasPasskey
             case .has(.attachment): passed = entry.hasAttachment

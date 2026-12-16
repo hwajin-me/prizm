@@ -22,6 +22,7 @@ final class AttachmentIconService {
             Task { @MainActor in
                 self?.generation += 1
                 self?.cache.removeAllObjects()
+                self?.failedKeys.removeAll()
             }
         }
     }
@@ -222,8 +223,9 @@ final class AttachmentIconService {
         return image
     }
 
-    private static func cacheKey(item: VaultItem, id: String) -> NSString {
-        "\(item.id):\(id):\(item.revisionDate.timeIntervalSince1970)" as NSString
+    /// One entry per item revision: a new revision (edit, sync) loads the icon again.
+    static func cacheKey(item: VaultItem, id: String) -> String {
+        "\(item.id):\(id):\(item.revisionDate.timeIntervalSince1970)"
     }
 
     /// Shows an icon the user just uploaded at once, in every list, without downloading and
@@ -231,25 +233,107 @@ final class AttachmentIconService {
     func prime(item: VaultItem, id: String, data: Data) {
         guard data.count <= Limits.iconBytes, let thumbnail = Self.makeThumbnail(data) else { return }
         let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
-        cache.setObject(image, forKey: Self.cacheKey(item: item, id: id), cost: thumbnail.bytesPerRow * thumbnail.height)
+        cache.setObject(image, forKey: Self.cacheKey(item: item, id: id) as NSString,
+                        cost: thumbnail.bytesPerRow * thumbnail.height)
     }
 
+    /// Icons that could not be shown, so a list row does not download them again on every
+    /// appearance. Cleared on lock; a new item revision has a new key.
+    private var failedKeys: Set<String> = []
+
+    /// Decrypts the attachment only when a view asks for it, and decodes display pixels only.
+    /// Prizm's own uploads (`prizm-icon.png`) are at most `Limits.iconBytes`; attachments named
+    /// `icon.*` (`ItemIconAttachment`) at most `ItemIconAttachment.maximumBytes`, checked from
+    /// the encrypted size before downloading. SVG goes through `svgThumbnail`.
     func image(item: VaultItem, id: String) async -> NSImage? {
         let key = Self.cacheKey(item: item, id: id)
-        if let image = cache.object(forKey: key) { return image }
-        guard let attachment = item.attachments.first(where: { $0.id == id }), let download else { return nil }
+        if let image = cache.object(forKey: key as NSString) { return image }
+        guard !failedKeys.contains(key),
+              let attachment = item.attachments.first(where: { $0.id == id }), let download else { return nil }
+        let limit = ItemIconAttachment.isNamedIcon(attachment.fileName) ? ItemIconAttachment.maximumBytes : Limits.iconBytes
+        guard attachment.size <= limit + ItemIconAttachment.encryptionOverhead else {
+            failedKeys.insert(key)
+            Logger(subsystem: "com.prizm", category: "MetadataIcon").info("Attachment icon skipped: too large")
+            return nil
+        }
         let currentGeneration = generation
         do {
             let data = try await download.execute(cipherId: item.id, attachment: attachment)
-            guard currentGeneration == generation, !Task.isCancelled, data.count <= Limits.iconBytes, let thumbnail = await Self.displayThumbnail(data) else { return nil }
             guard currentGeneration == generation, !Task.isCancelled else { return nil }
+            let thumbnail: CGImage?
+            if data.count > limit {
+                thumbnail = nil
+            } else if ItemIconAttachment.isSVG(attachment) {
+                thumbnail = await Self.svgThumbnail(data)
+            } else {
+                thumbnail = await Self.displayThumbnail(data)
+            }
+            guard currentGeneration == generation, !Task.isCancelled else { return nil }
+            guard let thumbnail else {
+                failedKeys.insert(key)
+                Logger(subsystem: "com.prizm", category: "MetadataIcon").info("Attachment icon could not be decoded")
+                return nil
+            }
             let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
-            cache.setObject(image, forKey: key, cost: thumbnail.bytesPerRow * thumbnail.height)
+            cache.setObject(image, forKey: key as NSString, cost: thumbnail.bytesPerRow * thumbnail.height)
             return image
+        } catch is CancellationError {
+            return nil
         } catch {
             Logger(subsystem: "com.prizm", category: "MetadataIcon").debug("Attachment icon unavailable")
             return nil
         }
+    }
+
+    // MARK: SVG
+
+    /// Accepts only self-contained, static SVG: no scripts, event handlers, foreign HTML,
+    /// DTDs or entities (XXE, "billion laughs"), and no references outside the document
+    /// (`href`, `xlink:href`, `src`, CSS `url()` and `@import` must point to `#fragments`).
+    /// Text checks are deliberately strict; a refused file simply shows the fallback icon.
+    nonisolated static func isSafeSVG(_ data: Data) -> Bool {
+        guard data.count <= ItemIconAttachment.maximumBytes,
+              let text = String(data: data, encoding: .utf8)?.lowercased(),
+              text.contains("<svg") else { return false }
+        let forbidden = ["<script", "<foreignobject", "<!doctype", "<!entity", "javascript:", "@import",
+                         "<iframe", "<embed", "<object", "<use"]
+        if forbidden.contains(where: { text.contains($0) }) { return false }
+        // Event handler attributes such as onload= or onclick=.
+        if text.range(of: #"\son[a-z]+\s*="#, options: .regularExpression) != nil { return false }
+        // Any reference must be a same-document fragment.
+        let reference = #"(href|src)\s*=\s*["']\s*([^"'\s]*)|url\(\s*["']?\s*([^"')\s]*)"#
+        guard let regex = try? NSRegularExpression(pattern: reference) else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in regex.matches(in: text, range: range) {
+            for group in [2, 3] {
+                let groupRange = match.range(at: group)
+                guard groupRange.location != NSNotFound, let target = Range(groupRange, in: text) else { continue }
+                if !text[target].hasPrefix("#") { return false }
+            }
+        }
+        return true
+    }
+
+    /// Renders a safe SVG (`isSafeSVG`) with the system renderer (`NSImage`, which draws
+    /// static SVG and runs no scripts) into a `Limits.displayPixels` square bitmap.
+    @concurrent static func svgThumbnail(_ data: Data) async -> CGImage? {
+        guard isSafeSVG(data), let image = NSImage(data: data),
+              image.size.width > 0, image.size.height > 0 else { return nil }
+        let side = Limits.displayPixels
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let scale = CGFloat(side) / max(image.size.width, image.size.height)
+        let width = image.size.width * scale
+        let height = image.size.height * scale
+        // Asking for a bitmap of the display size rasterizes the vector image at that size.
+        var proposed = NSRect(x: 0, y: 0, width: width, height: height)
+        guard let bitmap = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(bitmap, in: CGRect(x: (CGFloat(side) - width) / 2, y: (CGFloat(side) - height) / 2,
+                                        width: width, height: height))
+        return context.makeImage()
     }
 }
 

@@ -168,6 +168,7 @@ nonisolated struct FieldIntegrationSettings: Codable, Equatable, Sendable {
         if name != name.trimmingCharacters(in: .whitespacesAndNewlines) { return "Remove spaces at the start or end." }
         if name.count > maximumNameLength { return "Use at most \(maximumNameLength) characters." }
         if name.contains(where: \.isNewline) { return "Use a single line." }
+        if name.lowercased() == CustomFieldSections.fieldName { return "Prizm keeps custom field sections under this name; choose another name." }
         if ItemTemplate.allCases.contains(where: { name.lowercased().hasPrefix($0.prefix.lowercased()) }) {
             return "Item type fields use names starting with \"prizm:<type>.\"; choose another name."
         }
@@ -347,19 +348,19 @@ nonisolated struct ItemMetadata: Equatable {
     /// ordinary custom field.
     static func isReserved(_ field: CustomField,
                            configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
-        field.type == .text && (configuration.feature(reading: field.name)?.hidesField ?? false)
+        field.type == .text && isReserved(field.name, configuration: configuration)
     }
 
     static func isReserved(_ field: DraftCustomField,
                            configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
-        field.type == .text && (configuration.feature(reading: field.name)?.hidesField ?? false)
+        field.type == .text && isReserved(field.name, configuration: configuration)
     }
 
     /// Name-only check for callers without the field type. Prefer the field overloads:
     /// this one also matches a hidden or Boolean field that happens to share the name.
     static func isReserved(_ name: String,
                            configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
-        configuration.feature(reading: name)?.hidesField ?? false
+        name == CustomFieldSections.fieldName || (configuration.feature(reading: name)?.hidesField ?? false)
     }
 
     /// Index of the text field a feature reads: the first non-empty one in read order
@@ -378,21 +379,21 @@ nonisolated struct ItemMetadata: Equatable {
 
     /// Positions of the fields hidden from the custom field list: for each enabled Sign in
     /// with, Icon and Related Items feature, only the one text field it reads
-    /// (`readFieldIndex`). Another field under a name the feature owns (an earlier or the
+    /// (`readFieldIndex`), and the field holding the custom field sections. Another field under a name the feature owns (an earlier or the
     /// default name, a second copy) is not read, so it shows and edits as an ordinary
     /// custom field: nothing the item stores is hidden without being used.
     static func reservedIndices(in fields: [CustomField],
                                 configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Set<Int> {
         Set(FieldIntegrationSettings.Feature.allCases.filter(\.hidesField).compactMap {
             readFieldIndex($0, in: fields, name: \.name, type: \.type, value: \.value, configuration: configuration)
-        })
+        } + [CustomFieldSections.storageIndex(in: fields)].compactMap { $0 })
     }
 
     static func reservedIndices(in fields: [DraftCustomField],
                                 configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Set<Int> {
         Set(FieldIntegrationSettings.Feature.allCases.filter(\.hidesField).compactMap {
             readFieldIndex($0, in: fields, name: \.name, type: \.type, value: \.value, configuration: configuration)
-        })
+        } + [CustomFieldSections.storageIndex(in: fields)].compactMap { $0 })
     }
 
     /// The fields the custom field list shows (see `reservedIndices`).

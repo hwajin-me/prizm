@@ -45,39 +45,37 @@ struct FieldRowView: View {
     private var isLocked: Bool { isHidden || (gate.isLocked && (isSecret ?? isMasked)) }
 
     var body: some View {
-        HStack(alignment: isMultiLine ? .firstTextBaseline : .center, spacing: Spacing.headerGap) {
+        // Label above value, as in 1Password and Contacts: each field reads as its own unit
+        // instead of a label and a value at opposite edges of the row.
+        VStack(alignment: .leading, spacing: Spacing.compact) {
             if showsLabel {
                 Text(label)
-                    .font(Typography.fieldValue)
-                Spacer(minLength: Spacing.headerGap)
+                    .font(Typography.fieldLabel)
+                    .foregroundStyle(.secondary)
             }
-            if isLocked {
-                lockedValue
-            } else if isMasked {
-                hoverActions
-                MaskedFieldView(label: label, value: value, itemId: itemId, onCopy: copyValue)
-            } else if isMultiLine {
-                Text(value ?? "—")
-                    .font(Typography.fieldValue)
-                    .textSelection(.enabled)
-                    .multilineTextAlignment(showsLabel ? .trailing : .leading)
-                    .frame(maxWidth: .infinity, alignment: showsLabel ? .trailing : .leading)
-                hoverActions
-                // Addresses are multi-line and link to Maps.
-                browserLink
-            } else {
-                hoverActions
-                Text(value ?? "—")
-                    .font(Typography.fieldValue.monospaced())
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(value ?? "")
-                    .textSelection(.enabled)
-                    .onTapGesture { copyValue() }
-                browserLink
+            HStack(alignment: isMultiLine ? .firstTextBaseline : .center, spacing: Spacing.headerGap) {
+                if isLocked {
+                    lockedValue
+                    Spacer(minLength: Spacing.none)
+                } else if isMasked {
+                    MaskedFieldView(label: label, value: value, itemId: itemId, onCopy: copyValue)
+                    Spacer(minLength: Spacing.none)
+                    hoverActions
+                } else {
+                    Text(value ?? "—")
+                        .font(Typography.fieldValue)
+                        .textSelection(.enabled)
+                        .lineLimit(isMultiLine ? nil : 1)
+                        .truncationMode(.middle)
+                        .help(isMultiLine ? "" : value ?? "")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onTapGesture { if !isMultiLine { copyValue() } }
+                    hoverActions
+                    browserLink
+                }
             }
         }
-        .padding(.vertical, Spacing.rowVertical)
+        .padding(.vertical, Spacing.formRowVertical)
         .contentShape(Rectangle())
         .contextMenu {
             if let reason = isHidden ? gate.hiddenReason : nil {
