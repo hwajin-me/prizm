@@ -135,13 +135,16 @@ private struct InputControlsPreview: View {
 #Preview("Inputs · Light") { InputControlsPreview().preferredColorScheme(.light) }
 #Preview("Inputs · Dark") { InputControlsPreview().preferredColorScheme(.dark) }
 
-/// Concealed native authentication input, with password-manager semantics.
+/// Concealed input for the master password.
+///
+/// It has no `.password` content type on purpose: macOS then opened its "Passwords…" menu by
+/// itself as soon as the unlock screen focused the field, over the window and in the way of
+/// VoiceOver. Edit > AutoFill still offers other password managers.
 struct AuthSecretInput: View {
     let title: String
     @Binding var text: String
     var body: some View {
         SecureField(title, text: $text)
-            .textContentType(.password)
             .textFieldStyle(.roundedBorder)
             .accessibilityLabel(title)
     }
