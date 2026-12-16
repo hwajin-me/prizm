@@ -23,7 +23,7 @@ struct WiFiNetworkSection: View {
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 Text("Scan with a phone camera to join “\(network.ssid)”.")
                     .font(Typography.fieldLabel)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
                 HStack(spacing: Spacing.headerGap) {
                     Button(showQR ? "Hide QR Code" : "Show QR Code", action: toggle)
                         .accessibilityHint(gate.hiddenReason ?? "The QR code contains the network password")

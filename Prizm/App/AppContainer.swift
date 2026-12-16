@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import UniformTypeIdentifiers
 
 /// Dependency injection container — wires together all Data-layer implementations
 /// and exposes the Domain-layer protocols used by the Presentation layer.
@@ -274,8 +275,18 @@ final class AppContainer: ObservableObject {
             availability: { CredentialExchangeAvailability.problem() },
             merger: vault,
             verifyPassword: { try await verifyMaster.execute($0) },
-            appleSync: appleSync
+            appleSync: appleSync,
+            vaultFiles: VaultFileImportUseCaseImpl(vault: vault, crypto: crypto),
+            vaultExport: VaultFileExportUseCaseImpl(vault: vault, crypto: crypto)
         )
+        // Export always asks where to save; the file is written only where the user chooses.
+        self.credentialExchange.chooseExportDestination = { suggestedName in
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = suggestedName
+            panel.allowedContentTypes = [.json]
+            panel.canCreateDirectories = true
+            return panel.runModal() == .OK ? panel.url : nil
+        }
         self.deleteVaultItemUseCase          = DeleteVaultItemUseCaseImpl(repository: vault)
         self.permanentDeleteVaultItemUseCase = PermanentDeleteVaultItemUseCaseImpl(repository: vault)
         self.restoreVaultItemUseCase         = RestoreVaultItemUseCaseImpl(repository: vault)
@@ -361,6 +372,13 @@ final class AppContainer: ObservableObject {
     /// fallback empty-email instance created before any account was known.
     func makeSyncTimestampDependencies(for email: String) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase) {
         let repo = SyncTimestampRepositoryImpl(email: email)
+        return (repo, GetLastSyncDateUseCaseImpl(repository: repo))
+    }
+
+    /// Scoped to the local account ID, moving a timestamp an earlier version stored under the
+    /// email (see `SyncTimestampRepositoryImpl.init(accountID:legacyEmail:)`).
+    func makeSyncTimestampDependencies(for account: Account) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase) {
+        let repo = SyncTimestampRepositoryImpl(accountID: account.userId, legacyEmail: account.email)
         return (repo, GetLastSyncDateUseCaseImpl(repository: repo))
     }
 

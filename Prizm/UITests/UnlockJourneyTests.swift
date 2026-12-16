@@ -34,19 +34,20 @@ final class UnlockJourneyTests: XCTestCase {
             header.waitForExistence(timeout: 5),
             "Unlock screen should appear for returning users"
         )
-        XCTAssertEqual(header.label, "Vault locked")
+        XCTAssertEqual(header.label, "Prizm Is Locked")
     }
 
     // MARK: - US2 Scenario 2: Stored email is displayed read-only
 
-    /// Verifies the stored email is displayed on the unlock screen.
+    /// Verifies the stored email is displayed on the unlock screen. It is part of the account
+    /// menu under the title, whose spoken label names the account.
     func testStoredEmailDisplayed() {
-        let emailLabel = app.staticTexts["unlock.email"]
+        let account = app.descendants(matching: .any)["unlock.switchAccount"]
         XCTAssertTrue(
-            emailLabel.waitForExistence(timeout: 5),
-            "Stored email should be visible on unlock screen"
+            account.waitForExistence(timeout: 5),
+            "The account line should be visible on unlock screen"
         )
-        XCTAssertFalse(emailLabel.label.isEmpty, "Email label should not be empty")
+        XCTAssertTrue(account.label.contains("@"), "The account line should name the stored email")
     }
 
     // MARK: - US2 Scenario 3: Correct password unlocks vault (SC-002)
@@ -129,7 +130,7 @@ final class UnlockJourneyTests: XCTestCase {
 
     // MARK: - US2 Scenario 6: Unlock button disabled when password empty
 
-    /// Verifies the unlock button is disabled when the password field is empty.
+    /// Verifies the unlock arrow inside the password field is disabled when it is empty.
     func testUnlockButtonDisabledWhenEmpty() {
         let unlockBtn = app.buttons["unlock.unlock"]
         XCTAssertTrue(unlockBtn.waitForExistence(timeout: 5))

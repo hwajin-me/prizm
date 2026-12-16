@@ -204,7 +204,8 @@ actor SyncRepositoryImpl: SyncRepository {
             } else {
             // The API client refreshes an expired access token and repeats the request once.
             let response = try await apiClient.fetchSync()
-            if let accountID, response.profile.id != accountID {
+            // The local ID may carry a server digest (`AccountRegistry.localID`); the response has the server's UUID.
+            if let accountID, response.profile.id != KeychainKey.serverUserID(ofLocalID: accountID) {
                 throw SyncError.sessionChanged
             }
             syncResponse = response
@@ -222,7 +223,9 @@ actor SyncRepositoryImpl: SyncRepository {
                 throw SyncError.networkUnavailable
             }
             syncResponse = try JSONDecoder().decode(SyncResponse.self, from: snapshot.payload)
-            guard syncResponse.profile.id == accountID else { throw SyncError.sessionChanged }
+            guard syncResponse.profile.id == KeychainKey.serverUserID(ofLocalID: accountID) else {
+                throw SyncError.sessionChanged
+            }
             cachedRevision = snapshot.revisionDate
             progress("Offline — read-only vault")
         } catch APIError.httpError(statusCode: 401, body: _) {
@@ -460,8 +463,10 @@ actor SyncRepositoryImpl: SyncRepository {
         )
 
         try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
-        if cachedRevision == nil, let onProfileSynced {
-            let profileID = syncResponse.profile.id, color = syncResponse.profile.avatarColor
+        // Reported under the local account ID: the profile's ID is the server's UUID, which two
+        // accounts on different servers can share.
+        if cachedRevision == nil, let onProfileSynced, let profileID = accountID {
+            let color = syncResponse.profile.avatarColor
             await MainActor.run { onProfileSynced(profileID, color) }
         }
         await rememberDecryption(items: items, digests: cipherDigests, accountID: accountID,

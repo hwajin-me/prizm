@@ -42,7 +42,10 @@ final class AppLifetimeController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let returned = connected && !self.online
+                let changed = connected != self.online
                 self.online = connected
+                // A sync only counts as due while online (see scheduleTick).
+                if changed { self.rescheduleIfUnlocked() }
                 if returned, self.root?.isVaultUnlocked == true,
                    self.root?.vaultBrowserVM.accessMode == .offlineReadOnly {
                     self.nextSync = .now
@@ -65,7 +68,21 @@ final class AppLifetimeController: ObservableObject {
             if case .vault = screen { self?.resumeImport() }
         }.store(in: &subscriptions)
         container.settingsSyncViewModel.$settings.map(\.syncInterval).removeDuplicates()
-            .sink { [weak self] interval in self?.scheduleSync(interval) }.store(in: &subscriptions)
+            .sink { [weak self] interval in
+                self?.scheduleSync(interval)
+                self?.rescheduleIfUnlocked()
+            }.store(in: &subscriptions)
+        // With auto-lock off and no sync due no timer runs, so a new timeout must start one.
+        container.settingsSyncViewModel.$settings.map(\.lockTimeout).removeDuplicates()
+            .sink { [weak self] _ in self?.rescheduleIfUnlocked() }.store(in: &subscriptions)
+        // Timers do not count time asleep; the lock deadline is wall-clock, so look at wake.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.tick(Date())
+                self.rescheduleIfUnlocked()
+            }.store(in: &subscriptions)
         startQuickAccessShortcut()
         startUpdateChecks()
         startFieldIntegrations()
@@ -175,9 +192,13 @@ final class AppLifetimeController: ObservableObject {
         let now = Date()
         let used = min(Self.secondsSinceLastInput, now.timeIntervalSince(unlockedAt))
         let timeout = container.settingsSyncViewModel.settings.lockTimeout
-        let wait = AppVisibilityPolicy.nextCheck(
+        guard let wait = AppVisibilityPolicy.nextCheck(
             untilLock: timeout > 0 ? timeout - used : .infinity,
-            untilSync: online && syncTask == nil ? nextSync.timeIntervalSince(now) : .infinity)
+            untilSync: online && syncTask == nil ? nextSync.timeIntervalSince(now) : .infinity) else {
+            // Nothing can come due; rescheduleIfUnlocked() runs when that changes.
+            timer = nil
+            return
+        }
         let next = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -189,6 +210,11 @@ final class AppLifetimeController: ObservableObject {
         next.tolerance = wait / 10
         RunLoop.main.add(next, forMode: .common)
         timer = next
+    }
+
+    private func rescheduleIfUnlocked() {
+        guard root?.isVaultUnlocked == true else { return }
+        scheduleTick()
     }
 
     private static var secondsSinceLastInput: TimeInterval {
@@ -234,7 +260,11 @@ final class AppLifetimeController: ObservableObject {
         guard online, now >= nextSync, syncTask == nil, !browser.isSyncing else { return }
         scheduleSync(container.settingsSyncViewModel.settings.syncInterval)
         syncTask = Task { [weak self, weak browser] in
-            defer { self?.syncTask = nil }
+            defer {
+                self?.syncTask = nil
+                // A running sync is never "due"; with auto-lock off no timer may be left.
+                self?.rescheduleIfUnlocked()
+            }
             let succeeded = await browser?.syncNow() ?? false
             guard let self, !Task.isCancelled, self.root?.isVaultUnlocked == true else { return }
             let interval = self.container.settingsSyncViewModel.settings.syncInterval

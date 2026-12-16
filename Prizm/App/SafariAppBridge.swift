@@ -50,8 +50,8 @@ import os
                 guard !Task.isCancelled, let root = self?.root, root.isVaultUnlocked, !root.safariBlocked else { return }
                 let ticket = await session.forgotten
                 do {
-                    let items = try await vault.allItems()
-                    if !items.isEmpty { return await session.prewarm(items, ticket: ticket) }
+                    let snapshot = try await vault.itemsSnapshot()
+                    if !snapshot.items.isEmpty { return await session.prewarm(snapshot.items, revision: snapshot.revision, ticket: ticket) }
                     try await Task.sleep(for: .milliseconds(500))
                 } catch {
                     Self.log.debug("Safari index not prepared: \(String(describing: type(of: error)), privacy: .public)")
@@ -238,7 +238,10 @@ import os
         do {
             let vault = self.vault
             let response = try await session.handlePending(request, peerTrusted: true, generation: generation,
-                items: { try await vault.allItems() }, currentGeneration: { await vault.sessionGeneration },
+                revisioned: {
+                    let snapshot = try await vault.itemsSnapshot()
+                    return (items: snapshot.items, revision: Optional(snapshot.revision))
+                }, currentGeneration: { await vault.sessionGeneration },
                 oneTimeCode: { seed in
                     try await GenerateTOTPCodeUseCaseImpl(crypto: PrizmCryptoServiceImpl()).execute(seed: seed, at: Date()).digits
                 })
@@ -254,9 +257,10 @@ import os
         let locked = SafariSaveReply.status("locked")
         do {
             let vault = self.vault
-            let items = try await vault.allItems()
+            let snapshot = try await vault.itemsSnapshot()
+            let items = snapshot.items
             let collections = try await vault.collections()
-            let index = await session.index(for: items)
+            let index = await session.index(for: items, revision: snapshot.revision)
             let response = try await signIn.handle(request, generation: generation, items: items, index: index, collections: collections,
                 oneTimeCode: { seed in
                     try await GenerateTOTPCodeUseCaseImpl(crypto: PrizmCryptoServiceImpl()).execute(seed: seed, at: Date()).digits

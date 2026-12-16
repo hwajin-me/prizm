@@ -61,7 +61,7 @@ struct AccountAvatar: View {
             .frame(width: size, height: size)
             .overlay {
                 Text(account.initials)
-                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .font(Typography.avatarInitials(diameter: size))
                     .foregroundStyle(.white)
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)

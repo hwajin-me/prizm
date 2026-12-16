@@ -115,7 +115,9 @@ struct ItemDetailView: View {
                     if let attachmentError { InlineNotice(message: attachmentError, isError: true) }
                     attachmentsSection(for: item)
 
-                    metadataFooter(for: item)
+                    // A section footer, not a row: page metadata under the last card, not a card
+                    // of its own.
+                    Section { } footer: { metadataFooter(for: item) }
                 }
             }
             .contextMenu {
@@ -127,6 +129,10 @@ struct ItemDetailView: View {
             .environment(\.itemEditBlockedReason, permissions(for: item).edit ? nil : ItemPermissions.readOnlyReason)
             .id(item.id)
             .formStyle(.grouped)
+            // Centered column of bounded width, so on a wide window copy and open buttons stay
+            // near their values; the outer frame keeps the pane full width.
+            .frame(maxWidth: ControlMetrics.detailContentMax)
+            .frame(maxWidth: .infinity)
             .onChange(of: item.id) { _, _ in iconError = nil }
             .onDisappear {
                 iconError = nil
@@ -197,8 +203,9 @@ struct ItemDetailView: View {
             ItemDetailIconControl(item: item, collections: collections, readOnly: readOnly,
                                   makeEditViewModel: makeEditViewModel) {
                 VaultItemIcon(row: ItemListRow(item: item, orgName: nil), faviconLoader: faviconLoader,
-                              size: ControlMetrics.iconLarge, loadMetadataIcon: loadMetadataIcon,
+                              size: ControlMetrics.detailHeaderIcon, loadMetadataIcon: loadMetadataIcon,
                               onIconFailure: { iconError = $0 })
+                    .clipShape(RoundedRectangle(cornerRadius: ControlMetrics.detailHeaderIconCornerRadius, style: .continuous))
             }
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 Text(item.name.isEmpty ? "Untitled" : item.name)
@@ -211,7 +218,7 @@ struct ItemDetailView: View {
                         ItemLabel(kind: kind, action: labelAction(kind, item: item))
                     }
                     ForEach(ItemTags.tags(of: item), id: \.self) { tag in
-                        Button { onShowLocation?(.tag(tag)) } label: { ItemTag(title: tag) }
+                        Button { onShowLocation?(.tag(tag)) } label: { ItemTag(title: tag, quiet: true) }
                             .buttonStyle(.plain)
                             .disabled(onShowLocation == nil)
                             .help("Tag \(tag). Click to show items with this tag.")
@@ -259,15 +266,19 @@ struct ItemDetailView: View {
         }
     }
 
+    /// One quiet line each for Updated and Created; Change History sits on the first line's
+    /// baseline at the trailing edge.
     private func metadataFooter(for item: VaultItem) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.compact) {
-            Text("Updated \(item.revisionDate.formatted(date: .abbreviated, time: .shortened))")
-            Text("Created \(item.creationDate.formatted(date: .abbreviated, time: .shortened))")
-        }
-        .font(Typography.utility)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .trailing) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.headerGap) {
+            VStack(alignment: .leading, spacing: Spacing.compact) {
+                Text("Updated \(item.revisionDate.formatted(date: .abbreviated, time: .shortened))")
+                Text("Created \(item.creationDate.formatted(date: .abbreviated, time: .shortened))")
+            }
+            .font(Typography.utility)
+            .secondaryText()
+            .lineLimit(1)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: Spacing.headerGap)
             if hasHistory(item) {
                 Button("Change History…") { openHistory(for: item) }
                     .accentLinkButton()
@@ -277,9 +288,7 @@ struct ItemDetailView: View {
                           : "Show earlier values of this item's fields")
             }
         }
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets())
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder

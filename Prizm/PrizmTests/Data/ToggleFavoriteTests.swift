@@ -34,6 +34,10 @@ final class ToggleFavoriteTests: XCTestCase {
             syncTimestamp:    syncRepo,
             getLastSyncDate:  GetLastSyncDateUseCaseImpl(repository: syncRepo)
         )
+        // The model starts read-only and allows writes once its first (off-main) load has
+        // checked the vault; a toggle before that is refused, as it should be.
+        for _ in 0..<300 where sut.isReadOnly { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(sut.isReadOnly, "the vault should become writable after the first load")
     }
 
     func testToggleFavorite_callsUpdateWithFlippedFlag() async throws {
@@ -45,10 +49,10 @@ final class ToggleFavoriteTests: XCTestCase {
         vault.stubbedUpdateResult = favorited
 
         sut.toggleFavorite(item: unfavoritedItem)
-        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<200 where vault.updateCallCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
 
         XCTAssertEqual(vault.updateCallCount, 1)
-        XCTAssertTrue(vault.lastUpdatedDraft!.isFavorite, "Draft should have isFavorite = true")
+        XCTAssertEqual(vault.lastUpdatedDraft?.isFavorite, true, "Draft should have isFavorite = true")
     }
 
     func testToggleFavorite_unfavorites() async throws {
@@ -61,10 +65,11 @@ final class ToggleFavoriteTests: XCTestCase {
         vault.stubbedUpdateResult = unfavoritedItem
 
         sut.toggleFavorite(item: favoritedItem)
-        try await Task.sleep(for: .milliseconds(50))
+        // Wait for the update instead of a fixed delay: list rebuilds now run off the main actor first.
+        for _ in 0..<200 where vault.updateCallCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
 
         XCTAssertEqual(vault.updateCallCount, 1)
-        XCTAssertFalse(vault.lastUpdatedDraft!.isFavorite, "Draft should have isFavorite = false")
+        XCTAssertEqual(vault.lastUpdatedDraft?.isFavorite, false, "Draft should have isFavorite = false")
     }
 }
 

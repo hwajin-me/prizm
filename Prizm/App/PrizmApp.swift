@@ -301,8 +301,17 @@ protocol RootViewModelDependencies: AnyObject {
     /// Returns a fresh sync timestamp repository and use case scoped to the given email.
     /// Called after login/unlock to re-scope to the correct account before the first sync.
     func makeSyncTimestampDependencies(for email: String) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase)
+    /// The same, scoped to one local account (two accounts may share an email).
+    func makeSyncTimestampDependencies(for account: Account) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase)
     /// The signed-in accounts; nil where only one account is supported (test doubles).
     var accountDirectory: (any AccountDirectory)? { get }
+}
+
+extension RootViewModelDependencies {
+    /// Test doubles keep their email-scoped repository.
+    func makeSyncTimestampDependencies(for account: Account) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase) {
+        makeSyncTimestampDependencies(for: account.email)
+    }
 }
 
 extension RootViewModelDependencies {
@@ -381,7 +390,7 @@ final class RootViewModel: ObservableObject {
         var shouldRestore = restoreSession ?? !AppContainer.isRunningTests
         #if DEBUG
         // The seeded vault replaces the stored account; a lookup that ends later would show login over it.
-        if UITestFixtures.isEnabled { shouldRestore = false }
+        if UITestFixtures.isEnabled || LockedFixture.isEnabled { shouldRestore = false }
         #endif
         self.screen = shouldRestore ? .starting : .login
         self.unlockVM = nil
@@ -429,8 +438,45 @@ final class RootViewModel: ObservableObject {
                 }
             }
         }
+        // Lock-screen seam: a sample account's unlock screen, no keychain (see LockedFixture).
+        if LockedFixture.isEnabled, let first = LockedFixture.accounts.first {
+            showLockedFixture(accounts: LockedFixture.accounts, activeID: first.id)
+        }
         #endif
     }
+
+    #if DEBUG
+    /// Shows the unlock screen of a `LockedFixture` account. The account menu works in memory:
+    /// switching shows the other account's unlock screen, Add Account shows the sign-in form
+    /// (Cancel returns), and Sign Out drops the account from the list.
+    private func showLockedFixture(accounts: [AccountSummary], activeID: String) {
+        guard let summary = accounts.first(where: { $0.id == activeID }) else {
+            unlockVM?.invalidate()
+            unlockVM = nil
+            accountSwitcher.update(accounts: [], activeID: nil, isAddingAccount: false)
+            screen = .login
+            return
+        }
+        accountSwitcher.update(accounts: accounts, activeID: activeID, isAddingAccount: false)
+        let account = LockedFixture.account(for: summary)
+        unlockVM?.invalidate()
+        unlockVM = UnlockViewModel(auth: LockedFixtureAuth(account: account), sync: LockedFixtureSync(), account: account)
+        screen = .unlock
+
+        accountSwitcher.onSwitch = { [weak self] id in self?.showLockedFixture(accounts: accounts, activeID: id) }
+        accountSwitcher.onAdd = { [weak self] in
+            guard let self else { return }
+            self.accountSwitcher.update(accounts: accounts, activeID: activeID, isAddingAccount: true)
+            self.screen = .login
+        }
+        accountSwitcher.onCancelAdd = { [weak self] in self?.showLockedFixture(accounts: accounts, activeID: activeID) }
+        accountSwitcher.onSignOut = { [weak self] id in
+            let remaining = accounts.filter { $0.id != id }
+            let next = id == activeID ? remaining.first?.id : activeID
+            self?.showLockedFixture(accounts: remaining, activeID: next ?? "")
+        }
+    }
+    #endif
 
     deinit {
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
@@ -454,10 +500,10 @@ final class RootViewModel: ObservableObject {
         $unlockVM
             .compactMap { $0 }
             .map { [weak self] vm in
-                let email = vm.email
+                let account = vm.lockedAccount
                 vm.onSyncResult = { [weak self, weak vm] result in
                     guard let self, let vm, self.unlockVM === vm, self.safariLocksInProgress == 0 else { return }
-                    let deps = self.container.makeSyncTimestampDependencies(for: email)
+                    let deps = self.container.makeSyncTimestampDependencies(for: account)
                     self.vaultBrowserVM.updateSyncTimestamp(repository: deps.repository, useCase: deps.useCase)
                     self.vaultBrowserVM.recordSyncResult(result)
                 }
@@ -511,8 +557,8 @@ final class RootViewModel: ObservableObject {
         refreshAccounts()
         // Re-scope before recording: on first login the AppContainer was initialised without
         // a known email; this corrects the UserDefaults key before handleSyncCompleted writes to it.
-        if let email = container.authRepo.storedAccount()?.email {
-            let deps = container.makeSyncTimestampDependencies(for: email)
+        if let account = container.authRepo.storedAccount() {
+            let deps = container.makeSyncTimestampDependencies(for: account)
             vaultBrowserVM.updateSyncTimestamp(repository: deps.repository, useCase: deps.useCase)
         } else {
             // Unexpected: vault transition reached with no stored account — timestamp will
@@ -564,8 +610,8 @@ final class RootViewModel: ObservableObject {
         case .totpPrompt:  awaitingTOTP = true; screen = .totpPrompt
         case .syncing(let msg): screen = .syncing(message: msg)
         case .vault:
-            if let email = container.authRepo.storedAccount()?.email {
-                let deps = container.makeSyncTimestampDependencies(for: email)
+            if let account = container.authRepo.storedAccount() {
+                let deps = container.makeSyncTimestampDependencies(for: account)
                 vaultBrowserVM.updateSyncTimestamp(repository: deps.repository, useCase: deps.useCase)
             }
             if let result = loginVM.latestSyncResult { vaultBrowserVM.recordSyncResult(result) }

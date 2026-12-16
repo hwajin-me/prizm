@@ -3,6 +3,13 @@ import Foundation
 /// In-memory vault store: write side used by `SyncRepositoryImpl`, read side used by use cases.
 /// Implemented by `VaultRepositoryImpl` (a dedicated `actor`) in the Data layer.
 /// All methods are `async` — callers must `await` them regardless of their own isolation context.
+/// The vault's items with the revision they were read at. Lets a cache keyed by revision
+/// (the Safari site index) skip a pass over every item when nothing changed.
+struct VaultItemsSnapshot: Sendable {
+    let items: [VaultItem]
+    let revision: UInt64
+}
+
 protocol VaultRepository: AnyObject, Sendable {
 
     /// Invalidates in-flight sync publication on lock/sign-out.
@@ -13,6 +20,13 @@ protocol VaultRepository: AnyObject, Sendable {
 
     /// All non-deleted vault items, sorted alphabetically by name (case-insensitive).
     func allItems() async throws -> [VaultItem]
+
+    /// Changes with every change to the items `allItems()` returns (sync, save, delete,
+    /// restore, populate, lock). Equal revisions mean equal items within one process.
+    var itemsRevision: UInt64 { get async }
+
+    /// `allItems()` and the revision it belongs to, read together.
+    func itemsSnapshot() async throws -> VaultItemsSnapshot
 
     /// Items matching the given sidebar selection, sorted alphabetically.
     func items(for selection: SidebarSelection) async throws -> [VaultItem]

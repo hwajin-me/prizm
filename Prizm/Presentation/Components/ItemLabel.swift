@@ -64,6 +64,14 @@ nonisolated enum ItemLabelKind: Hashable {
         }
     }
 
+    /// Folder, collection and organization: drawn as quiet outline chips in the detail header.
+    var isLocation: Bool {
+        switch self {
+        case .folder, .collection, .organization: true
+        default: false
+        }
+    }
+
     var tint: ItemLabelTint {
         switch self {
         case .type, .attachments, .readOnly, .hiddenSecrets: .neutral
@@ -132,16 +140,29 @@ struct ItemLabel: View {
         }
     }
 
+    @ViewBuilder
     private var capsule: some View {
-        HStack(spacing: Spacing.small) {
-            Image(systemName: kind.symbol).foregroundStyle(symbolStyle)
-            Text(kind.title).foregroundStyle(.primary).lineLimit(1)
+        if kind.isLocation {
+            // Where the item lives: quieter than what it is, so the title leads.
+            HStack(spacing: Spacing.small) {
+                Image(systemName: kind.symbol)
+                Text(kind.title).lineLimit(1)
+            }
+            .font(Typography.fieldLabel)
+            .padding(.horizontal, Spacing.badgeHorizontal)
+            .padding(.vertical, Spacing.badgeVertical)
+            .modifier(QuietChip())
+        } else {
+            HStack(spacing: Spacing.small) {
+                Image(systemName: kind.symbol).foregroundStyle(symbolStyle)
+                Text(kind.title).foregroundStyle(.primary).lineLimit(1)
+            }
+            .font(Typography.fieldLabel)
+            .padding(.horizontal, Spacing.badgeHorizontal)
+            .padding(.vertical, Spacing.badgeVertical)
+            .background(fill, in: .capsule)
+            .contentShape(.capsule)
         }
-        .font(Typography.fieldLabel)
-        .padding(.horizontal, Spacing.badgeHorizontal)
-        .padding(.vertical, Spacing.badgeVertical)
-        .background(fill, in: .capsule)
-        .contentShape(.capsule)
     }
 
     private var color: Color {

@@ -104,13 +104,12 @@ nonisolated enum SecurityCheckAnalyzer {
         "valid until", "valid thru", "valid through",
     ]
 
-    static func analyze(_ items: [VaultItem], collections: [OrgCollection], now: Date) throws -> SecurityReport {
+    static func analyze(_ items: [VaultItem], collections: [OrgCollection], now: Date,
+                        configuration: FieldIntegrationSettings) throws -> SecurityReport {
         let calendar = ItemTemplate.dateCalendar
         let unchangedCutoff = calendar.date(byAdding: .year, value: -Policy.unchangedPasswordYears, to: now) ?? now
         let soonLimit = calendar.date(byAdding: .month, value: Policy.expiringSoonMonths, to: now) ?? now
         let passportSoonLimit = calendar.date(byAdding: .month, value: Policy.passportExpiringSoonMonths, to: now) ?? now
-        // One read per pass: the field configuration sits behind a lock.
-        let configuration = FieldIntegrations.current
 
         var issues: [SecurityIssue] = []
         var summaries: [String: SecurityItemSummary] = [:]
@@ -246,7 +245,7 @@ nonisolated enum SecurityCheckAnalyzer {
     /// Fields (or an earlier one) or a common spelling. With Expiry Date switched off, custom
     /// fields are not read; template dates still count (they belong to Item Type).
     static func documentExpiryDay(_ item: VaultItem, calendar: Calendar,
-                                  configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Date? {
+                                  configuration: FieldIntegrationSettings) -> Date? {
         let fields = item.metadataFields
         // A document can hold several dates (card, e-certificate, period of stay); the first to end counts.
         if let day = item.template(configuration: configuration)?.expiryDates(in: fields).first?.date { return day }

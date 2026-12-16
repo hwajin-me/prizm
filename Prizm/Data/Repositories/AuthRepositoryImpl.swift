@@ -720,27 +720,33 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         await onVaultLocked?()
         // Only this account's refresh is cancelled; another account's may still be saving
         // that account's rotated token.
+        // An unreadable keychain throws `AccountError.storageUnavailable` here, before anything
+        // is removed: a guess at the signing-out account could wipe every other account.
+        let activeID = try loadedUserId ?? accountRegistry.activeID()
         let refreshing = tokenRefreshAccount
-        if refreshing == nil || refreshing == (loadedUserId ?? accountRegistry.activeID()) {
+        if refreshing == nil || refreshing == activeID {
             tokenRefreshTask?.cancel()
             _ = await tokenRefreshTask?.result
         }
         logger.info("Signing out — clearing session data")
-        if let id = loadedUserId ?? accountRegistry.activeID() { unsavedRefreshTokens[id] = nil }
+        if let id = activeID { unsavedRefreshTokens[id] = nil }
         isAddingAccount = false
         addingFromAccountID = nil
         // Prefer the loaded identity: sign-out should not need a credential read. Launch
         // loads the account outside this repository, so fall back to the account list then;
         // guessing "last account" would delete every other account's sign-in.
-        let signingOut = loadedUserId ?? accountRegistry.activeID()
+        let signingOut = activeID
         let remaining = signingOut.map { id in (loadedAccountIDs ?? accountRegistry.accountIDs()).filter { $0 != id } } ?? []
         var deletionError: Error?
         do {
             if remaining.isEmpty {
                 LoginUsage.clear()
                 SyncTimestampRepositoryImpl.clearAll()
-            } else if let signingOut, let email = try? readString(key: KeychainKey.user(signingOut, "email")) {
-                SyncTimestampRepositoryImpl.clear(email: email)
+            } else if let signingOut {
+                // The email only names a timestamp an earlier version wrote; an unreadable
+                // email leaves at most that display-only date behind.
+                SyncTimestampRepositoryImpl.clear(accountID: signingOut,
+                                                  email: try? readString(key: KeychainKey.user(signingOut, "email")))
             }
             // One snapshot slot, written by the active account: it is this account's.
             try await offlineCache?.wipe()
@@ -1096,23 +1102,26 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         // an explicit prerequisite of self-hosting. Signature verification is skipped for
         // this reason — see decodeJWTClaims for the full rationale.
         let jwtClaims = decodeJWTClaims(tokenResp.accessToken)
-        let userId = tokenResp.userId ?? jwtClaims["sub"] as? String
+        let reportedUserID = tokenResp.userId ?? jwtClaims["sub"] as? String
         let email  = tokenResp.email  ?? jwtClaims["email"] as? String
         let name   = tokenResp.name   ?? jwtClaims["name"] as? String
 
         if DebugConfig.isEnabled {
             let jwtKeys = jwtClaims.keys.sorted().joined(separator: ", ")
-            logger.debug("[debug] finalizeSession: body userId=\(tokenResp.userId != nil, privacy: .public) email=\(tokenResp.email != nil, privacy: .public) | JWT claims: [\(jwtKeys, privacy: .public)] | resolved userId=\(userId != nil, privacy: .public) email=\(email != nil, privacy: .public)")
+            logger.debug("[debug] finalizeSession: body userId=\(tokenResp.userId != nil, privacy: .public) email=\(tokenResp.email != nil, privacy: .public) | JWT claims: [\(jwtKeys, privacy: .public)] | resolved userId=\(reportedUserID != nil, privacy: .public) email=\(email != nil, privacy: .public)")
         }
 
-        guard let userId,
+        guard let reportedUserID,
               let email,
               let encKey       = tokenResp.key,
               let accessToken  = tokenResp.accessToken.isEmpty ? nil : tokenResp.accessToken,
               let refreshToken = tokenResp.refreshToken else {
-            logger.error("finalizeSession: missing required fields — userId=\(userId != nil, privacy: .public) email=\(email != nil, privacy: .public) key=\(tokenResp.key != nil, privacy: .public) accessTokenNonEmpty=\(!tokenResp.accessToken.isEmpty, privacy: .public) refreshToken=\(tokenResp.refreshToken != nil, privacy: .public)")
+            logger.error("finalizeSession: missing required fields — userId=\(reportedUserID != nil, privacy: .public) email=\(email != nil, privacy: .public) key=\(tokenResp.key != nil, privacy: .public) accessTokenNonEmpty=\(!tokenResp.accessToken.isEmpty, privacy: .public) refreshToken=\(tokenResp.refreshToken != nil, privacy: .public)")
             throw AuthError.invalidCredentials
         }
+        // The local ID tells apart accounts that two servers report with the same user UUID.
+        let userId = accountRegistry.localID(serverUserID: reportedUserID,
+                                             origin: AccountRegistry.origin(of: environment.base))
         logger.info("Session finalized for user \(userId, privacy: .private)")
         unsavedRefreshTokens[userId] = nil
 
@@ -1359,7 +1368,11 @@ extension AuthRepositoryImpl: AccountDirectory {
 
     func accounts() -> [AccountSummary] { accountRegistry.summaries() }
 
-    var activeAccountID: String? { accountRegistry.activeID() }
+    /// Nil when the keychain cannot be read (logged by the registry); the switcher then
+    /// marks no account active until the next refresh, and actions re-read and throw.
+    var activeAccountID: String? {
+        do { return try accountRegistry.activeID() } catch { return loadedUserId }
+    }
 
     /// - Security goal: one decrypted vault at a time. The active vault is locked first
     ///   (keys zeroed, decrypted items, key caches and the AutoFill index cleared, bearer
@@ -1371,7 +1384,7 @@ extension AuthRepositoryImpl: AccountDirectory {
         if pendingTwoFactor != nil { cancelTwoFactor() }
         isAddingAccount = false
         addingFromAccountID = nil
-        guard id != accountRegistry.activeID() else { return }
+        guard try id != accountRegistry.activeID() else { return }
         // A refresh in flight for the previous account is not cancelled: it saves that
         // account's rotated token and does not touch the new session (see refreshSessionToken).
         await lockVault()
@@ -1386,7 +1399,15 @@ extension AuthRepositoryImpl: AccountDirectory {
 
     func beginAddingAccount() async {
         if pendingTwoFactor != nil { cancelTwoFactor() }
-        if !isAddingAccount { addingFromAccountID = accountRegistry.activeID() }
+        if !isAddingAccount {
+            do {
+                addingFromAccountID = try accountRegistry.activeID()
+            } catch {
+                // Logged by the registry. Cancel then cannot restore the previous server; the
+                // previous account still unlocks from its own stored server.
+                addingFromAccountID = loadedUserId
+            }
+        }
         isAddingAccount = true
         await lockVault()
         logger.info("Adding an account")
@@ -1422,15 +1443,14 @@ extension AuthRepositoryImpl: AccountDirectory {
     }
 
     func signOut(accountID: String) async throws {
-        guard accountID != accountRegistry.activeID() else {
+        guard try accountID != accountRegistry.activeID() else {
             try await signOut()
             return
         }
         guard accountRegistry.accountIDs().contains(accountID) else { throw AccountError.unknownAccount }
         var failure: Error?
-        if let email = try? readString(key: KeychainKey.user(accountID, "email")) {
-            SyncTimestampRepositoryImpl.clear(email: email)
-        }
+        SyncTimestampRepositoryImpl.clear(accountID: accountID,
+                                          email: try? readString(key: KeychainKey.user(accountID, "email")))
         do { try await itemHistory?.clear(accountID: accountID) }
         catch { failure = error }
         do { try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(accountID)) }

@@ -123,6 +123,9 @@ final class UnlockViewModel: ObservableObject {
     /// The stored email, shown read-only in the UI (FR-003).
     var email: String { account.email }
 
+    /// The account this screen unlocks; scopes its sync timestamp after unlock.
+    var lockedAccount: Account { account }
+
     /// Whether biometric unlock is available for this device and session.
     /// Read live: Touch ID can be turned off in Settings or invalidated by an attempt.
     var biometricUnlockAvailable: Bool { auth.biometricUnlockAvailable }

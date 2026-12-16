@@ -22,9 +22,12 @@ struct ItemTag: View {
     let title: String
     var symbol = "tag"
     var remove: (() -> Void)?
+    /// Outline only, secondary text (`QuietChip`): the detail header, where tags sit beside
+    /// the title and must not compete with it.
+    var quiet = false
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
-        HStack(spacing: Spacing.small) {
+        let content = HStack(spacing: Spacing.small) {
             Image(systemName: symbol).accessibilityHidden(true)
             Text(title).lineLimit(1)
             if let remove {
@@ -35,8 +38,25 @@ struct ItemTag: View {
         }.font(Typography.fieldLabel)
             .padding(.horizontal, Spacing.badgeHorizontal)
             .padding(.vertical, Spacing.badgeVertical)
-            .background(Color.secondary.opacity(Opacity.organizationBadge(contrast)), in: .capsule)
-            .accessibilityElement(children: .combine)
+        Group {
+            if quiet {
+                content.modifier(QuietChip())
+            } else {
+                content.background(Color.secondary.opacity(Opacity.organizationBadge(contrast)), in: .capsule)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A chip that names where something lives (folder, collection, organization, tag): no fill,
+/// secondary text and a hairline, so it stays quieter than the tinted type and trait chips.
+struct QuietChip: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .secondaryText()
+            .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: ControlMetrics.cardBorderWidth))
+            .contentShape(.capsule)
     }
 }
 

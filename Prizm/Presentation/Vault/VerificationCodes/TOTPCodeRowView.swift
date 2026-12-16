@@ -33,7 +33,6 @@ struct TOTPCodeRowView: View {
     let currentCopyValue: @MainActor () async -> String?
     let onCopy: (String) -> Void
 
-    @FocusState private var copyFocused: Bool
     @Environment(\.windowIsCovered) private var windowIsCovered
     @State private var isHovered = false
     @State private var showCopied = false
@@ -59,7 +58,7 @@ struct TOTPCodeRowView: View {
             if let label {
                 Text(label)
                     .font(Typography.fieldLabel)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
             }
             line
         }
@@ -132,8 +131,10 @@ struct TOTPCodeRowView: View {
                 digits(code, warns: false)
                 // In the last seconds (FR-001a) the ring turns orange and thickens and the number
                 // turns bold, so the cue is not carried by color alone.
+                // Larger in the detail card (where `label` is set), so its seconds stay legible.
+                let ring = label == nil ? ControlMetrics.countdownRing : ControlMetrics.countdownRingDetail
                 CountdownRingView(period: code.period, isRunning: !windowIsCovered)
-                    .frame(width: ControlMetrics.countdownRing, height: ControlMetrics.countdownRing)
+                    .frame(width: ring, height: ring)
                     .accessibilityHidden(true) // spoken through the code element's value
             } else {
                 // Without a ring the code itself warns in the last seconds: orange and semibold
@@ -160,10 +161,14 @@ struct TOTPCodeRowView: View {
 
     private func digits(_ code: TOTPCode, warns: Bool) -> some View {
         Text(code.grouped)
-            .font(Typography.fieldValue.monospaced())
+            // Larger in the detail card (where `label` is set); tabular digits in both places.
+            .font(label == nil ? Typography.fieldValue.monospacedDigit() : Typography.codeHero)
             .fontWeight(warns ? .semibold : nil)
             .foregroundStyle(warns ? Color.orange : Color.primary)
             .textSelection(.enabled)
+            // Never wrap: an 8-digit code split over two lines reads as two numbers.
+            .lineLimit(1)
+            .fixedSize()
     }
 
     @ViewBuilder
@@ -188,21 +193,13 @@ struct TOTPCodeRowView: View {
         }
     }
 
-    /// Matches the "COPY" / "COPIED" hover label used by every other field (`FieldRowView`).
-    /// It stays in the accessibility tree and stays clickable while invisible (clear text), so VoiceOver and
-    /// keyboard users can always reach it.
+    /// The same trailing action as every other field (`RowActionButton`): faint at rest, full
+    /// strength on hover or focus, with a focus ring.
     private var copyButton: some View {
-        Button {
-            copy()
-        } label: {
-            Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
-                .foregroundStyle(isHovered || copyFocused || showCopied ? Color.accentColor : Color.clear)
-        }
-        .buttonStyle(.plain)
-        .focused($copyFocused)
-        .help(showCopied ? "Copied" : "Copy verification code")
-        .accessibilityLabel("Copy verification code for \(name)")
-        .accessibilityIdentifier(AccessibilityID.VerificationCodes.copyButton(itemId))
+        RowActionButton(symbol: showCopied ? "checkmark" : "doc.on.doc", label: "Copy verification code for \(name)",
+                        help: showCopied ? "Copied" : "Copy verification code", emphasized: isHovered || showCopied) { copy() }
+            .foregroundStyle(Color.accentColor)
+            .accessibilityIdentifier(AccessibilityID.VerificationCodes.copyButton(itemId))
     }
 
     private func copy() {

@@ -2,7 +2,7 @@ import Foundation
 
 /// Creates an independent item; server identity and opaque encrypted state never carry over.
 nonisolated enum ItemDuplicate {
-    static func draft(from item: VaultItem) -> DraftVaultItem {
+    static func draft(from item: VaultItem, configuration: FieldIntegrationSettings) -> DraftVaultItem {
         var content = DraftVaultItem(item).content
         if case .login(let source) = item.content {
             content = .login(DraftLoginContent(LoginContent(
@@ -20,7 +20,7 @@ nonisolated enum ItemDuplicate {
         // attachment. Checked under every name Icon owns, whether or not Icon is switched on
         // now: switched back on, a kept reference would be read again. Other icon values
         // (symbols, URLs) and other fields stay.
-        let names = Set(FieldIntegrations.current.ownedNames(.icon))
+        let names = Set(configuration.ownedNames(.icon))
         draft.metadataFields.removeAll { field in
             field.type == .text && names.contains(field.name)
                 && (field.value?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(ItemMetadata.attachmentIconPrefix) ?? false)

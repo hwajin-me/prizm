@@ -52,6 +52,39 @@ actor SyncTimestampRepositoryImpl: SyncTimestampRepository {
         defaults.removeObject(forKey: keyPrefix + email.lowercased())
     }
 
+    /// Removes one account's timestamp by its local account ID, and the email-keyed entry an
+    /// earlier version wrote for it.
+    nonisolated static func clear(accountID: String, email: String?, in defaults: UserDefaults = AppDefaults.store) {
+        defaults.removeObject(forKey: accountKey(accountID))
+        if let email { clear(email: email, in: defaults) }
+    }
+
+    /// `com.prizm.lastSyncDate.account.<local account ID>`. Emails contain "@" before a
+    /// domain and local IDs never start with "account.", so the two key forms cannot collide.
+    nonisolated private static func accountKey(_ accountID: String) -> String {
+        keyPrefix + "account." + accountID
+    }
+
+    /// Scoped to one local account (`AccountRegistry.localID`), so two accounts with the same
+    /// email on different servers keep separate timestamps.
+    ///
+    /// Migration: a timestamp an earlier version stored under the email moves to the account
+    /// key the first time the account is opened. It moves rather than copies, so a second
+    /// account with that email shows "Not synced yet" until its own first sync instead of
+    /// another account's time.
+    init(accountID: String, legacyEmail: String?, defaults: UserDefaults = AppDefaults.store) {
+        let key = Self.accountKey(accountID)
+        if defaults.object(forKey: key) == nil, let legacyEmail {
+            let legacyKey = Self.keyPrefix + legacyEmail.lowercased()
+            if let legacy = defaults.string(forKey: legacyKey) {
+                defaults.set(legacy, forKey: key)
+                defaults.removeObject(forKey: legacyKey)
+            }
+        }
+        self.key      = key
+        self.defaults = defaults
+    }
+
     /// - Parameters:
     ///   - email: The account email used to scope the UserDefaults key. Lowercased before use
     ///     to match the Bitwarden server's email normalisation convention, so different

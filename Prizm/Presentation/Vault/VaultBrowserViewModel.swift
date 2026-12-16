@@ -253,18 +253,45 @@ final class VaultBrowserViewModel: ObservableObject {
     private let rowCache = ItemListRowCache()
     /// False until the vault list has loaded once; before that the shown list is all there is.
     private var metadataLoaded = false
+    /// Every item not in Trash. The vault loads it through `refreshCounts()`, which builds the
+    /// lookups, the metadata index and the tags off the main actor and publishes only a changed
+    /// list. Assigning it directly (tests, previews) does the same work at once.
     @Published var metadataItems: [VaultItem] = [] {
         didSet {
             metadataLoaded = true
-            metadataByID = Dictionary(metadataItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            // One comparison per reload (not per render) keeps unchanged reloads from re-running
-            // dependent work such as Security Check.
-            if metadataItems != oldValue {
-                metadataIndex = ItemMetadataIndex(items: metadataItems)
-                itemsRevision &+= 1
-                rebuildTagTree()
-            }
+            guard !isApplyingMetadata, metadataItems != oldValue else { return }
+            applyMetadata(VaultMetadataSnapshot(items: metadataItems), assignItems: false)
         }
+    }
+    private var isApplyingMetadata = false
+    private var metadataRefresh: Task<Void, Never>?
+    /// Set by `refreshCounts()`; the running refresh loads once more instead of a second one
+    /// starting next to it.
+    private var metadataRefreshPending = false
+
+    /// `assignItems` is false when `metadataItems` already holds the snapshot's items.
+    private func applyMetadata(_ snapshot: VaultMetadataSnapshot, assignItems: Bool = true) {
+        isApplyingMetadata = true
+        metadataByID = snapshot.byID
+        metadataIndex = snapshot.index
+        if assignItems { metadataItems = snapshot.items }
+        isApplyingMetadata = false
+        // One bump per changed list (not per render) keeps unchanged reloads from re-running
+        // dependent work such as Security Check.
+        itemsRevision &+= 1
+        publishTagTree(snapshot.tagTree)
+    }
+
+    /// The snapshot for `items` built off the main actor, or nil when nothing changed: comparing
+    /// and parsing 10,000 decrypted items took seconds of main-thread time.
+    @concurrent nonisolated static func metadataSnapshot(_ items: [VaultItem], previous: [VaultItem]) async -> VaultMetadataSnapshot? {
+        let active = items.filter { !$0.isDeleted }
+        guard !Task.isCancelled, active != previous else { return nil }
+        return VaultMetadataSnapshot(items: active)
+    }
+
+    @concurrent nonisolated static func metadataIndex(of items: [VaultItem]) async -> ItemMetadataIndex {
+        ItemMetadataIndex(items: items)
     }
 
     // MARK: - Sidebar tags and hidden categories
@@ -272,8 +299,6 @@ final class VaultBrowserViewModel: ObservableObject {
     /// The sidebar's Tags section (`ItemTags`), rebuilt off the main actor whenever the vault
     /// list changes; empty when no item has a tag.
     @Published private(set) var tagTree: [ItemTagNode] = []
-    private var tagTask: Task<Void, Never>?
-    private var tagGeneration = 0
 
     /// Settings > Appearance > Sidebar (`HiddenSidebarCategories` keys). Only the sidebar
     /// changes: the items stay in All Items and search. The app assigns this from the synced
@@ -304,32 +329,9 @@ final class VaultBrowserViewModel: ObservableObject {
         if gone { sidebarSelection = .allItems }
     }
 
-    private func rebuildTagTree() {
-        tagTask?.cancel()
-        tagGeneration += 1
-        let generation = tagGeneration
-        let items = metadataItems
-        guard !items.isEmpty else {
-            tagTask = nil
-            publishTagTree([])
-            return
-        }
-        // Parsing every item's fields takes a while for 10,000 items: not on the main actor.
-        tagTask = Task { [weak self] in
-            let tree = await Self.tagTree(of: items)
-            guard let self, !Task.isCancelled, generation == self.tagGeneration else { return }
-            tagTask = nil
-            publishTagTree(tree)
-        }
-    }
-
     private func publishTagTree(_ tree: [ItemTagNode]) {
         if tree != tagTree { tagTree = tree }
         leaveUnavailableSelection()
-    }
-
-    @concurrent nonisolated static func tagTree(of items: [VaultItem]) async -> [ItemTagNode] {
-        ItemTags.tree(of: items)
     }
 
     /// Results limited to one tag (and tags nested under it), off the main actor.
@@ -549,15 +551,23 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     /// Settings > Custom Fields renamed or switched a feature: links, icons and hidden fields
-    /// read differently now. The metadata index is rebuilt here, on the main actor like every
-    /// other rebuild, and the bumped revision makes the detail pane and editor re-read; the
-    /// search index notices the new configuration revision and rebuilds on the next search.
+    /// read differently now. The metadata index is rebuilt off the main actor, and the bumped
+    /// revision makes the detail pane and editor re-read; the search index notices the new
+    /// configuration revision and rebuilds on the next search.
     func fieldIntegrationsDidChange() {
-        metadataIndex = ItemMetadataIndex(items: metadataItems)
-        itemsRevision &+= 1
         // The items stay equal, so the refresh alone would keep rows with the old icons.
         rebuildListSections()
         refreshItems()
+        let items = metadataItems
+        let revision = itemsRevision
+        let generation = lockGeneration
+        Task { [weak self] in
+            let index = await Self.metadataIndex(of: items)
+            // A newer vault list brought its own index, built with the new settings.
+            guard let self, generation == self.lockGeneration, revision == self.itemsRevision else { return }
+            self.metadataIndex = index
+            self.itemsRevision &+= 1
+        }
     }
 
     deinit {
@@ -767,10 +777,10 @@ final class VaultBrowserViewModel: ObservableObject {
         list = ItemListSnapshot()
         itemSelection = nil
         selectedItemIDs = []
-        // Tag names are vault content: none outlives a lock, also not from a build still running.
-        tagTask?.cancel()
-        tagTask = nil
-        tagGeneration += 1
+        // Tag names are vault content: none outlives a lock, also not from a refresh still running.
+        metadataRefresh?.cancel()
+        metadataRefresh = nil
+        metadataRefreshPending = false
         tagTree = []
         metadataItems = []
         // Not loaded again until the next unlock reloads the vault list.
@@ -918,20 +928,31 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     /// Refreshes sidebar item counts from the vault store.
+    ///
+    /// Saves, deletes and syncs call this in bursts; one refresh runs at a time and loads once
+    /// more afterwards if asked meanwhile.
     func refreshCounts() {
+        metadataRefreshPending = true
+        guard metadataRefresh == nil else { return }
         let generation = lockGeneration
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let counts = try await vault.itemCounts()
-                let items = try await vault.allItems().filter { !$0.isDeleted }
-                guard generation == lockGeneration else { return }
-                itemCounts = counts
-                metadataItems = items
-                await refreshAccessMode()
-            } catch {
-                logger.error("Failed to load item counts: \(error.localizedDescription, privacy: .public)")
+        metadataRefresh = Task { [weak self] in
+            while let self, self.metadataRefreshPending, generation == self.lockGeneration {
+                self.metadataRefreshPending = false
+                do {
+                    let counts = try await self.vault.itemCounts()
+                    let items = try await self.vault.allItems()
+                    let snapshot = await Self.metadataSnapshot(items, previous: self.metadataItems)
+                    guard generation == self.lockGeneration else { return }
+                    if self.itemCounts != counts { self.itemCounts = counts }
+                    self.metadataLoaded = true
+                    if let snapshot { self.applyMetadata(snapshot) }
+                    await self.refreshAccessMode()
+                } catch {
+                    self.logger.error("Failed to load item counts: \(error.localizedDescription, privacy: .public)")
+                }
             }
+            // After a lock, a new session's refresh owns the slot.
+            if let self, generation == self.lockGeneration { self.metadataRefresh = nil }
         }
     }
 

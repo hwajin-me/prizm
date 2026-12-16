@@ -58,10 +58,14 @@ protocol AccountDirectory: AnyObject {
 
 nonisolated enum AccountError: Error, LocalizedError, Equatable {
     case unknownAccount
+    /// The keychain refused to read the saved accounts (locked, denied or damaged). Nothing
+    /// was changed; trying again after the keychain is available works.
+    case storageUnavailable
 
     var errorDescription: String? {
         switch self {
         case .unknownAccount: "This account is no longer signed in on this Mac."
+        case .storageUnavailable: "Prizm could not read its saved accounts from the keychain. Nothing was changed. Try again."
         }
     }
 }

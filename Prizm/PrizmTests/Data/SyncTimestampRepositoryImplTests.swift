@@ -38,6 +38,22 @@ final class SyncTimestampRepositoryImplTests: XCTestCase {
         XCTAssertNotNil(makeSUT(email: "bob@example.com").lastSyncDate)
     }
 
+    /// Review: two accounts with one email on different servers keep separate timestamps,
+    /// and the email-keyed timestamp of an earlier version moves to the first account opened.
+    func testAccountScopedTimestamps_migrateFromEmailAndStaySeparate() {
+        SyncTimestampRepositoryImpl(email: email, defaults: defaults).recordSuccessfulSync()
+        let first = SyncTimestampRepositoryImpl(accountID: "uuid", legacyEmail: email, defaults: defaults)
+        XCTAssertNotNil(first.lastSyncDate, "the earlier timestamp is kept")
+        XCTAssertNil(makeSUT().lastSyncDate, "and moved, not copied")
+
+        let second = SyncTimestampRepositoryImpl(accountID: "uuid@0123456789abcdef", legacyEmail: email,
+                                                 defaults: defaults)
+        XCTAssertNil(second.lastSyncDate, "another server's account does not show the first one's time")
+
+        SyncTimestampRepositoryImpl.clear(accountID: "uuid", email: email, in: defaults)
+        XCTAssertNil(SyncTimestampRepositoryImpl(accountID: "uuid", legacyEmail: nil, defaults: defaults).lastSyncDate)
+    }
+
     func testClearAllRemovesEveryAccountAndNothingElse() {
         makeSUT().recordSuccessfulSync()
         makeSUT(email: "bob@example.com").recordSuccessfulSync()

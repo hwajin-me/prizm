@@ -22,7 +22,7 @@ nonisolated enum ItemFieldDiff {
     }
 
     static func deltas(from old: VaultItem, to new: VaultItem,
-                       configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [Delta] {
+                       configuration: FieldIntegrationSettings) -> [Delta] {
         // The Custom Fields settings are read once for the whole comparison, not per field.
         let before = entries(of: old, configuration: configuration)
         let after = entries(of: new, configuration: configuration)

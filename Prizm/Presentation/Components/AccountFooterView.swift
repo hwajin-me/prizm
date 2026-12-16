@@ -8,6 +8,7 @@ import SwiftUI
 struct AccountFooterView: View {
     @Environment(AccountSwitcherModel.self) private var model: AccountSwitcherModel?
     @State private var confirmingSignOut: AccountSummary?
+    @State private var isHovering = false
 
     var body: some View {
         if let model, let account = model.active {
@@ -32,12 +33,28 @@ struct AccountFooterView: View {
                 }
                 Button("Account Settings…", systemImage: "gearshape") { model.onOpenSettings() }
             } label: {
-                AccountRow(account: account)
+                // The up-down chevron says the row opens a menu, as the account switcher
+                // in other macOS sidebars does; the hover fill shows it is clickable.
+                HStack(spacing: Spacing.headerGap) {
+                    AccountRow(account: account)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .imageScale(.small)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, Spacing.compact)
+                .padding(.horizontal, Spacing.authHeaderGap)
+                .background(isHovering ? Color.primary.opacity(0.06) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: Spacing.lockGroupCornerRadius))
+                .contentShape(Rectangle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true)
+            .onHover { isHovering = $0 }
+            // Pulls the row back by its hover padding so the avatar lines up with the list.
+            .padding(.horizontal, -Spacing.authHeaderGap)
             .accessibilityLabel("Account: \(account.accessibilityDescription)")
             .accessibilityHint("Shows your accounts and account actions.")
             .help("\(account.email) on \(account.serverHost)")

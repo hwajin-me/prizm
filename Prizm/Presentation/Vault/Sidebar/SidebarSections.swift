@@ -26,6 +26,83 @@ struct SidebarCategoryOption: Identifiable, Equatable {
     }
 }
 
+// MARK: - Row label and count
+
+/// A sidebar label whose symbol sits in a fixed column, so names line up whatever the symbol's
+/// natural width ("key", "creditcard", "building.2").
+struct SidebarLabel: View {
+    let title: String
+    let symbol: String
+
+    init(_ title: String, systemImage symbol: String) {
+        self.title = title
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol)
+                .frame(width: ControlMetrics.sidebarSymbolWidth)
+        }
+    }
+}
+
+extension View {
+    /// Item count at the trailing edge: secondary, monospaced digits so counts line up, none
+    /// for zero (like Mail).
+    func sidebarCount(_ count: Int) -> some View {
+        badge(count > 0 ? Text(count, format: .number).monospacedDigit().foregroundStyle(.secondary) : nil)
+    }
+}
+
+/// A quiet line in place of rows ("No Folders"), its text in the label column.
+struct SidebarPlaceholder<Accessory: View>: View {
+    let text: String
+    let accessory: Accessory
+
+    init(_ text: String, @ViewBuilder accessory: () -> Accessory) {
+        self.text = text
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.headerGap) {
+            Label {
+                Text(text).foregroundStyle(.secondary)
+            } icon: {
+                Color.clear.frame(width: ControlMetrics.sidebarSymbolWidth)
+            }
+            Spacer(minLength: Spacing.headerGap)
+            accessory
+        }
+        .selectionDisabled()
+    }
+}
+
+extension SidebarPlaceholder where Accessory == EmptyView {
+    init(_ text: String) {
+        self.text = text
+        accessory = EmptyView()
+    }
+}
+
+/// Sidebar names for templates: the country moves out of the title (into help and VoiceOver),
+/// so "My Number Card (Japan)" does not truncate in a narrow sidebar.
+enum SidebarTemplateTitle {
+    static func short(_ template: ItemTemplate) -> String {
+        switch template {
+        case .jpMyNumberCard: "My Number Card"
+        case .jpResidenceCard: "Residence Card"
+        case .jpDriversLicense: "Driver's License JP"
+        case .krDriversLicense: "Driver's License KR"
+        case .krResidentRegistrationCard: "Resident Card KR"
+        default: template.title
+        }
+    }
+}
+
 // MARK: - Section header with an add button
 
 /// A section title with a "+" that shows while the pointer is over the header or the button has
@@ -83,8 +160,8 @@ struct SidebarTagRow: View {
     }
 
     private var label: some View {
-        Label(node.name, systemImage: "tag")
-            .badge(node.count)
+        SidebarLabel(node.name, systemImage: "tag")
+            .sidebarCount(node.count)
             .tag(SidebarSelection.tag(node.path))
             .help(node.path)
             .accessibilityLabel("Tag \(node.path)")
@@ -97,6 +174,10 @@ struct SidebarTagRow: View {
 /// menu, so expanding the section only reveals rows, never a button popping in.
 struct SidebarSendRows: View {
     @ObservedObject var list: SendListViewModel
+    /// Offline, or never synced (a new or fixture vault): a failed load says nothing, as there
+    /// is nothing the user can do about it then.
+    var quietErrors = false
+    let onCreate: () -> Void
     let onEdit: (TextSend) -> Void
     let onDelete: (TextSend) -> Void
 
@@ -119,10 +200,11 @@ struct SidebarSendRows: View {
                         .vaultMutationControl()
                 }
         }
-        if !list.isLoading, list.sends.isEmpty, list.unreadableCount == 0, list.errorMessage == nil {
-            Text("No Sends")
-                .foregroundStyle(.secondary)
-                .selectionDisabled()
+        if !list.isLoading, list.sends.isEmpty, list.unreadableCount == 0, list.errorMessage == nil || quietErrors {
+            // A quiet empty row with the way forward, not a header with nothing under it.
+            // New Send is the section header's + and the toolbar button; a second button here
+            // crowded the row until "No Sends" was cut off.
+            SidebarPlaceholder("No Sends") { EmptyView() }
         }
         if list.unreadableCount > 0 {
             Label("\(list.unreadableCount) Send(s) could not be read", systemImage: "exclamationmark.triangle")
@@ -131,9 +213,23 @@ struct SidebarSendRows: View {
                 .help("These Sends were made with a key this vault cannot open, or their data is damaged. Manage them in the Bitwarden web vault.")
                 .selectionDisabled()
         }
-        if let message = list.errorMessage {
-            InlineNotice(message: message, isError: true)
-                .selectionDisabled()
+        if let message = list.errorMessage, !quietErrors {
+            // Secondary text and a small symbol: the sidebar is no place for red error text.
+            Label {
+                Text("Sends unavailable").foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+                    .frame(width: ControlMetrics.sidebarSymbolWidth)
+            }
+            .help(message)
+            .accessibilityValue(message)
+            .accessibilityAction(named: "Retry") { Task { await list.refresh() } }
+            .contextMenu {
+                Button("Retry") { Task { await list.refresh() } }
+            }
+            .selectionDisabled()
         }
     }
 }

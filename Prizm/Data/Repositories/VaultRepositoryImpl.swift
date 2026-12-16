@@ -72,7 +72,14 @@ actor VaultRepositoryImpl: VaultRepository {
 
     /// Sidebar lists and counts: rebuilt on population and folder/collection changes, updated
     /// per item on item edits (see `VaultSelectionIndex`).
-    private var selectionIndex = VaultSelectionIndex()
+    /// Every item list `allItems()` serves comes from here, so a change here is a change of
+    /// the items. Folder and collection changes bump the revision too; that only costs a
+    /// cache rebuild. Bumped on the actor, in the same step as the change.
+    private var selectionIndex = VaultSelectionIndex() {
+        didSet { itemsRevision &+= 1 }
+    }
+
+    private(set) var itemsRevision: UInt64 = 0
 
     /// Pre-filtered, sorted item lists keyed by SidebarSelection.
     private var _bySelection: [SidebarSelection: [VaultItem]] { selectionIndex.bySelection }
@@ -453,6 +460,11 @@ actor VaultRepositoryImpl: VaultRepository {
 
     func allItems() async throws -> [VaultItem] {
         _bySelection[.allItems] ?? []
+    }
+
+    /// One actor step: the items and their revision cannot come from different moments.
+    func itemsSnapshot() async throws -> VaultItemsSnapshot {
+        VaultItemsSnapshot(items: _bySelection[.allItems] ?? [], revision: itemsRevision)
     }
 
     func folders() async throws -> [Folder] {

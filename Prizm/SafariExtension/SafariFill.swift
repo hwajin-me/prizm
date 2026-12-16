@@ -832,6 +832,8 @@ actor SafariFillSession {
     private var index: SafariItemIndex?
     private var indexSettings: [String] = []
     private var indexRevision: UInt64?
+    /// Passes over the whole vault taken so far; tests check that known revisions skip them.
+    private(set) var fingerprintsTaken = 0
     /// Counts `forget()`, so an index prepared for a session that ended meanwhile is dropped.
     private(set) var forgotten: UInt64 = 0
     private let signposter = OSSignposter(subsystem: "com.prizm", category: "SafariPerformance")
@@ -845,6 +847,7 @@ actor SafariFillSession {
         let sameSettings = settings == indexSettings
         if let index, sameSettings, let revision, revision == indexRevision { return index }
         let fingerprint = SafariItemIndex.fingerprint(items, settings: settings)
+        fingerprintsTaken += 1
         indexRevision = revision
         if let index, index.fingerprint == fingerprint { return index }
         let state = signposter.beginInterval("index-build")
@@ -858,9 +861,9 @@ actor SafariFillSession {
 
     /// Builds the index right after unlock, so the first popover does not wait for it.
     /// `ticket` is `forgotten` as read before the items were: a lock in between wins.
-    func prewarm(_ items: [VaultItem], ticket: UInt64) {
+    func prewarm(_ items: [VaultItem], revision: UInt64? = nil, ticket: UInt64) {
         guard ticket == forgotten, !items.isEmpty else { return }
-        _ = index(for: items)
+        _ = index(for: items, revision: revision)
     }
 
     /// Navigation or screen changes: outstanding grants are void, remembered order stays.
@@ -877,15 +880,25 @@ actor SafariFillSession {
                        items: @Sendable () async throws -> [VaultItem],
                        currentGeneration: @Sendable () async -> UInt64,
                        oneTimeCode: @Sendable (_ seed: String) async throws -> String = { _ in throw SafariFillError.invalid }) async throws -> Data {
+        try await handlePending(data, peerTrusted: peerTrusted, generation: generation,
+                                revisioned: { (items: try await items(), revision: nil) }, currentGeneration: currentGeneration, oneTimeCode: oneTimeCode)
+    }
+
+    /// `revisioned`: the items with the vault's items revision, read together, so an unchanged
+    /// vault is matched without a pass over every item.
+    func handlePending(_ data: Data, peerTrusted: Bool, generation: UInt64,
+                       revisioned: @Sendable () async throws -> (items: [VaultItem], revision: UInt64?),
+                       currentGeneration: @Sendable () async -> UInt64,
+                       oneTimeCode: @Sendable (_ seed: String) async throws -> String = { _ in throw SafariFillError.invalid }) async throws -> Data {
         guard peerTrusted else { throw SafariFillError.invalid }
-        let snapshot = try await items()
+        let (snapshot, revision) = try await revisioned()
         guard await currentGeneration() == generation else { invalidate(); throw SafariFillError.invalid }
         let request = try SafariFillRequest.decode(data)
-        var response = try handle(data, peerTrusted: true, generation: generation, items: snapshot)
+        var response = try handle(data, peerTrusted: true, generation: generation, items: snapshot, revision: revision)
         if request.action == "fill", request.kind == "otp" {
             // handle() has already matched itemID to the single-use grant, origin and eligibility.
             // The code is computed here, for the one chosen item only.
-            guard let item = index(for: snapshot).item(request.itemID, in: snapshot), case .login(let login) = item.content,
+            guard let item = index(for: snapshot, revision: revision).item(request.itemID, in: snapshot), case .login(let login) = item.content,
                   let seed = login.totp else { throw SafariFillError.invalid }
             // Only the current code leaves the app, never the seed.
             let code = try await oneTimeCode(seed)
@@ -903,7 +916,7 @@ actor SafariFillSession {
         guard count <= Self.requestsPerMinute else { throw SafariFillError.invalid }
     }
 
-    func handle(_ data: Data, peerTrusted: Bool, generation: UInt64, items: [VaultItem], now: Date = Date()) throws -> Data {
+    func handle(_ data: Data, peerTrusted: Bool, generation: UInt64, items: [VaultItem], revision: UInt64? = nil, now: Date = Date()) throws -> Data {
         guard peerTrusted else { throw SafariFillError.invalid }
         try admit(now: now)
         let r = try SafariFillRequest.decode(data)
@@ -917,7 +930,7 @@ actor SafariFillSession {
         tabLogins = tabLogins.filter { $0.value.expires > now }
         let recentKey = r.kind + " " + r.origin
         var response: [String: Any] = ["version": 1, "status": "ok"]
-        let lookup = index(for: items)
+        let lookup = index(for: items, revision: revision)
         if r.action == "summaries" {
             let eligible = lookup.candidates(for: r, in: items).filter { SafariFillProjection.eligible($0, request: r) }
             let links = r.kind == "login" ? signIns(for: eligible, index: lookup, items: items) : [:]

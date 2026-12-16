@@ -40,12 +40,15 @@ struct SidebarView: View {
     @State private var isCreatingFolder = false
     @State private var newFolderName: String = ""
     /// Collapsed sections; everything starts expanded.
-    /// Sends start closed: opening the section loads them from the server.
-    @State private var collapsed: Set<SidebarSection> = [.send]
+    /// Sends start open, so an empty list shows "No Sends" and its New Send button instead of a
+    /// bare header; they are loaded when the sidebar appears and each time the section opens.
+    @State private var collapsed: Set<SidebarSection> = []
     @State private var expandedTagIDs: Set<String> = []
     @State private var editingSend: TextSend?
     @State private var deletingSend: TextSend?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SidebarView.moreCategoriesKey, store: AppDefaults.store) private var moreCategoriesExpanded = false
+    static let moreCategoriesKey = "sidebarMoreCategoriesExpanded"
     @FocusState private var isNewFolderFocused: Bool
 
     // Inline collection create state: keyed by orgId
@@ -97,6 +100,11 @@ struct SidebarView: View {
         .interfaceSidebar()
         .accessibilityLabel("Sidebar")
         .onChange(of: newFolderRequest) { beginNewFolder() }
+        .onChange(of: selection, initial: true) { _, selection in
+            // A template chosen elsewhere (menu, search, Back) must not hide inside the closed group.
+            if case .template? = selection, !moreCategoriesExpanded { moreCategoriesExpanded = true }
+        }
+        .task { if !collapsed.contains(.send) { await sendViewModel.sendList.refresh() } }
         .onChange(of: collapsed.contains(.send)) { _, closed in
             if !closed { Task { await sendViewModel.sendList.refresh() } }
         }
@@ -203,16 +211,26 @@ struct SidebarView: View {
                 )
             }
             if folders.isEmpty && !isCreatingFolder {
-                Text("No Folders")
-                    .foregroundStyle(.secondary)
-                    .selectionDisabled()
+                SidebarPlaceholder("No Folders")
             }
         case .types:
             ForEach(ItemType.allCases.filter { shows(.type($0)) }, id: \.self) { type in
                 SidebarRowView(title: type.displayName, systemImage: type.sfSymbol, selection: .type(type), count: itemCounts[.type(type)] ?? 0)
             }
-            ForEach(ItemTemplate.allCases.filter { shows(.template($0)) }, id: \.rawValue) { template in
-                SidebarRowView(title: template.title, systemImage: template.symbol, selection: .template(template), count: itemCounts[.template(template)] ?? 0)
+            // Templates are many and used less: one remembered disclosure under the core types.
+            let templates = ItemTemplate.allCases.filter { shows(.template($0)) }
+            if !templates.isEmpty {
+                DisclosureGroup(isExpanded: $moreCategoriesExpanded.animation(reduceMotion ? nil : .default)) {
+                    ForEach(templates, id: \.rawValue) { template in
+                        SidebarRowView(title: SidebarTemplateTitle.short(template), systemImage: template.symbol,
+                                       selection: .template(template), count: itemCounts[.template(template)] ?? 0,
+                                       fullTitle: template.title)
+                    }
+                } label: {
+                    SidebarLabel("More Categories", systemImage: "ellipsis.circle")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHint(moreCategoriesExpanded ? "Hides the template categories" : "Shows the template categories")
+                }
             }
         case .organizations:
             ForEach(organizations) { org in
@@ -246,6 +264,8 @@ struct SidebarView: View {
             }
         case .send:
             SidebarSendRows(list: sendViewModel.sendList,
+                            quietErrors: sendViewModel.accessMode != .online || sendViewModel.lastSyncedAt == nil,
+                            onCreate: onCreateSend,
                             onEdit: { editingSend = $0 },
                             onDelete: { deletingSend = $0 })
         case .trash:
@@ -368,7 +388,7 @@ private struct FolderTreeRow: View {
             )
         } else {
             // Virtual parent — not selectable, no drop, no context menu
-            Label(node.name, systemImage: "folder")
+            SidebarLabel(node.name, systemImage: "folder")
                 .foregroundStyle(.secondary)
         }
     }
@@ -390,8 +410,8 @@ private struct FolderRowLabel: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        Label(displayName ?? folder.name, systemImage: "folder")
-            .badge(count)
+        SidebarLabel(displayName ?? folder.name, systemImage: "folder")
+            .sidebarCount(count)
             .tag(SidebarSelection.folder(folder.id))
             .listRowBackground(isDropTargeted ? Color.accentColor.opacity(Opacity.dropTarget(contrast)) : Color.clear)
             .contextMenu {
@@ -505,7 +525,7 @@ private struct OrgDisclosureRow: View {
 
     @ViewBuilder
     private var orgHeader: some View {
-        Label(org.name, systemImage: "building.2")
+        SidebarLabel(org.name, systemImage: "building.2")
     }
 
     private func commitCreate() {
@@ -578,8 +598,8 @@ private struct CollectionTreeRow: View {
                 isCollectionRenameFocused = false
             }
         } else if let col = node.collection {
-            Label(node.name, systemImage: "tray.2")
-                .badge(itemCounts[.collection(col.id)] ?? 0)
+            SidebarLabel(node.name, systemImage: "tray.2")
+                .sidebarCount(itemCounts[.collection(col.id)] ?? 0)
                 .tag(SidebarSelection.collection(col.id))
                 .contextMenu {
                     if org.canManageCollections {
@@ -599,7 +619,7 @@ private struct CollectionTreeRow: View {
                 }
         } else {
             // Virtual parent node — not selectable, no context menu
-            Label(node.name, systemImage: "tray.2")
+            SidebarLabel(node.name, systemImage: "tray.2")
                 .foregroundStyle(.secondary)
         }
     }
@@ -612,10 +632,14 @@ private struct SidebarRowView: View {
     let systemImage: String
     let selection:   SidebarSelection
     let count:       Int
+    /// The complete name when `title` is shortened for the sidebar.
+    var fullTitle:   String? = nil
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .badge(count)
+        SidebarLabel(title, systemImage: systemImage)
+            .sidebarCount(count)
+            .help(fullTitle ?? title)
+            .accessibilityLabel(fullTitle ?? title)
             .tag(selection)
     }
 }

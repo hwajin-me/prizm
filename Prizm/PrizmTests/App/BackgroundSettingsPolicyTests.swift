@@ -298,6 +298,18 @@ final class SecretClipboardPolicyTests: XCTestCase {
         XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: -5, untilSync: -5), 1, "No busy loop")
     }
 
+    /// Auto-lock off and no sync due: nothing wakes the app (it used to wake every 15 s).
+    func testNothingDueSchedulesNoCheck() {
+        XCTAssertNil(AppVisibilityPolicy.nextCheck(untilLock: .infinity, untilSync: .infinity))
+    }
+
+    /// Lock-on-time correctness: an enabled timeout is still looked at within 15 s, however
+    /// far away a sync is, so input idle time cannot push the lock past its moment.
+    func testEnabledLockStillChecksWithinFifteenSeconds() {
+        XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: 3600, untilSync: .infinity), 15)
+        XCTAssertEqual(AppVisibilityPolicy.nextCheck(untilLock: .infinity, untilSync: 7200), 15)
+    }
+
     func testCodeWarningChangesTwicePerPeriod() {
         let schedule = CodeWarningSchedule(period: 30)
         let dates = Array(schedule.entries(from: Date(timeIntervalSince1970: 60), mode: .normal).prefix(5))

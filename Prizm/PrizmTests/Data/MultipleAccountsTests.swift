@@ -310,6 +310,88 @@ final class MultipleAccountsTests: XCTestCase {
         XCTAssertEqual(fixture.auth.activeAccountID, "user-a")
         XCTAssertEqual(try listed(fixture.keychain), ["user-a", "user-b"])
     }
+
+    // MARK: - Review: one user UUID on two servers
+
+    private func makeAuth(_ keychain: MockKeychainService, api: MockPrizmAPIClient) -> AuthRepositoryImpl {
+        let crypto = MockPrizmCryptoService()
+        crypto.stubbedServerHash = "hash=="
+        return AuthRepositoryImpl(apiClient: api, crypto: crypto, keychain: keychain,
+                                  biometricKeychain: MockBiometricKeychainService())
+    }
+
+    /// A server restored from another's backup reports the same user UUID. The second
+    /// account must not overwrite the first's tokens, keys or server.
+    func testSameUserIDOnTwoServers_keepsBothAccounts() async throws {
+        let keychain = MockKeychainService()
+        let api = MockPrizmAPIClient()
+        let auth = makeAuth(keychain, api: api)
+
+        try await signIn(auth, api: api, id: "same-uuid", email: "a@example.com", server: Self.serverA)
+        await auth.beginAddingAccount()
+        try await signIn(auth, api: api, id: "same-uuid", email: "b@example.net", server: Self.serverB)
+
+        let qualified = AccountRegistry.qualifiedID(serverUserID: "same-uuid",
+                                                    origin: AccountRegistry.origin(of: Self.serverB.base))
+        XCTAssertEqual(try listed(keychain), ["same-uuid", qualified])
+        XCTAssertEqual(auth.activeAccountID, qualified)
+        XCTAssertEqual(try keychain.read(key: KeychainKey.user("same-uuid", "email")), Data("a@example.com".utf8),
+                       "the first account keeps its own entries")
+        XCTAssertEqual(try keychain.read(key: KeychainKey.user(qualified, "email")), Data("b@example.net".utf8))
+        XCTAssertEqual(KeychainKey.serverUserID(ofLocalID: qualified), "same-uuid",
+                       "sync still matches the server's profile ID")
+
+        try await auth.switchAccount(to: "same-uuid")
+        XCTAssertEqual(auth.accounts().map(\.serverHost), ["vault.example.com", "other.example.net"])
+    }
+
+    /// Signing in again to the same server keeps the existing (plain) ID: no migration, no
+    /// duplicate, no second entry.
+    func testSameAccountSigningInAgain_keepsItsID() async throws {
+        let keychain = MockKeychainService()
+        let api = MockPrizmAPIClient()
+        let auth = makeAuth(keychain, api: api)
+        try await signIn(auth, api: api, id: "user-a", email: "a@example.com", server: Self.serverA)
+        await auth.beginAddingAccount()
+        let sameServer = ServerEnvironment(base: URL(string: "HTTPS://Vault.Example.com:443/")!, overrides: nil)
+        try await signIn(auth, api: api, id: "user-a", email: "a@example.com", server: sameServer)
+        XCTAssertEqual(try listed(keychain), ["user-a"])
+        XCTAssertEqual(auth.activeAccountID, "user-a")
+    }
+
+    func testOrigin_normalizesCaseDefaultPortAndTrailingSlash() {
+        func origin(_ string: String) -> String { AccountRegistry.origin(of: URL(string: string)!) }
+        XCTAssertEqual(origin("HTTPS://Vault.Example.com:443/"), "https://vault.example.com")
+        XCTAssertEqual(origin("https://vault.example.com:8443/bw/"), "https://vault.example.com:8443/bw")
+        XCTAssertNotEqual(origin("https://example.com/a"), origin("https://example.com/b"))
+        XCTAssertEqual(KeychainKey.serverUserID(ofLocalID: "plain-uuid"), "plain-uuid")
+    }
+
+    // MARK: - Review: an unreadable active account is not "signed out"
+
+    func testUnreadableActiveAccount_throwsATypedErrorAndSignOutRemovesNothing() async throws {
+        let keychain = DenyingActiveKeychain()
+        keychain.values[KeychainKey.user("user-a", "email")] = Data("a@example.com".utf8)
+        keychain.values[KeychainKey.accounts] = try JSONEncoder().encode(["user-a"])
+        let registry = AccountRegistry(keychain: keychain)
+        XCTAssertThrowsError(try registry.activeID()) { error in
+            XCTAssertEqual(error as? AccountError, .storageUnavailable)
+        }
+
+        let auth = AuthRepositoryImpl(apiClient: MockPrizmAPIClient(), crypto: MockPrizmCryptoService(),
+                                      keychain: keychain, biometricKeychain: MockBiometricKeychainService())
+        do {
+            try await auth.signOut()
+            XCTFail("Sign-out must not guess which account to remove")
+        } catch {
+            XCTAssertEqual(error as? AccountError, .storageUnavailable)
+        }
+        XCTAssertEqual(keychain.values[KeychainKey.user("user-a", "email")], Data("a@example.com".utf8))
+    }
+
+    func testMissingActiveAccount_isNilNotAnError() throws {
+        XCTAssertNil(try AccountRegistry(keychain: MockKeychainService()).activeID())
+    }
 }
 
 /// Reads like a keychain but refuses to save the account list, as a locked or denied
@@ -321,6 +403,19 @@ private nonisolated final class RefusingListKeychain: KeychainService, @unchecke
         values[key] = data
     }
     func read(key: String) throws -> Data {
+        guard let value = values[key] else { throw KeychainError.itemNotFound }
+        return value
+    }
+    func delete(key: String) throws { values[key] = nil }
+}
+
+/// Refuses to read the active account as a locked or denied keychain would; everything else
+/// is an in-memory store.
+private nonisolated final class DenyingActiveKeychain: KeychainService, @unchecked Sendable {
+    var values: [String: Data] = [:]
+    func write(data: Data, key: String) throws { values[key] = data }
+    func read(key: String) throws -> Data {
+        if key == KeychainKey.activeUserId { throw KeychainError.unexpectedStatus(-25308) }
         guard let value = values[key] else { throw KeychainError.itemNotFound }
         return value
     }

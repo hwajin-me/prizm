@@ -267,9 +267,13 @@ nonisolated enum AppVisibilityPolicy {
     }
 
     /// Seconds until the unlocked vault has to be looked at again: when it may lock or sync,
-    /// at least 1 (no busy loop) and at most 15 (settings and activity change the moment).
-    static func nextCheck(untilLock: TimeInterval, untilSync: TimeInterval) -> TimeInterval {
-        min(max(min(untilLock, untilSync), 1), 15)
+    /// at least 1 (no busy loop) and at most 15 (input activity moves the lock moment).
+    /// Nil when nothing can be due (auto-lock off, no sync scheduled): then nothing wakes the
+    /// app, and a settings, connectivity, sync or wake change schedules the next check.
+    static func nextCheck(untilLock: TimeInterval, untilSync: TimeInterval) -> TimeInterval? {
+        let due = min(untilLock, untilSync)
+        guard due.isFinite else { return nil }
+        return min(max(due, 1), 15)
     }
 
     /// `idle` is the user's input idle time; `unlockedFor` is wall-clock time since unlock

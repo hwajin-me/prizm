@@ -6,117 +6,86 @@ import SwiftUI
 
 /// The vault unlock screen shown to returning users (User Story 2, FR-003, FR-039).
 ///
-/// Modelled after the macOS Passwords lock screen: app icon with biometric badge,
-/// title "Prizm Is Locked", email inline in the subtitle, and a single centered
-/// password field. Biometric unlock auto-triggers on appearance; the user can also
-/// type their password and press Return.
+/// Modelled after the macOS Passwords lock screen: the app icon (with the inline Touch ID
+/// badge), "Prizm Is Locked", one line naming the account (a menu to switch accounts, add one
+/// or sign out) and a pill password field whose trailing arrow unlocks. A rejected password
+/// shakes the field and shows one red line under it. Biometric unlock auto-triggers on
+/// appearance when enabled; the "Unlock with Touch ID" button retries it.
 struct UnlockView: View {
 
     @ObservedObject var viewModel: UnlockViewModel
     @Environment(AccountSwitcherModel.self) private var accounts: AccountSwitcherModel?
 
     @FocusState private var passwordFocused: Bool
+    @State private var confirmingSignOut: AccountSummary?
 
     var body: some View {
         VStack(spacing: Spacing.authCardGap) {
-            // MARK: App icon + biometric badge
-            ZStack(alignment: .bottomTrailing) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: Spacing.unlockIconSize, height: Spacing.unlockIconSize)
-                    .accessibilityHidden(true)
+            VStack(spacing: Spacing.headerGap) {
+                // MARK: App icon + biometric badge
+                ZStack(alignment: .bottomTrailing) {
+                    LockAppIcon()
 
-                // Inline Touch ID badge — LAAuthenticationView routes auth through
-                // the app's own view hierarchy so no system modal dialog appears.
-                // Re-armed via .id(biometricContextVersion) after each attempt.
-                if viewModel.biometricUnlockAvailable {
-                    EmbeddedTouchIDView(context: viewModel.biometricContext)
-                    .frame(width: Spacing.biometricBadgeSize, height: Spacing.biometricBadgeSize)
-                    .offset(x: Spacing.biometricBadgeOffset, y: Spacing.biometricBadgeOffset)
-                    .id(viewModel.biometricContextVersion)
-                    .accessibilityIdentifier(AccessibilityID.Unlock.biometricBadge)
+                    // Inline Touch ID badge — LAAuthenticationView routes auth through
+                    // the app's own view hierarchy so no system modal dialog appears.
+                    // Re-armed via .id(biometricContextVersion) after each attempt.
+                    if viewModel.biometricUnlockAvailable {
+                        EmbeddedTouchIDView(context: viewModel.biometricContext)
+                        .frame(width: Spacing.biometricBadgeSize, height: Spacing.biometricBadgeSize)
+                        .offset(x: Spacing.biometricBadgeOffset, y: Spacing.biometricBadgeOffset)
+                        .id(viewModel.biometricContextVersion)
+                        .accessibilityIdentifier(AccessibilityID.Unlock.biometricBadge)
+                    }
                 }
+
+                // MARK: Title
+                LockScreenTitle(text: "Prizm Is Locked")
+                    .accessibilityIdentifier(AccessibilityID.Unlock.headerTitle)
+
+                // MARK: Account line — FR-003, FR-039
+                accountLine
             }
 
-            // MARK: Title
-            Text("Prizm Is Locked")
-                .font(Typography.screenHeading)
-                .accessibilityIdentifier(AccessibilityID.Unlock.headerTitle)
+            // MARK: Password field with inline unlock arrow
+            VStack(spacing: Spacing.authHeaderGap) {
+                LockPillField(
+                    isFocused: passwordFocused,
+                    isBusy: viewModel.flowState == .loading,
+                    isError: viewModel.errorMessage != nil,
+                    canSubmit: !isUnlockDisabled,
+                    submitLabel: "Unlock",
+                    submitIdentifier: AccessibilityID.Unlock.unlockButton,
+                    submit: unlockIfReady
+                ) {
+                    // No `.password` content type, as in AuthSecretInput: macOS would open
+                    // its Passwords menu over the field as soon as it took focus.
+                    SecureField("Enter Password", text: $viewModel.password)
+                        .focused($passwordFocused)
+                        .onSubmit { unlockIfReady() }
+                        .accessibilityLabel("Master password")
+                        .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
+                }
+                .rejectionShake(on: viewModel.errorMessage)
 
-            // MARK: Subtitle — includes email so no separate field is needed (FR-003)
-            Text(subtitleText)
-                .font(Typography.screenBody)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: Spacing.authContentWidth)
-
-            // MARK: Password field / loading
-            AuthSecretInput(title: "Master password", text: $viewModel.password)
-                .frame(width: Spacing.unlockFieldWidth)
-                .disabled(viewModel.flowState == .loading)
-                .focused($passwordFocused)
-                .onSubmit { unlockIfReady() }
-                .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
-            Button(action: unlockIfReady) {
-                AuthPrimaryLabel(title: "Unlock", loading: viewModel.flowState == .loading)
+                LockErrorLine(message: viewModel.errorMessage, identifier: AccessibilityID.Unlock.errorMessage)
             }
-            .buttonStyle(.borderedProminent)
-            .frame(width: Spacing.unlockFieldWidth)
-            .disabled(isUnlockDisabled)
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier(AccessibilityID.Unlock.unlockButton)
+
+            // MARK: Touch ID
             if viewModel.biometricUnlockAvailable {
                 // Re-arms with a fresh LAContext: one that already evaluated cannot run again.
-                Button("Unlock with \(biometricMethodName)", systemImage: "touchid") {
+                Button {
                     viewModel.requestBiometricUnlock()
+                } label: {
+                    Label("Unlock with \(biometricMethodName)", systemImage: Self.biometricSymbol)
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(width: Spacing.lockFieldWidth)
                 .disabled(viewModel.flowState != .unlock)
             }
-
-            // MARK: Error message
-            if let error = viewModel.errorMessage {
-                InlineNotice(message: error, isError: true)
-                    .font(Typography.screenBody)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: Spacing.authContentWidth)
-                    .transition(.opacity)
-                    .accessibilityIdentifier(AccessibilityID.Unlock.errorMessage)
-            }
-
-            // MARK: Other accounts — FR-039
-            if let accounts {
-                // Several accounts: switch to another one or add one; this account stays signed in.
-                Menu("Use Another Account") {
-                    ForEach(accounts.others) { other in
-                        Button("\(other.displayName) — \(other.serverHost)") { accounts.onSwitch(other.id) }
-                            .accessibilityLabel("Switch to \(other.accessibilityDescription)")
-                    }
-                    if !accounts.others.isEmpty { Divider() }
-                    Button("Add Account…") { accounts.onAdd() }
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .fixedSize()
-                .font(Typography.screenBody)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
-            } else {
-                Button("Sign in with a different account") {
-                    viewModel.signInWithDifferentAccount()
-                }
-                .buttonStyle(.plain)
-                .font(Typography.screenBody)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
-            }
         }
-        .padding(Spacing.authCardPadding)
-        .frame(width: Spacing.authCardWidth)
-        .modifier(AuthCardSurface())
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
-        .toolbarVisibility(.hidden, for: .windowToolbar)
-        .frame(minWidth: Spacing.authWindowWidth, minHeight: Spacing.authWindowHeight)
+        .lockScreenLayout()
         .onAppear { passwordFocused = true }
         .onDisappear { viewModel.password = "" }
         .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in viewModel.password = "" }
@@ -137,6 +106,83 @@ struct UnlockView: View {
         }
     }
 
+    // MARK: - Account line
+
+    /// Avatar, email and server of the locked account. With the account directory it is a
+    /// menu that switches to another account, adds one or signs this one out; this account
+    /// stays signed in unless Sign Out is confirmed.
+    @ViewBuilder private var accountLine: some View {
+        if let accounts {
+            let active = accounts.active
+            Menu {
+                ForEach(accounts.others) { other in
+                    Button("\(other.displayName) — \(other.serverHost)") { accounts.onSwitch(other.id) }
+                        .accessibilityLabel("Switch to \(other.accessibilityDescription)")
+                }
+                if !accounts.others.isEmpty { Divider() }
+                Button("Add Account…", systemImage: "person.badge.plus") { accounts.onAdd() }
+                if let active {
+                    Divider()
+                    Button("Sign Out of \(active.email)…", systemImage: "rectangle.portrait.and.arrow.right") {
+                        confirmingSignOut = active
+                    }
+                }
+            } label: {
+                HStack(spacing: Spacing.authHeaderGap) {
+                    if let active {
+                        AccountAvatar(account: active, size: Spacing.lockAvatarSize)
+                    }
+                    Text(viewModel.email)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let host = active?.serverHost {
+                        Text("· \(host)")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Image(systemName: "chevron.down")
+                        .imageScale(.small)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .font(Typography.screenBody)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Switch accounts, add an account or sign out")
+            .accessibilityLabel("Account: \(active?.accessibilityDescription ?? viewModel.email)")
+            .accessibilityHint("Switch to another account, add an account or sign out.")
+            .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
+            .modifier(SignOutConfirmation(account: $confirmingSignOut, signOut: accounts.onSignOut))
+            .alert("Account", isPresented: Binding(
+                get: { accounts.errorMessage != nil },
+                set: { if !$0 { accounts.errorMessage = nil } }
+            )) {
+                Button("OK") { accounts.errorMessage = nil }
+            } message: {
+                Text(accounts.errorMessage ?? "")
+            }
+        } else {
+            // No account directory (previews): the email and the plain way to the sign-in form.
+            VStack(spacing: Spacing.authHeaderGap) {
+                Text(viewModel.email)
+                    .font(Typography.screenBody)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.Unlock.emailLabel)
+                Button("Sign in with a different account") {
+                    viewModel.signInWithDifferentAccount()
+                }
+                .buttonStyle(.link)
+                .font(Typography.screenBody)
+                .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
+            }
+        }
+    }
+
     // MARK: - Private
 
     private var isUnlockDisabled: Bool {
@@ -147,15 +193,6 @@ struct UnlockView: View {
     private func unlockIfReady() {
         guard !isUnlockDisabled else { return }
         viewModel.unlock()
-    }
-
-    /// Subtitle varies by whether biometric unlock is available.
-    private var subtitleText: String {
-        if viewModel.biometricUnlockAvailable {
-            return "\(biometricMethodName) or enter the password for \(viewModel.email) to unlock."
-        } else {
-            return "Enter the password for \(viewModel.email) to unlock."
-        }
     }
 
     private var biometricMethodName: String { Self.biometricMethodName }
@@ -170,6 +207,12 @@ struct UnlockView: View {
         case .faceID:  return "Face ID"
         default:       return "Biometrics"
         }
+    }()
+
+    private static let biometricSymbol: String = {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType == .faceID ? "faceid" : "touchid"
     }()
 
 }

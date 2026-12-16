@@ -24,6 +24,11 @@ enum Typography {
     /// Primary field content — the value the user cares about.
     static var fieldValue: Font { InterfaceAppearance.font(.body, points: 13) }
 
+    /// Verification code in the item's detail card: the one value read digit by digit and typed
+    /// elsewhere, so it is larger than other values. Tabular digits keep the code from shifting
+    /// width as it changes, without switching to a monospaced typeface.
+    static var codeHero: Font { InterfaceAppearance.font(.title2, points: 17).monospacedDigit() }
+
     /// Small label rendered above a field value.
     static var fieldLabel: Font { InterfaceAppearance.font(.subheadline, points: 11) }
 
@@ -34,7 +39,7 @@ enum Typography {
     static var listTitle: Font { InterfaceAppearance.font(.body, points: 13) }
 
     /// Secondary subtitle in the list pane (username, last 4 digits, etc.).
-    static var listSubtitle: Font { InterfaceAppearance.font(.footnote, points: 10) }
+    static var listSubtitle: Font { InterfaceAppearance.font(.subheadline, points: 11) }
 
     /// Status banner text (e.g. "This item is in Trash.") — slightly larger than utility/caption.
     static var bannerText: Font { InterfaceAppearance.font(.callout, points: 12) }
@@ -93,8 +98,9 @@ enum Spacing {
     static var pageHeaderBottom: CGFloat { InterfaceAppearance.points(12) }
     /// Vertical padding above a section card (between cards or from the top).
     static var cardTop: CGFloat { InterfaceAppearance.points(12) }
-    /// Vertical padding below a section card.
-    static var cardBottom: CGFloat { InterfaceAppearance.points(18) }
+    /// Vertical padding below a section card. 12, was 18: with `cardTop` the gap between two
+    /// cards read as a break between unrelated pages (design review, detail pane).
+    static var cardBottom: CGFloat { InterfaceAppearance.points(12) }
     /// Gap between a section header label and the card below it.
     static var headerGap: CGFloat { InterfaceAppearance.points(8) }
     /// Vertical padding inside a field row (top and bottom).
@@ -120,6 +126,8 @@ enum Spacing {
     static var itemRowIconSize: CGFloat { InterfaceAppearance.points(26) }
     /// Vertical gap between title and subtitle in an item row.
     static var itemRowTextGap: CGFloat { InterfaceAppearance.points(3) }
+    /// Minimum space between an account name and its one-time code in the Codes list.
+    static var codeNameGap: CGFloat { InterfaceAppearance.points(16) }
     /// Vertical padding inside status banners.
     static var bannerVertical: CGFloat { InterfaceAppearance.points(8) }
     /// Gap between wrapped tags (type, folder, collection) under the item title.
@@ -201,6 +209,9 @@ enum ControlMetrics {
     /// Main window minimum: sidebar, list and a readable detail pane side by side.
     static var mainWindowMinWidth: CGFloat { InterfaceAppearance.points(900) }
     static var mainWindowMinHeight: CGFloat { InterfaceAppearance.points(560) }
+    /// Widest the detail pane's content grows: on a wide window, row actions (copy, open) stay
+    /// near their values instead of drifting to the far edge.
+    static var detailContentMax: CGFloat { InterfaceAppearance.points(720) }
     static var iconSmall: CGFloat { InterfaceAppearance.points(16) }
     static var iconRegular: CGFloat { InterfaceAppearance.points(32) }
     static var iconLarge: CGFloat { InterfaceAppearance.points(48) }
@@ -256,14 +267,63 @@ enum ControlMetrics {
     static var codesColumnIdeal: CGFloat { InterfaceAppearance.points(420) }
     static var sidebarColumnMin: CGFloat { InterfaceAppearance.points(180) }
     static var sidebarColumnIdeal: CGFloat { InterfaceAppearance.points(210) }
-    /// Countdown ring next to a one-time code.
-    static var countdownRing: CGFloat { InterfaceAppearance.points(26) }
+    /// Sidebar symbols sit in one fixed column, so labels and counts line up across rows.
+    static var sidebarSymbolWidth: CGFloat { InterfaceAppearance.points(18) }
+    /// Countdown ring next to a one-time code in the codes list.
+    static var countdownRing: CGFloat { InterfaceAppearance.points(28) }
+    /// Countdown ring in the detail pane's code row: larger, so the seconds inside stay legible.
+    static var countdownRingDetail: CGFloat { InterfaceAppearance.points(30) }
+    /// Item icon in the detail header. 40, not `iconLarge` (48): the title leads the header.
+    static var detailHeaderIcon: CGFloat { InterfaceAppearance.points(40) }
+    /// Continuous corner radius of the detail header icon (a quarter of its size).
+    static var detailHeaderIconCornerRadius: CGFloat { InterfaceAppearance.points(10) }
+    /// Square hit area of a trailing row action (reveal, copy, open), so the actions of every
+    /// row type line up in one column.
+    static var rowAction: CGFloat { InterfaceAppearance.points(22) }
+    static var rowActionCornerRadius: CGFloat { InterfaceAppearance.points(5) }
+    /// Keyboard focus ring drawn around a row action.
+    static let focusRingWidth: CGFloat = 2
     /// Minimum cell width in Large Type.
     static var largeTypeCell: CGFloat { InterfaceAppearance.points(44) }
     /// One- or two-character inputs (password separator).
     static var shortFieldWidth: CGFloat { InterfaceAppearance.points(60) }
     /// Monogram tile corner radius, proportional to the 26 pt list icon.
     static var monogramCornerRadius: CGFloat { InterfaceAppearance.points(6) }
+}
+
+/// Secondary text that stays readable: labels above values and footer dates in detail cards.
+///
+/// The system secondary label colour is black or white at about 50 % alpha, roughly 4:1 on a
+/// light grouped card, under WCAG 1.4.3's 4.5:1 for small text. These alphas give about 5.7:1
+/// (light, 60 % black on white) and 7:1 (dark, 70 % white on the dark card); Increase
+/// Contrast uses the primary label colour.
+enum TextContrast {
+    static let lightSecondaryAlpha = 0.6
+    static let darkSecondaryAlpha = 0.7
+
+    static func secondary(scheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        if contrast == .increased { return .primary }
+        return scheme == .dark ? Color.white.opacity(darkSecondaryAlpha) : Color.black.opacity(lightSecondaryAlpha)
+    }
+}
+
+private struct SecondaryTextModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View {
+        content.foregroundStyle(TextContrast.secondary(scheme: scheme, contrast: contrast))
+    }
+}
+
+/// Resting strength of a row action that is not hovered or focused: visible enough to find
+/// without a pointer, quiet enough not to compete with the value.
+enum RowActionOpacity {
+    static func resting(_ contrast: ColorSchemeContrast) -> Double { contrast == .increased ? 0.75 : 0.4 }
+}
+
+extension View {
+    /// `TextContrast.secondary` for this appearance.
+    func secondaryText() -> some View { modifier(SecondaryTextModifier()) }
 }
 
 /// Transient feedback (the "Copied" capsule) shown over the window content.
@@ -686,4 +746,52 @@ struct SharedInterfaceAppearanceModifier<Trigger: Equatable>: ViewModifier {
             .preferredColorScheme(colorScheme)
             .onChange(of: trigger) { colorScheme = InterfaceAppearance.loadShared() }
     }
+}
+
+// MARK: - Lock and sign-in screens
+
+/// Tokens for the full-window lock, sign-in, two-step and sync screens, which follow the
+/// macOS Passwords lock screen: no card, the app icon, a large title, one pill field.
+extension Typography {
+    /// "Prizm Is Locked" / "Sign In to Your Vault".
+    static var lockTitle: Font { InterfaceAppearance.font(.largeTitle.bold(), points: 26, weight: .bold) }
+    /// The single red line under a lock-screen field.
+    static var lockError: Font { InterfaceAppearance.font(.callout, points: 12) }
+    /// Text typed into a lock-screen pill field (control size large).
+    static var lockField: Font { InterfaceAppearance.font(.title3, points: 15) }
+    /// Initials inside an account avatar of `diameter` points. Size-dependent on purpose: one
+    /// avatar is drawn at several sizes (sidebar row, lock screen) and its initials must fill
+    /// the same share of the circle at each. `diameter` already comes from a Spacing token
+    /// scaled by the interface size, so it is not scaled again here.
+    static func avatarInitials(diameter: CGFloat) -> Font {
+        .system(size: diameter * 0.42, weight: .semibold)
+    }
+
+    /// The six-digit two-step code, monospaced so the digits do not shift while typing.
+    static var lockCode: Font { InterfaceAppearance.font(.title3.monospacedDigit(), points: 15) }
+}
+
+extension Spacing {
+    /// The real app icon at the top of the lock-screen stack.
+    static var lockIconSize: CGFloat { InterfaceAppearance.points(96) }
+    /// Width of the pill field, the Touch ID button and the sign-in group.
+    static var lockFieldWidth: CGFloat { InterfaceAppearance.points(280) }
+    /// Height of the pill field (control size large).
+    static var lockFieldHeight: CGFloat { InterfaceAppearance.points(36) }
+    /// Inner leading padding of the pill field and of the grouped sign-in rows.
+    static var lockFieldInset: CGFloat { InterfaceAppearance.points(14) }
+    /// The circular submit arrow inside the trailing edge of the pill field.
+    static var lockSubmitSize: CGFloat { InterfaceAppearance.points(26) }
+    /// Space between the submit arrow and the field's trailing edge.
+    static var lockSubmitInset: CGFloat { InterfaceAppearance.points(5) }
+    /// Corner radius of the grouped sign-in fields.
+    static var lockGroupCornerRadius: CGFloat { InterfaceAppearance.points(10) }
+    /// Height of one grouped sign-in row.
+    static var lockGroupRowHeight: CGFloat { InterfaceAppearance.points(34) }
+    /// Avatar in the account line under the lock title.
+    static var lockAvatarSize: CGFloat { InterfaceAppearance.points(20) }
+    /// How far the field moves sideways when a password is rejected.
+    static var lockShakeTravel: CGFloat { InterfaceAppearance.points(8) }
+    /// Border width of the pill field; doubled while focused or in error.
+    static var lockFieldBorder: CGFloat { InterfaceAppearance.points(1) }
 }

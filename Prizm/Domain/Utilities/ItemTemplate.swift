@@ -327,7 +327,7 @@ nonisolated enum ItemTemplate: String, CaseIterable {
     /// (Settings > Custom Fields). Nil when the feature is off: the fields then show as ordinary
     /// custom fields. Pass `configuration` in loops so the shared setting is read once per pass.
     static func parse(_ fields: [CustomField],
-                      configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Self? {
+                      configuration: FieldIntegrationSettings) -> Self? {
         for name in configuration.readNames(.itemType) {
             guard let raw = fields.first(where: { $0.name == name && $0.type == .text })?.value?
                 .trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty else { continue }
@@ -342,7 +342,7 @@ nonisolated enum ItemTemplate: String, CaseIterable {
     /// and drops copies under every name Item Type owns (earlier and default names): `hides`
     /// keeps them all out of the field list, so a stale copy would be invisible yet still read.
     func serialize(_ values: [String: String], preserving fields: [CustomField] = [],
-                   configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [CustomField] {
+                   configuration: FieldIntegrationSettings) -> [CustomField] {
         let markerName = configuration.itemType.fieldName
         let markers = Set(configuration.ownedNames(.itemType))
         let names = Set(self.fields.map { prefix + $0.key }).union(markers)
@@ -435,14 +435,12 @@ nonisolated enum ItemTemplate: String, CaseIterable {
         template.fields.filter(\.nationalNumber).map { template.prefix + $0.key }
     })
     /// Fields shown by the template section instead of the custom field list.
-    func hides(_ name: String, configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
+    func hides(_ name: String, configuration: FieldIntegrationSettings) -> Bool {
         configuration.readNames(.itemType).contains(name) || fields.contains { prefix + $0.key == name }
     }
 }
 
 nonisolated extension VaultItem {
-    var template: ItemTemplate? { template(configuration: FieldIntegrations.current) }
-
     func template(configuration: FieldIntegrationSettings) -> ItemTemplate? {
         guard let template = ItemTemplate.parse(metadataFields, configuration: configuration) else { return nil }
         switch content {
@@ -451,8 +449,8 @@ nonisolated extension VaultItem {
         default: return nil
         }
     }
-    var richSubtitle: String? {
-        if let template {
+    func richSubtitle(configuration: FieldIntegrationSettings) -> String? {
+        if let template = template(configuration: configuration) {
             if template == .bankAccount {
                 return [template.value("bankName", in: metadataFields) ?? "Bank", template.value("accountNumber", in: metadataFields).map { "••" + $0.suffix(4) }].compactMap { $0 }.joined(separator: " · ")
             }
@@ -497,9 +495,9 @@ nonisolated extension IdentityContent {
 
 nonisolated extension DraftVaultItem {
     /// Factory for new-item menu integrations; wire cipher types remain 4 and 2.
-    static func blank(template: ItemTemplate) -> DraftVaultItem {
+    static func blank(template: ItemTemplate, configuration: FieldIntegrationSettings) -> DraftVaultItem {
         var draft = blank(type: template.isIdentity ? .identity : .secureNote)
-        let fields = template.serialize([:]).map(DraftCustomField.init)
+        let fields = template.serialize([:], configuration: configuration).map(DraftCustomField.init)
         switch draft.content {
         case .identity(var identity):
             identity.customFields = fields

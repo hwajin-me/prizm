@@ -13,15 +13,23 @@ struct SyncProgressView: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: Spacing.rowHorizontal) {
-            ProgressView()
-                .controlSize(.large)
+        // Same language as the lock and sign-in screens: the app icon, then the spinner and
+        // the current step, centered on the plain window background.
+        VStack(spacing: Spacing.authCardGap) {
+            LockAppIcon()
 
-            Text(message)
-                .font(Typography.progressLabel)
-                .foregroundStyle(.secondary)
-                .animation(AccessibilityInfo.prefersReducedMotion ? nil : .easeInOut, value: message)
-                .accessibilityIdentifier(AccessibilityID.Sync.progressMessage)
+            VStack(spacing: Spacing.rowHorizontal) {
+                ProgressView()
+                    .controlSize(.regular)
+
+                Text(message)
+                    .font(Typography.progressLabel)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .animation(AccessibilityInfo.prefersReducedMotion ? nil : .easeInOut, value: message)
+                    .accessibilityIdentifier(AccessibilityID.Sync.progressMessage)
+            }
+            .frame(width: Spacing.lockFieldWidth)
         }
         .frame(minWidth: ControlMetrics.progressWindowMinWidth, minHeight: ControlMetrics.progressWindowMinHeight)
         .padding(Spacing.screenHorizontal)

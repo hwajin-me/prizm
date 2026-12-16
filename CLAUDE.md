@@ -89,7 +89,7 @@ All Presentation layer typography and spacing is defined in one place:
 | `fieldLabel` | `.subheadline` | 11pt | Small label above a field value |
 | `utility` | `.caption` | 10pt | COPY button, footer dates, metadata |
 | `listTitle` | `.body` | 13pt | Item name in the list pane |
-| `listSubtitle` | `.caption` | 10pt | Secondary subtitle in list rows |
+| `listSubtitle` | `.subheadline` | 11pt | Secondary subtitle in list rows |
 
 ### Spacing tokens (`Spacing.*`)
 

@@ -9,6 +9,7 @@ struct URIRowView: View {
     private let openerOverride: (any LoginLinkOpening)?
     @Environment(\.loginLinkOpener) private var injectedOpener
     @State private var message: String?
+    @State private var isHovered = false
 
     private let kind: LoginLink
     private let isServer: Bool
@@ -36,34 +37,33 @@ struct URIRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
             // Open sits on the row next to Copy, as a link button, instead of a small button below.
-            HStack(alignment: .lastTextBaseline, spacing: Spacing.headerGap) {
-            FieldRowView(label: label, value: uri, itemId: itemId, onCopy: onCopy)
-            Button {
-                // App and server links ask first, showing the full address (LoginLinkOpener).
-                message = opener?.open(uri)
-                if let message {
-                    NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                        userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            // Same trailing column as every other row: Copy (in FieldRowView), then Open.
+            HStack(alignment: .lastTextBaseline, spacing: Spacing.compactControlGap) {
+                FieldRowView(label: label, value: uri, itemId: itemId, onCopy: onCopy)
+                RowActionButton(symbol: "arrow.up.right.square", label: "Open \(label.lowercased())", help: "Open",
+                                id: .open, emphasized: isHovered) {
+                    // App and server links ask first, showing the full address (LoginLinkOpener).
+                    message = opener?.open(uri)
+                    if let message {
+                        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+                    }
                 }
-            } label: {
-                Image(systemName: "arrow.up.right.square").foregroundStyle(AccentStyle.text)
-            }
-                .buttonStyle(.borderless)
-                .help("Open")
+                .foregroundStyle(AccentStyle.text)
                 .disabled(kind == .mobileApp || kind == .rejected || opener == nil)
-                .accessibilityLabel("Open \(label.lowercased())")
             }
+            .onHover { isHovered = $0 }
             if isServer {
                 Text("Opens in the app registered for this address after you confirm. Never used for AutoFill.")
-                    .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                    .font(Typography.fieldLabel).secondaryText()
             }
             if kind == .rejected {
                 Text("This link cannot be opened because its format or scheme is not supported.")
-                    .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                    .font(Typography.fieldLabel).secondaryText()
             }
             if kind == .mobileApp {
                 Text("This iOS or Android app identifier cannot be opened on macOS.")
-                    .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                    .font(Typography.fieldLabel).secondaryText()
             }
             if let message {
                 InlineNotice(message: message, isError: true)

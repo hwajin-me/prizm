@@ -105,7 +105,7 @@ struct CustomFieldsSection: View {
                 VStack(alignment: .leading, spacing: Spacing.compact) {
                     Text(field.name)
                         .font(Typography.fieldLabel)
-                        .foregroundStyle(.secondary)
+                        .secondaryText()
                     Label(field.value == "true" ? "Yes" : "No",
                           systemImage: field.value == "true" ? "checkmark.square.fill" : "square")
                         .font(Typography.fieldValue)
@@ -134,7 +134,7 @@ struct CustomFieldsSection: View {
             VStack(alignment: .leading, spacing: Spacing.compact) {
                 Text(field.name)
                     .font(Typography.fieldLabel)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
                 Text("→ \(field.linkedId?.displayName ?? "Unknown Field")")
                     .font(Typography.fieldValue)
                     .foregroundStyle(.secondary)

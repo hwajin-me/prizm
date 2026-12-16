@@ -37,7 +37,8 @@ final class OfflineCredentialVault: CredentialVault {
     private func snapshot(_ id: String) async throws -> SyncResponse {
         guard let snapshot = try await cache.read(accountID: id) else { throw OfflineCredentialError.unavailable }
         let response = try JSONDecoder().decode(SyncResponse.self, from: snapshot.payload)
-        guard response.profile.id == id else { throw OfflineCredentialError.unavailable }
+        // `id` is the local account ID, which may carry a server digest; the snapshot has the server's UUID.
+        guard response.profile.id == KeychainKey.serverUserID(ofLocalID: id) else { throw OfflineCredentialError.unavailable }
         return response
     }
 
@@ -60,7 +61,7 @@ final class OfflineCredentialVault: CredentialVault {
             keys.encryptionKey.wipe()
             keys.macKey.wipe()
         }
-        return try await decrypt(response, keys: keys, nonce: nonce, revocation: revocation, scope: scope)
+        return try await decrypt(response, accountID: id, keys: keys, nonce: nonce, revocation: revocation, scope: scope)
     }
 
     /// Security.framework enforces the existing biometryCurrentSet gate. The shared
@@ -78,21 +79,24 @@ final class OfflineCredentialVault: CredentialVault {
             keys.encryptionKey.wipe()
             keys.macKey.wipe()
         }
-        return try await decrypt(snapshot(id), keys: keys, nonce: nonce, revocation: revocation, scope: scope)
+        return try await decrypt(snapshot(id), accountID: id, keys: keys, nonce: nonce, revocation: revocation, scope: scope)
     }
 
-    private func decrypt(_ response: SyncResponse, keys: CryptoKeys, nonce: UUID, revocation: Data,
+    /// `accountID` is the local account ID (see `KeychainKey.serverUserID(ofLocalID:)`): the
+    /// session and queued passkey changes are bound to it, not to the server's UUID, which
+    /// two accounts on different servers can share.
+    private func decrypt(_ response: SyncResponse, accountID id: String, keys: CryptoKeys, nonce: UUID, revocation: Data,
                          scope: CredentialListScope) async throws -> [VaultItem] {
         do {
             let queue = await cache.pendingPasskeyQueue()
-            let pending = try await queue.records().filter { $0.accountID == response.profile.id }
+            let pending = try await queue.records().filter { $0.accountID == id }
             let result = try await worker.list(response, keys: keys, crypto: crypto, pending: pending, scope: scope)
-            guard nonce == attempt, !Task.isCancelled, try accountID() == response.profile.id,
+            guard nonce == attempt, !Task.isCancelled, try accountID() == id,
                   try await cache.revocationGeneration() == revocation else {
                 throw OfflineCredentialError.unavailable
             }
             hasPartialVault = result.partial
-            session = (response.profile.id, revocation, Date().addingTimeInterval(CredentialSessionPolicy.timeout))
+            session = (id, revocation, Date().addingTimeInterval(CredentialSessionPolicy.timeout))
             return result.items
         } catch {
             await lock()

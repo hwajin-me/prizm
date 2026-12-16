@@ -74,9 +74,11 @@ nonisolated struct VaultSearchIndex: Sendable {
     /// Items that some item names as its "Sign in with" target (ID → number of items naming
     /// it); only their names are checked per term.
     private var signInReferences: [String: Int] = [:]
-    /// `FieldIntegrations.revision` the entries were built with. Renaming or switching off a
+    /// Revision of the field-integration settings (`FieldIntegrations.revision`) the entries were built with. Renaming or switching off a
     /// custom-field feature changes what is content, so every entry is folded again.
     private var integrationsRevision: Int?
+    /// The settings of the last `rebuild`, for items searched before they were indexed.
+    private var configuration = FieldIntegrationSettings()
 
     init() {}
 
@@ -86,16 +88,15 @@ nonisolated struct VaultSearchIndex: Sendable {
     /// items keep their entry.
     @discardableResult
     mutating func rebuild(items: [VaultItem], folders: [Folder], collections: [OrgCollection],
-                          organizations: [Organization]) -> Int {
+                          organizations: [Organization], configuration: FieldIntegrationSettings,
+                          integrationsRevision revision: Int) -> Int {
         folderNames = Dictionary(folders.map { ($0.id, Name($0.name)) }, uniquingKeysWith: { first, _ in first })
         collectionNames = Dictionary(collections.map { ($0.id, Name($0.name)) }, uniquingKeysWith: { first, _ in first })
         organizationNames = Dictionary(organizations.map { ($0.id, Name($0.name)) }, uniquingKeysWith: { first, _ in first })
         self.collections = collections
-        // Read the shared setting once for the whole pass (it takes a lock).
-        let revision = FieldIntegrations.revision
-        let configuration = FieldIntegrations.current
         if integrationsRevision != revision { entries = [:] }
         integrationsRevision = revision
+        self.configuration = configuration
         var next: [String: Entry] = [:]
         next.reserveCapacity(items.count)
         var refolded = 0
@@ -120,13 +121,13 @@ nonisolated struct VaultSearchIndex: Sendable {
     /// since `rebuild`). Returns false when a full `rebuild` is needed instead, because the
     /// field-integration settings changed and every entry is stale.
     @discardableResult
-    mutating func update(_ item: VaultItem) -> Bool {
-        guard integrationsRevision == FieldIntegrations.revision else { return false }
+    mutating func update(_ item: VaultItem, configuration: FieldIntegrationSettings, integrationsRevision revision: Int) -> Bool {
+        guard integrationsRevision == revision else { return false }
         let canView = item.canViewPassword(in: collections)
         let fingerprint = Self.fingerprint(item, canView: canView)
         let previous = entries[item.id]
         guard previous?.fingerprint != fingerprint else { return true }
-        let entry = Self.entry(for: item, canView: canView, fingerprint: fingerprint)
+        let entry = Self.entry(for: item, canView: canView, fingerprint: fingerprint, configuration: configuration)
         entries[item.id] = entry
         moveSignInReference(from: previous?.signInTargetId, to: entry.signInTargetId)
         return true
@@ -172,7 +173,8 @@ nonisolated struct VaultSearchIndex: Sendable {
         for (position, item) in candidates.enumerated() {
             if position & 255 == 0 { try Task.checkCancellation() }
             let entry = entries[item.id]
-                ?? Self.entry(for: item, canView: item.canViewPassword(in: collections), fingerprint: 0)
+                ?? Self.entry(for: item, canView: item.canViewPassword(in: collections), fingerprint: 0,
+                              configuration: configuration)
             guard passes(query.filters, entry, item: item) else { continue }
             let concealed = concealedMatches[item.id]
             var worst = 0
@@ -395,7 +397,7 @@ nonisolated extension VaultSearchIndex {
     }
 
     static func entry(for item: VaultItem, canView: Bool, fingerprint: Int,
-                      configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Entry {
+                      configuration: FieldIntegrationSettings) -> Entry {
         var sources: [(field: VaultSearchField, value: String)] = [(.name, item.name)]
         var phones: [(field: VaultSearchField, value: String)] = []
         func add(_ field: VaultSearchField, _ value: String?) {

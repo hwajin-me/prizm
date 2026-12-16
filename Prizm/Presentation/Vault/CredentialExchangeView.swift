@@ -4,10 +4,11 @@ import SwiftUI
 
 /// Every import and export route behind one entry point: receiving through macOS from any
 /// app (Apple Passwords today, 1Password when its Mac app offers it), a 1Password .1pux file,
-/// sending to another app, and the transfer history kept on this Mac.
+/// Bitwarden and browser export files, sending to another app, exporting the vault to a file,
+/// and the transfer history kept on this Mac.
 @MainActor
 final class CredentialExchangeViewModel: ObservableObject {
-    enum Mode { case hub, importing, exporting, onePassword, history, appleSync }
+    enum Mode { case hub, importing, exporting, onePassword, history, appleSync, vaultFile, vaultExport }
 
     enum ExportFilter: String, CaseIterable, Identifiable {
         case all, changed, neverSent
@@ -40,9 +41,35 @@ final class CredentialExchangeViewModel: ObservableObject {
     @Published var tagHandling = TagHandling.field
     @Published private(set) var destination: CredentialExchangeDestination?
     @Published var destinationConfirmed = false
-    /// The .1pux file just read, so the user can be offered to move it to the Trash.
+    /// The unencrypted file just read (.1pux, plain JSON or CSV), so the user can be offered to
+    /// move it to the Trash.
     @Published private(set) var importedFile: URL?
     @Published private(set) var fileTrashed = false
+    /// Moves `importedFile` to the Trash through the use case that read it.
+    private var trashImportedFile: (@MainActor (URL) async throws -> Void)?
+
+    // Vault file import: a protected file asks for its password before the review.
+    @Published private(set) var pendingVaultFile: URL?
+    @Published private(set) var filePasswordNeeded = false
+    @Published private(set) var filePasswordError: String?
+
+    // Vault export: format, file password, warning for plain text, then the master password.
+    @Published var vaultExportFormat = VaultExportFormat.passwordProtectedJSON {
+        didSet {
+            guard vaultExportFormat != oldValue else { return }
+            plainExportConfirmed = false
+            needsMasterPassword = false
+            exportPasswordError = nil
+            wipeExportPassword()
+        }
+    }
+    @Published var confirmingPlainExport = false
+    @Published private(set) var exportPasswordError: String?
+    private var plainExportConfirmed = false
+    /// The checked file password, held from the check until the export ends.
+    private var exportFilePassword: Data?
+    /// Shows the save panel. Set by the App layer, which owns AppKit; nil hides the export.
+    var chooseExportDestination: (@MainActor (String) -> URL?)?
     /// Set when the selection adds passkeys to existing logins and the user has not confirmed.
     @Published var confirmingPasskeyMerge = false
     private var passkeyMergeConfirmed = false
@@ -85,6 +112,8 @@ final class CredentialExchangeViewModel: ObservableObject {
     private let availability: @MainActor () -> String?
     private let merger: (any CredentialImportPasskeyMerging)?
     private let verifyPassword: (@MainActor (Data) async throws -> Void)?
+    private let vaultFiles: (any ImportVaultFileUseCase)?
+    private let vaultExport: (any ExportVaultFileUseCase)?
     private var operation: Task<Void, Never>?
     var onImportCompleted: (() -> Void)?
     /// The guided two-way sync; nil where it is not offered.
@@ -98,8 +127,12 @@ final class CredentialExchangeViewModel: ObservableObject {
          availability: @escaping @MainActor () -> String? = { nil },
          merger: (any CredentialImportPasskeyMerging)? = nil,
          verifyPassword: (@MainActor (Data) async throws -> Void)? = nil,
-         appleSync: AppleSyncViewModel? = nil) {
+         appleSync: AppleSyncViewModel? = nil,
+         vaultFiles: (any ImportVaultFileUseCase)? = nil,
+         vaultExport: (any ExportVaultFileUseCase)? = nil) {
         self.appleSync = appleSync
+        self.vaultFiles = vaultFiles
+        self.vaultExport = vaultExport
         self.vault = vault
         self.importer = importer
         self.exporter = exporter
@@ -114,6 +147,9 @@ final class CredentialExchangeViewModel: ObservableObject {
     }
 
     var canReadOnePasswordFiles: Bool { onePassword != nil }
+    var canImportVaultFiles: Bool { vaultFiles != nil }
+    /// An export always re-checks the master password and needs a save panel.
+    var canExportVault: Bool { vaultExport != nil && verifyPassword != nil && chooseExportDestination != nil }
     var keepsHistory: Bool { historyStore != nil }
     var canAddPasskeysToExisting: Bool { merger != nil }
     /// Nil when this build can take part in credential transfers. Checked once: it reads the
@@ -128,7 +164,7 @@ final class CredentialExchangeViewModel: ObservableObject {
         case .importing:
             return preview != nil && (organizationID == nil || !collectionIDs.isEmpty)
                 && (destination == nil || destinationConfirmed)
-        case .hub, .onePassword, .history, .appleSync:
+        case .hub, .onePassword, .history, .appleSync, .vaultFile, .vaultExport:
             return false
         }
     }
@@ -293,7 +329,7 @@ final class CredentialExchangeViewModel: ObservableObject {
         operation = Task {
             do {
                 switch mode {
-                case .hub, .onePassword:
+                case .hub, .onePassword, .vaultFile, .vaultExport:
                     await refreshAccess()
                 case .appleSync:
                     await refreshAccess()
@@ -339,7 +375,149 @@ final class CredentialExchangeViewModel: ObservableObject {
 
     func importOnePasswordFile(_ url: URL) {
         guard let onePassword, !busy else { return }
-        startImport(file: url) { try await onePassword.execute(fileURL: url) }
+        startImport(file: url, trash: { try await onePassword.moveToTrash(fileURL: $0) }) {
+            try await onePassword.execute(fileURL: url)
+        }
+    }
+
+    /// Reads a Bitwarden or browser export file. A protected file first asks for its password
+    /// here; the review opens only once the file has been read.
+    func importVaultFile(_ url: URL, password: Data? = nil) {
+        guard let vaultFiles, !busy else { return }
+        busy = true
+        errorMessage = nil
+        filePasswordError = nil
+        pendingVaultFile = url
+        operation = Task {
+            do {
+                try await requireAccess()
+                let result = try await vaultFiles.execute(fileURL: url, password: password)
+                try Task.checkCancellation()
+                let preview = result.preview
+                // Only a file that was not encrypted is worth offering for the Trash.
+                let trash: (@MainActor (URL) async throws -> Void)?
+                if result.fileIsEncrypted {
+                    trash = nil
+                } else {
+                    trash = { try await vaultFiles.moveToTrash(fileURL: $0) }
+                }
+                busy = false
+                startImport(file: result.fileIsEncrypted ? nil : url, trash: trash) { preview }
+            } catch VaultFileImportError.passwordRequired {
+                guard !Task.isCancelled else { return }
+                busy = false
+                filePasswordNeeded = true
+            } catch VaultFileImportError.wrongPassword {
+                guard !Task.isCancelled else { return }
+                busy = false
+                filePasswordNeeded = true
+                filePasswordError = VaultFileImportError.wrongPassword.localizedDescription
+            } catch {
+                guard !Task.isCancelled else { return }
+                busy = false
+                show(error)
+            }
+        }
+    }
+
+    // MARK: - Vault export
+
+    /// Checks the export choices, then asks for the master password. Plain text needs the
+    /// warning confirmed first; an encrypted export needs a long enough, confirmed file password.
+    func beginVaultExport(filePassword: Data, confirmation: Data) {
+        guard !busy else { return }
+        exportPasswordError = nil
+        errorMessage = nil
+        message = nil
+        wipeExportPassword()
+        switch vaultExportFormat {
+        case .passwordProtectedJSON:
+            do {
+                try VaultFilePolicy.validateExportPassword(filePassword, confirmation: confirmation)
+            } catch {
+                exportPasswordError = (error as? LocalizedError)?.errorDescription
+                    ?? VaultFileExportError.passwordRequired.localizedDescription
+                return
+            }
+            exportFilePassword = filePassword
+        case .plainJSON:
+            guard plainExportConfirmed else {
+                confirmingPlainExport = true
+                return
+            }
+        }
+        guard verifyPassword != nil else {
+            errorMessage = VaultFileExportError.verificationUnavailable.localizedDescription
+            return
+        }
+        masterPasswordError = nil
+        needsMasterPassword = true
+    }
+
+    func confirmPlainExport() {
+        confirmingPlainExport = false
+        plainExportConfirmed = true
+        beginVaultExport(filePassword: Data(), confirmation: Data())
+    }
+
+    /// Re-verifies the master password, then lets the user choose where the file goes and writes it.
+    func verifyMasterPasswordAndExportVault(_ password: Data) {
+        guard let verifyPassword, let vaultExport, needsMasterPassword, !busy else { return }
+        let format = vaultExportFormat
+        guard format == .plainJSON ? plainExportConfirmed : exportFilePassword != nil else { return }
+        busy = true
+        errorMessage = nil
+        message = nil
+        operation = Task {
+            do {
+                try await verifyPassword(password)
+            } catch {
+                guard !Task.isCancelled else { return }
+                busy = false
+                masterPasswordError = VaultBrowserViewModel.verificationMessage(for: error)
+                return
+            }
+            guard !Task.isCancelled else { return }
+            needsMasterPassword = false
+            masterPasswordError = nil
+            defer {
+                wipeExportPassword()
+                plainExportConfirmed = false
+                if !Task.isCancelled { busy = false }
+            }
+            guard let chooseExportDestination else {
+                errorMessage = VaultFileExportError.verificationUnavailable.localizedDescription
+                return
+            }
+            guard let destination = chooseExportDestination(Self.suggestedExportName(format)) else {
+                message = "Export cancelled. Nothing was written."
+                return
+            }
+            do {
+                let summary = try await vaultExport.execute(to: destination, format: format,
+                    password: format == .passwordProtectedJSON ? exportFilePassword : nil)
+                guard !Task.isCancelled else { return }
+                var text = summary.description + " Saved as “\(destination.lastPathComponent)”."
+                if format == .plainJSON {
+                    text += " The file is not encrypted: keep it somewhere safe and delete it when you no longer need it."
+                } else {
+                    text += " Keep the file password: the file cannot be opened without it."
+                }
+                message = text
+            } catch {
+                show(error)
+            }
+        }
+    }
+
+    static func suggestedExportName(_ format: VaultExportFormat, date: Date = Date()) -> String {
+        let day = date.formatted(.iso8601.year().month().day())
+        return format == .plainJSON ? "prizm_export_\(day).json" : "prizm_encrypted_export_\(day).json"
+    }
+
+    private func wipeExportPassword() {
+        exportFilePassword?.wipe()
+        exportFilePassword = nil
     }
 
     func fileSelectionFailed() {
@@ -347,20 +525,22 @@ final class CredentialExchangeViewModel: ObservableObject {
     }
 
     func moveImportedFileToTrash() {
-        guard let file = importedFile, let onePassword, !busy else { return }
+        guard let file = importedFile, let trashImportedFile, !busy else { return }
         busy = true
         operation = Task {
             defer { if !Task.isCancelled { busy = false } }
             do {
-                try await onePassword.moveToTrash(fileURL: file)
+                try await trashImportedFile(file)
                 fileTrashed = true
                 importedFile = nil
             } catch { show(error) }
         }
     }
 
-    private func startImport(file: URL? = nil, load: @escaping @MainActor () async throws -> CredentialImportPreview) {
+    private func startImport(file: URL? = nil, trash: (@MainActor (URL) async throws -> Void)? = nil,
+                             load: @escaping @MainActor () async throws -> CredentialImportPreview) {
         clear()
+        trashImportedFile = file == nil ? nil : trash
         mode = .importing
         isPresented = true
         busy = true
@@ -412,6 +592,9 @@ final class CredentialExchangeViewModel: ObservableObject {
     func cancelMasterPassword() {
         needsMasterPassword = false
         masterPasswordError = nil
+        // A vault export cancelled here starts again from the file password.
+        wipeExportPassword()
+        plainExportConfirmed = false
     }
 
     func confirmPasskeyMerge() {
@@ -612,6 +795,15 @@ final class CredentialExchangeViewModel: ObservableObject {
         destinationConfirmed = false
         importedFile = nil
         fileTrashed = false
+        trashImportedFile = nil
+        pendingVaultFile = nil
+        filePasswordNeeded = false
+        filePasswordError = nil
+        vaultExportFormat = .passwordProtectedJSON
+        confirmingPlainExport = false
+        plainExportConfirmed = false
+        exportPasswordError = nil
+        wipeExportPassword()
         confirmingPasskeyMerge = false
         passkeyMergeConfirmed = false
         exportItems = []
@@ -658,12 +850,15 @@ final class CredentialExchangeViewModel: ObservableObject {
     private func show(_ error: Error) {
         guard !Task.isCancelled else { return }
         if let known = error as? LocalizedError, let text = known.errorDescription,
-           error is CredentialExchangeError || error is VaultAccessError || error is OnePasswordImportError {
+           error is CredentialExchangeError || error is VaultAccessError || error is OnePasswordImportError
+            || error is VaultFileImportError || error is VaultFileExportError {
             errorMessage = text
         } else if error is VaultError {
             errorMessage = "Unlock your vault and try again."
         } else if mode == .exporting {
             errorMessage = "Credential export failed. Review the receiving app before retrying."
+        } else if mode == .vaultExport {
+            errorMessage = "The vault export failed. Nothing was saved; try again."
         } else {
             errorMessage = "Credential transfer failed. Some items may already have been imported; review your vault before retrying."
         }
@@ -690,6 +885,8 @@ struct CredentialExchangeView: View {
                 case .hub: CredentialExchangeHubView(viewModel: viewModel)
                 case .onePassword: OnePasswordImportGuideView(viewModel: viewModel)
                 case .history: CredentialTransferHistoryView(viewModel: viewModel)
+                case .vaultFile: VaultFileImportView(viewModel: viewModel)
+                case .vaultExport: VaultExportView(viewModel: viewModel)
                 case .appleSync:
                     if let appleSync = viewModel.appleSync {
                         AppleSyncView(viewModel: appleSync)
@@ -727,6 +924,8 @@ struct CredentialExchangeView: View {
         case .hub: "Import & Export"
         case .onePassword: "Import from 1Password"
         case .history: "Transfer History"
+        case .vaultFile: "Import a File"
+        case .vaultExport: "Export Vault"
         case .appleSync: "Sync with Apple Passwords"
         case .exporting: "Send to Another App"
         case .importing:
@@ -737,7 +936,7 @@ struct CredentialExchangeView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
-            if viewModel.message != nil || viewModel.mode == .hub || viewModel.mode == .history {
+            if viewModel.message != nil || viewModel.mode == .hub || viewModel.mode == .history || viewModel.mode == .vaultExport {
                 Button("Done") { viewModel.clear(); dismiss() }.keyboardShortcut(.defaultAction)
             } else {
                 Button("Cancel") { viewModel.clear(); dismiss() }.keyboardShortcut(.cancelAction)
@@ -910,7 +1109,7 @@ struct CredentialExchangeView: View {
             if viewModel.fileTrashed {
                 Label("Moved to the Trash. Empty the Trash to remove it completely.", systemImage: "trash")
             } else {
-                InlineNotice(message: "The 1Password export file is not encrypted: anyone who opens it can read every password. Delete it once the import is done.", isError: true)
+                InlineNotice(message: "The export file is not encrypted: anyone who opens it can read every password. Delete it once the import is done.", isError: true)
                 Button("Move File to Trash") { viewModel.moveImportedFileToTrash() }
                     .disabled(viewModel.busy)
             }

@@ -127,7 +127,7 @@ struct AddressMapView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Map showing the address")
             case .unavailable(let reason):
-                Text(reason).font(Typography.utility).foregroundStyle(.secondary)
+                Text(reason).font(Typography.utility).secondaryText()
             }
             HStack(spacing: Spacing.headerGap) {
                 Button("Open in Maps", systemImage: "map") {
@@ -137,7 +137,7 @@ struct AddressMapView: View {
                 Spacer()
                 Text("Map lookups send this address to Apple.")
                     .font(Typography.utility)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
             }
         }
         .padding(.vertical, Spacing.formRowVertical)

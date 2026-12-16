@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 // MARK: - Field integrations
 
@@ -216,32 +215,9 @@ nonisolated extension FieldIntegrationSettings.Feature {
     }
 }
 
-/// The configuration in force, for parsing code that runs off the main actor and cannot
-/// receive it by injection. Changed only by the settings layer (`AppLifetimeController`).
-nonisolated enum FieldIntegrations {
-    private static let state = Mutex(FieldIntegrationSettings())
-    private static let revisionState = Mutex(0)
-
-    /// Posted on the main actor after a change, once; caches keyed by item revision
-    /// (search index, list rows, field history) rebuild on it.
-    static let didChangeNotification = Notification.Name("PrizmFieldIntegrationsDidChange")
-
-    static var current: FieldIntegrationSettings { state.withLock { $0 } }
-    /// Bumped on every change, so a cache can tell whether it was built with the current names.
-    static var revision: Int { revisionState.withLock { $0 } }
-
-    /// Returns true when the configuration changed.
-    @discardableResult
-    static func update(_ settings: FieldIntegrationSettings) -> Bool {
-        let changed = state.withLock { value -> Bool in
-            guard value != settings else { return false }
-            value = settings
-            return true
-        }
-        if changed { revisionState.withLock { $0 &+= 1 } }
-        return changed
-    }
-}
+// The configuration in force (`FieldIntegrations`) is kept outside the Domain layer, in
+// App/FieldIntegrations.swift, with the overloads that read it. Everything here takes the
+// configuration as a parameter.
 
 // MARK: - AutoFill order and shared preferences
 
@@ -327,16 +303,6 @@ nonisolated struct ItemMetadata: Equatable {
         }
     }
 
-    /// Configured names (Settings > Custom Fields). Views read and write these.
-    static var signInName: String { FieldIntegrations.current.signIn.fieldName }
-    static var iconName: String { FieldIntegrations.current.icon.fieldName }
-    static var relatedName: String { FieldIntegrations.current.related.fieldName }
-    static var templateName: String { FieldIntegrations.current.itemType.fieldName }
-
-    static func isEnabled(_ feature: FieldIntegrationSettings.Feature) -> Bool {
-        FieldIntegrations.current[feature].isEnabled
-    }
-
     let signInWith: String?
     let icon: Icon?
     let relatedIDs: [String]
@@ -347,19 +313,19 @@ nonisolated struct ItemMetadata: Equatable {
     /// everything else, including fields of a feature that is off, shows and edits as an
     /// ordinary custom field.
     static func isReserved(_ field: CustomField,
-                           configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
+                           configuration: FieldIntegrationSettings) -> Bool {
         field.type == .text && isReserved(field.name, configuration: configuration)
     }
 
     static func isReserved(_ field: DraftCustomField,
-                           configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
+                           configuration: FieldIntegrationSettings) -> Bool {
         field.type == .text && isReserved(field.name, configuration: configuration)
     }
 
     /// Name-only check for callers without the field type. Prefer the field overloads:
     /// this one also matches a hidden or Boolean field that happens to share the name.
     static func isReserved(_ name: String,
-                           configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Bool {
+                           configuration: FieldIntegrationSettings) -> Bool {
         name == CustomFieldSections.fieldName || (configuration.feature(reading: name)?.hidesField ?? false)
     }
 
@@ -383,14 +349,14 @@ nonisolated struct ItemMetadata: Equatable {
     /// default name, a second copy) is not read, so it shows and edits as an ordinary
     /// custom field: nothing the item stores is hidden without being used.
     static func reservedIndices(in fields: [CustomField],
-                                configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Set<Int> {
+                                configuration: FieldIntegrationSettings) -> Set<Int> {
         Set(FieldIntegrationSettings.Feature.allCases.filter(\.hidesField).compactMap {
             readFieldIndex($0, in: fields, name: \.name, type: \.type, value: \.value, configuration: configuration)
         } + [CustomFieldSections.storageIndex(in: fields)].compactMap { $0 })
     }
 
     static func reservedIndices(in fields: [DraftCustomField],
-                                configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Set<Int> {
+                                configuration: FieldIntegrationSettings) -> Set<Int> {
         Set(FieldIntegrationSettings.Feature.allCases.filter(\.hidesField).compactMap {
             readFieldIndex($0, in: fields, name: \.name, type: \.type, value: \.value, configuration: configuration)
         } + [CustomFieldSections.storageIndex(in: fields)].compactMap { $0 })
@@ -398,26 +364,26 @@ nonisolated struct ItemMetadata: Equatable {
 
     /// The fields the custom field list shows (see `reservedIndices`).
     static func unreservedFields(_ fields: [CustomField],
-                                 configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [CustomField] {
+                                 configuration: FieldIntegrationSettings) -> [CustomField] {
         let reserved = reservedIndices(in: fields, configuration: configuration)
         return fields.indices.filter { !reserved.contains($0) }.map { fields[$0] }
     }
 
     /// The text value a feature reads (see `readFieldIndex`).
     static func storedValue(_ feature: FieldIntegrationSettings.Feature, in fields: [CustomField],
-                            configuration: FieldIntegrationSettings = FieldIntegrations.current) -> String? {
+                            configuration: FieldIntegrationSettings) -> String? {
         readFieldIndex(feature, in: fields, name: \.name, type: \.type, value: \.value, configuration: configuration)
             .flatMap { fields[$0].value?.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     /// Editor variant of `storedValue` (empty when unset), for bindings.
     static func storedValue(_ feature: FieldIntegrationSettings.Feature, in fields: [DraftCustomField],
-                            configuration: FieldIntegrationSettings = FieldIntegrations.current) -> String {
+                            configuration: FieldIntegrationSettings) -> String {
         readFieldIndex(feature, in: fields, name: \.name, type: \.type, value: \.value, configuration: configuration)
             .flatMap { fields[$0].value?.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
     }
 
-    init(fields: [CustomField], configuration: FieldIntegrationSettings = FieldIntegrations.current) {
+    init(fields: [CustomField], configuration: FieldIntegrationSettings) {
         signInWith = Self.storedValue(.signIn, in: fields, configuration: configuration)
         rawIcon = Self.storedValue(.icon, in: fields, configuration: configuration)
         icon = rawIcon.flatMap(Self.parseIcon)
@@ -483,7 +449,7 @@ nonisolated struct ItemMetadata: Equatable {
     /// Boolean and linked fields and other fields under owned names are kept; they are not
     /// read, so they stay visible as ordinary custom fields (`reservedIndices`).
     static func set(_ name: String, value: String, in fields: inout [DraftCustomField],
-                    configuration: FieldIntegrationSettings = FieldIntegrations.current) {
+                    configuration: FieldIntegrationSettings) {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let feature = configuration.feature(reading: name) else {
             writeText(name, value, at: fields.firstIndex { $0.name == name && $0.type == .text }, in: &fields)
@@ -509,12 +475,10 @@ nonisolated struct ItemMetadata: Equatable {
     }
 }
 
-nonisolated extension CustomField {
-    var isItemMetadata: Bool { ItemMetadata.isReserved(self) }
-}
-
 nonisolated extension VaultItem {
-    var itemMetadata: ItemMetadata { ItemMetadata(fields: metadataFields) }
+    func itemMetadata(configuration: FieldIntegrationSettings) -> ItemMetadata {
+        ItemMetadata(fields: metadataFields, configuration: configuration)
+    }
 
     var metadataFields: [CustomField] {
         switch content {
@@ -528,10 +492,8 @@ nonisolated extension VaultItem {
 }
 
 nonisolated extension DraftLoginContent {
-    var itemMetadata: ItemMetadata {
-        ItemMetadata(fields: customFields.map {
-            CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
-        })
+    func itemMetadata(configuration: FieldIntegrationSettings) -> ItemMetadata {
+        ItemMetadata(fields: customFields.map(\.customField), configuration: configuration)
     }
 }
 
@@ -556,7 +518,7 @@ nonisolated extension DraftVaultItem {
             }
         }
     }
-    var itemMetadata: ItemMetadata {
-        ItemMetadata(fields: metadataFields.map { CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId) })
+    func itemMetadata(configuration: FieldIntegrationSettings) -> ItemMetadata {
+        ItemMetadata(fields: metadataFields.map(\.customField), configuration: configuration)
     }
 }

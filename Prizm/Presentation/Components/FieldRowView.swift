@@ -2,10 +2,11 @@ import SwiftUI
 
 // MARK: - FieldRowView
 
-/// A single labeled field row with hover-activated action buttons (FR-023, FR-025).
+/// A single labeled field row with trailing action buttons (FR-023, FR-025).
 ///
-/// Actions remain available to keyboard and VoiceOver users, including outside hover.
-/// Background highlights on hover to indicate interactivity (FR-023).
+/// Actions sit in one trailing column (`RowActionButton`): faint at rest, full strength while
+/// the row is hovered or an action has keyboard focus, with a visible focus ring. Keyboard and
+/// VoiceOver users reach them without hovering.
 ///
 /// For secret fields (password, card number, etc.) pass `isMasked: true` to show
 /// a `MaskedFieldView` instead of plain text; the reveal button will be included automatically.
@@ -32,7 +33,7 @@ struct FieldRowView: View {
     var isSecret: Bool? = nil
     var onCopy:   ((String) -> Void)? = nil
 
-    @FocusState private var actionFocused: Bool
+    @FocusState private var focusedAction: RowAction?
     @Environment(\.openURL) private var openURL
     @Environment(\.secretGate) private var gate
     @State private var isHovered = false
@@ -51,15 +52,17 @@ struct FieldRowView: View {
             if showsLabel {
                 Text(label)
                     .font(Typography.fieldLabel)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
             }
-            HStack(alignment: isMultiLine ? .firstTextBaseline : .center, spacing: Spacing.headerGap) {
+            // Actions sit close together in the trailing column; the value keeps its distance.
+            HStack(alignment: isMultiLine ? .firstTextBaseline : .center, spacing: Spacing.compactControlGap) {
                 if isLocked {
-                    lockedValue
+                    HStack(spacing: Spacing.headerGap) { lockedValue }
                     Spacer(minLength: Spacing.none)
                 } else if isMasked {
-                    MaskedFieldView(label: label, value: value, itemId: itemId, onCopy: copyValue)
-                    Spacer(minLength: Spacing.none)
+                    // Reveal and Copy share the trailing column, reveal first.
+                    MaskedFieldView(label: label, value: value, itemId: itemId, onCopy: copyValue,
+                                    focus: $focusedAction, emphasized: actionsEmphasized)
                     hoverActions
                 } else {
                     Text(value ?? "—")
@@ -69,6 +72,7 @@ struct FieldRowView: View {
                         .truncationMode(.middle)
                         .help(isMultiLine ? "" : value ?? "")
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, Spacing.headerGap)
                         .onTapGesture { if !isMultiLine { copyValue() } }
                     hoverActions
                     browserLink
@@ -156,19 +160,14 @@ struct FieldRowView: View {
         }
     }
 
+    /// Hovered, an action focused, or just copied: the row's actions show at full strength.
+    private var actionsEmphasized: Bool { isHovered || focusedAction != nil || showCopied }
+
     @ViewBuilder
     private var hoverActions: some View {
         if let value, !value.isEmpty, onCopy != nil {
-            Button(action: copyValue) {
-                Label(showCopied ? "Copied" : "Copy", systemImage: showCopied ? "checkmark" : "doc.on.doc")
-                    .labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .focused($actionFocused)
-            // Invisible, not removed: keyboard and VoiceOver users reach it without hovering.
-            .opacity(isHovered || actionFocused || showCopied ? 1 : 0)
-            .accessibilityLabel("Copy \(label)")
-            .help("Copy \(label)")
+            RowActionButton(symbol: showCopied ? "checkmark" : "doc.on.doc", label: "Copy \(label)",
+                            id: .copy, focus: $focusedAction, emphasized: actionsEmphasized, action: copyValue)
         }
     }
 
@@ -176,17 +175,72 @@ struct FieldRowView: View {
     private var browserLink: some View {
         if let link = url, !isLocked {
             let kind = FieldLinkKind(link)
-            Link(destination: link) {
-                Image(systemName: kind.symbol == "safari" ? "arrow.up.right.square" : kind.symbol)
-                    .imageScale(.medium)
-                    .foregroundStyle(AccentStyle.text)
-            }
-            .buttonStyle(.plain)
-            .help(kind.menuTitle)
-            .accessibilityLabel(kind == .phone ? "Call \(label)" : "Open \(label)")
-            .accessibilityHint(kind.hint)
-            .accessibilityIdentifier(AccessibilityID.Field.openButton(label))
+            RowActionButton(symbol: kind.symbol == "safari" ? "arrow.up.right.square" : kind.symbol,
+                            label: kind == .phone ? "Call \(label)" : "Open \(label)", help: kind.menuTitle,
+                            id: .open, focus: $focusedAction, emphasized: actionsEmphasized) { openURL(link) }
+                .foregroundStyle(AccentStyle.text)
+                .accessibilityHint(kind.hint)
+                .accessibilityIdentifier(AccessibilityID.Field.openButton(label))
         }
+    }
+}
+
+// MARK: - Row actions
+
+/// The trailing actions of a detail row, in column order: reveal, copy, open.
+nonisolated enum RowAction: Hashable, Sendable { case reveal, copy, open }
+
+/// One trailing row action (reveal, copy, open, call). Every row type uses it, so the actions
+/// line up in one fixed-width column. Faint at rest (`RowActionOpacity`), never invisible; full
+/// strength when `emphasized` (row hovered or focused) or focused itself, with a focus ring
+/// drawn here so it shows on borderless buttons too.
+struct RowActionButton: View {
+    let symbol: String
+    /// VoiceOver label; also the tooltip unless `help` is given.
+    let label: String
+    var help: String? = nil
+    var id: RowAction = .copy
+    /// The row's focus state, so the row knows when any of its actions has focus. Without it the
+    /// button tracks its own focus.
+    var focus: FocusState<RowAction?>.Binding? = nil
+    var emphasized = false
+    let action: () -> Void
+
+    @FocusState private var ownFocus: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var isFocused: Bool { focus.map { $0.wrappedValue == id } ?? ownFocus }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .imageScale(.medium)
+                .frame(width: ControlMetrics.rowAction, height: ControlMetrics.rowAction)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .focusEffectDisabled()
+        .modifier(RowActionFocus(focus: focus, id: id, own: $ownFocus))
+        .overlay {
+            if isFocused {
+                RoundedRectangle(cornerRadius: ControlMetrics.rowActionCornerRadius, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: ControlMetrics.focusRingWidth)
+                    .accessibilityHidden(true)
+            }
+        }
+        .opacity(emphasized || isFocused ? 1 : RowActionOpacity.resting(contrast))
+        .help(help ?? label)
+        .accessibilityLabel(label)
+    }
+}
+
+private struct RowActionFocus: ViewModifier {
+    let focus: FocusState<RowAction?>.Binding?
+    let id: RowAction
+    let own: FocusState<Bool>.Binding
+
+    func body(content: Content) -> some View {
+        if let focus { content.focused(focus, equals: id) } else { content.focused(own) }
     }
 }
 

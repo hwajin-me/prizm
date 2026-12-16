@@ -53,14 +53,14 @@ struct TemplateDetailSection: View {
                     if let warning = warnings[field.key] {
                         Label(warning, systemImage: "exclamationmark.triangle")
                             .font(Typography.fieldLabel)
-                            .foregroundStyle(.secondary)
+                            .secondaryText()
                     }
                 }
             }
             if let note = template.note {
                 Text(note)
                     .font(Typography.utility)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
                     .padding(.vertical, Spacing.formRowVertical)
             }
         }

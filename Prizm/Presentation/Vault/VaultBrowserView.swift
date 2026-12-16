@@ -96,8 +96,10 @@ struct VaultBrowserView: View {
                     .onAppear { securityCheckModel = SecurityCheckViewModel(dependencies: securityCheck) }
             }
         } else if viewModel.list.pane == nil {
-            // Nothing loaded yet; "No Items" would be wrong.
-            Color.clear.accessibilityHidden(true)
+            // Nothing loaded yet; "No Items" would be wrong, and a blank pane looks broken.
+            ProgressView("Loading Items…")
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if viewModel.list.pane == .trash {
             TrashView(
                 items:             viewModel.displayedItems,
@@ -228,6 +230,15 @@ struct VaultBrowserView: View {
                 createFromTemplate(template)
             } label: { Label(template.title, systemImage: template.symbol).labelStyle(.titleAndIcon) }
         }
+        // Importing creates items too; it lives here and in the Codes empty state, not in a
+        // toolbar button of its own.
+        if let importAuthenticatorAction {
+            Divider()
+            Button(action: importAuthenticatorAction) {
+                Label("Import from Google Authenticator…", systemImage: "square.and.arrow.down").labelStyle(.titleAndIcon)
+            }
+            .help("Import accounts from a Google Authenticator export")
+        }
     }
 
     private func createFromTemplate(_ template: ItemTemplate) {
@@ -252,7 +263,7 @@ struct VaultBrowserView: View {
 
     private var sidebarSyncStatus: some View {
         HStack(spacing: Spacing.headerGap) {
-            SyncStatusView(label: viewModel.isSyncing ? "Syncing…" : viewModel.accessStatusLabel)
+            SyncStatusView(viewModel: viewModel)
             if viewModel.hasSyncIssues {
                 Button("Sync Issues", systemImage: "exclamationmark.triangle") { showSyncIssues = true }
                     .labelStyle(.iconOnly)
@@ -364,15 +375,6 @@ struct VaultBrowserView: View {
                     }
                 }
                 .navigationSplitViewColumnWidth(min: ControlMetrics.sidebarColumnMin, ideal: ControlMetrics.sidebarColumnIdeal)
-                .toolbar {
-                    ToolbarItem(placement: .automatic) {
-                        SettingsLink {
-                            Label("Settings", systemImage: "gearshape")
-                        }
-                        .help("Settings (⌘,)")
-                        .accessibilityIdentifier(AccessibilityID.Vault.settingsButton)
-                    }
-                }
             },
             content: {
                 VStack(spacing: Spacing.none) {
@@ -381,7 +383,8 @@ struct VaultBrowserView: View {
                     itemListPane
                 }
                 .toolbar {
-                    ToolbarItem(placement: .navigation) {
+                    // Everything that creates something shares one glass group.
+                    ToolbarItemGroup(placement: .navigation) {
                         Menu {
                             newItemEntries
                         } label: {
@@ -391,9 +394,6 @@ struct VaultBrowserView: View {
                         .accessibilityIdentifier(AccessibilityID.Create.newItemButton)
                         .menuIndicator(.visible)
                         .vaultMutationControl()
-                    }
-                    ToolbarSpacer(.fixed, placement: .navigation)
-                    ToolbarItem(placement: .navigation) {
                         Button("New Send…", systemImage: "paperplane") { showCreateSend = true }
                             .help("New Send")
                             .vaultMutationControl()
@@ -627,15 +627,14 @@ struct VaultBrowserView: View {
                     .vaultMutationControl()
                 }
             } else {
-                if item.organizationId == nil {
-                    ToolbarItem(placement: .primaryAction) {
+                // Share and Favorite form one glass group; Edit is the prominent trailing action.
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if item.organizationId == nil {
                         Button("Share…", systemImage: "person.2") { sharingItem = item }
                             .help(viewModel.organizations.isEmpty ? "Join an organization to share items" : "Share to an organization")
                             .disabled(viewModel.organizations.isEmpty)
                             .vaultMutationControl()
                     }
-                }
-                ToolbarItem(placement: .primaryAction) {
                     Button {
                         viewModel.toggleFavorite(item: item)
                     } label: {
@@ -649,6 +648,7 @@ struct VaultBrowserView: View {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
                     Button("Edit") { performMenuAction(.edit, item: item) }
+                        .buttonStyle(.glassProminent)
                         .help(permissions.blockedReason(for: .edit) ?? "Edit (⌘E)")
                         .disabled(viewModel.editSheetOpen || permissions.blockedReason(for: .edit) != nil)
                         .accessibilityIdentifier(AccessibilityID.Edit.editButton)

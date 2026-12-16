@@ -100,4 +100,81 @@ enum UITestFixtures {
         )
     }
 }
+// MARK: - Locked screen fixture
+
+/// `--ui-test-locked`: start on the unlock screen of a sample account, to look at the lock
+/// screen in a Debug build. Debug builds are ad-hoc signed, so macOS denies them the real
+/// keychain item and a stored session cannot be restored there.
+///
+/// Nothing here reads or writes the keychain, defaults or the network. The sample accounts
+/// switch, add (shows the sign-in form) and sign out in memory only, and every password is
+/// rejected after a short wait, so the spinner, the shake and the red line can be seen.
+/// Compiled out of Release builds with the rest of this file.
+enum LockedFixture {
+    static let launchArgument = "--ui-test-locked"
+    static var isEnabled: Bool { CommandLine.arguments.contains(launchArgument) }
+
+    static let accounts: [AccountSummary] = [
+        AccountSummary(id: "fixture-user", email: "user@example.com", name: "Sample User",
+                       serverHost: "vault.example.com"),
+        AccountSummary(id: "fixture-work", email: "work@example.com", name: nil,
+                       serverHost: "vault.example.com", avatarColor: "#5e5ce6"),
+    ]
+
+    static func account(for summary: AccountSummary) -> Account {
+        // A fixed literal, so the URL always parses.
+        let base = URL(string: "https://\(summary.serverHost)") ?? URL(fileURLWithPath: "/")
+        return Account(userId: summary.id, email: summary.email, name: summary.name,
+                       serverEnvironment: ServerEnvironment(base: base))
+    }
+}
+
+nonisolated enum LockedFixtureError: Error, LocalizedError {
+    case wrongPassword
+    case unavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .wrongPassword: "Wrong password"
+        case .unavailable: "Not available in the locked-screen fixture."
+        }
+    }
+}
+
+/// An auth repository whose unlock always fails. It holds no keys and stores nothing.
+final class LockedFixtureAuth: AuthRepository {
+    private let account: Account
+    init(account: Account) { self.account = account }
+
+    var serverEnvironment: ServerEnvironment? { account.serverEnvironment }
+    func validateServerURL(_ urlString: String) throws {}
+    func setServerEnvironment(_ environment: ServerEnvironment) async throws { throw LockedFixtureError.unavailable }
+    func loginWithPassword(email: String, masterPassword: Data) async throws -> LoginResult {
+        throw LockedFixtureError.unavailable
+    }
+    func loginWithTOTP(code: String, rememberDevice: Bool) async throws -> Account { throw LockedFixtureError.unavailable }
+    func cancelTwoFactor() {}
+    func unlockWithPassword(_ masterPassword: Data) async throws -> Account {
+        // Long enough to see the spinner replace the arrow.
+        try await Task.sleep(for: .milliseconds(600))
+        throw LockedFixtureError.wrongPassword
+    }
+    func verifyMasterPassword(_ password: Data) async throws { throw LockedFixtureError.wrongPassword }
+    func storedAccount() -> Account? { account }
+    func signOut() async throws {}
+    func lockVault() async {}
+    var deviceBiometricCapable: Bool { false }
+    var biometricUnlockAvailable: Bool { false }
+    func enableBiometricUnlock() async throws { throw LockedFixtureError.unavailable }
+    func disableBiometricUnlock() async throws {}
+    func unlockWithBiometrics() async throws -> Account { throw LockedFixtureError.unavailable }
+}
+
+/// Never reached (unlock always fails); throws rather than pretending to sync.
+final class LockedFixtureSync: SyncUseCase {
+    func execute(progress: @Sendable @escaping (String) -> Void) async throws -> SyncResult {
+        throw LockedFixtureError.unavailable
+    }
+}
+
 #endif

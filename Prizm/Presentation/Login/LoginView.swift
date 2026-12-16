@@ -23,102 +23,111 @@ struct LoginView: View {
     var body: some View {
         VStack(spacing: Spacing.authCardGap) {
             // MARK: Header
-            VStack(spacing: Spacing.authHeaderGap) {
-                Image(systemName: "lock.shield.fill")
-                    .font(Typography.screenIcon)
-                    .foregroundStyle(AccentStyle.text)
-                    .accessibilityHidden(true)
-                Text("Prizm")
-                    .font(Typography.screenHeading)
-                Text("Self-hosted vault")
-                    .font(Typography.fieldLabel)
+            VStack(spacing: Spacing.headerGap) {
+                LockAppIcon()
+                LockScreenTitle(text: "Sign In to Your Vault")
+                    .accessibilityIdentifier(AccessibilityID.Login.headerTitle)
+                Text("Use the account on your self-hosted server.")
+                    .font(Typography.screenBody)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
 
-            // MARK: Form fields
-            VStack(spacing: Spacing.pageHeaderBottom) {
-                // Server URL — FR-001
-                DisclosureGroup(isExpanded: $serverOptionsExpanded) {
-                    LabeledContent("Server URL") {
-                        TextField("https://vault.example.com", text: $viewModel.serverURL)
-                            .textFieldStyle(.roundedBorder)
-                            .focused($focusedField, equals: .serverURL)
-                            .autocorrectionDisabled()
-                            .onSubmit { focusedField = .email }
-                            .accessibilityLabel("Server URL")
-                            .accessibilityIdentifier(AccessibilityID.Login.serverURLField)
-                    }
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                // MARK: Server options — FR-001
+                // Collapsed once a server is known; the label still says which one is used.
+                Button {
+                    serverOptionsExpanded.toggle()
+                    if serverOptionsExpanded { focusedField = .serverURL }
                 } label: {
-                    // Collapsed, the label still says which server is used.
-                    Text(serverSummary)
-                        .font(Typography.fieldLabel)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: Spacing.authHeaderGap) {
+                        Image(systemName: "chevron.right")
+                            .imageScale(.small)
+                            .rotationEffect(.degrees(serverOptionsExpanded ? 90 : 0))
+                            .accessibilityHidden(true)
+                        Text(serverSummary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .font(Typography.screenBody)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                // Lines the chevron up with the text inside the fields below.
+                .padding(.leading, Spacing.lockFieldInset)
+                .accessibilityLabel(serverSummary)
+                .accessibilityValue(serverOptionsExpanded ? "Expanded" : "Collapsed")
+                .accessibilityHint("Shows or hides the server address.")
 
-                // Email — FR-003
-                LabeledContent("Email") {
-                    TextField("you@example.com", text: $viewModel.email)
-                        .textContentType(.username)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focusedField, equals: .email)
-                        .autocorrectionDisabled()
-                        .onSubmit { focusedField = .password }
-                        .accessibilityLabel("Email")
-                        .accessibilityIdentifier(AccessibilityID.Login.emailField)
-                }
+                // MARK: Server URL, email, master password — FR-001, FR-003, FR-005
+                VStack(spacing: Spacing.authHeaderGap) {
+                    LockFieldGroup(isError: viewModel.errorMessage != nil) {
+                        if serverOptionsExpanded {
+                            LockFieldRow {
+                                TextField("Server URL", text: $viewModel.serverURL,
+                                          prompt: Text(verbatim: "Server URL (https://vault.example.com)"))
+                                    .focused($focusedField, equals: .serverURL)
+                                    .autocorrectionDisabled()
+                                    .onSubmit { focusedField = .email }
+                                    .accessibilityLabel("Server URL")
+                                    .accessibilityIdentifier(AccessibilityID.Login.serverURLField)
+                            }
+                            Divider().padding(.leading, Spacing.lockFieldInset)
+                        }
+                        LockFieldRow {
+                            TextField("Email", text: $viewModel.email)
+                                .textContentType(.username)
+                                .focused($focusedField, equals: .email)
+                                .autocorrectionDisabled()
+                                .onSubmit { focusedField = .password }
+                                .accessibilityLabel("Email")
+                                .accessibilityIdentifier(AccessibilityID.Login.emailField)
+                        }
+                        Divider().padding(.leading, Spacing.lockFieldInset)
+                        LockFieldRow {
+                            // No `.password` content type, as in AuthSecretInput: macOS would
+                            // open its Passwords menu over the field as soon as it took focus.
+                            SecureField("Master Password", text: $viewModel.password)
+                                .focused($focusedField, equals: .password)
+                                .onSubmit { signIn() }
+                                .accessibilityLabel("Master password")
+                                .accessibilityIdentifier(AccessibilityID.Login.passwordField)
+                        }
+                    }
+                    .rejectionShake(on: viewModel.errorMessage)
 
-                // Master password — FR-005
-                LabeledContent("Master password") {
-                    AuthSecretInput(title: "Enter master password", text: $viewModel.password)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focusedField, equals: .password)
-                        .onSubmit { signIn() }
-                        .accessibilityIdentifier(AccessibilityID.Login.passwordField)
+                    // MARK: Error message
+                    LockErrorLine(message: viewModel.errorMessage, identifier: AccessibilityID.Login.errorMessage)
                 }
             }
-            .labeledContentStyle(.vertical)
-            .frame(maxWidth: Spacing.authContentWidth)
+            .frame(width: Spacing.lockFieldWidth)
             .disabled(viewModel.flowState == .loading)
 
-            // MARK: Error message
-            if let error = viewModel.errorMessage {
-                InlineNotice(message: error, isError: true)
-                    .font(Typography.screenBody)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: Spacing.authContentWidth)
-                    .transition(.opacity)
-                    .accessibilityIdentifier(AccessibilityID.Login.errorMessage)
-            }
+            VStack(spacing: Spacing.pageHeaderBottom) {
+                // MARK: Sign In button — FR-007
+                Button(action: signIn) {
+                    AuthPrimaryLabel(title: "Sign In", loading: viewModel.flowState == .loading)
+                }
+                .buttonStyle(LockPrimaryButtonStyle())
+                .frame(width: Spacing.lockFieldWidth)
+                .disabled(isSignInDisabled)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier(AccessibilityID.Login.signInButton)
 
-            // MARK: Sign In button — FR-007
-            Button(action: signIn) {
-                AuthPrimaryLabel(title: "Sign In", loading: viewModel.flowState == .loading)
+                if let accounts, accounts.isAddingAccount {
+                    // Returns to the previous account's unlock screen; nothing is signed out.
+                    Button("Cancel") { accounts.onCancelAdd() }
+                        .buttonStyle(.plain)
+                        .font(Typography.screenBody)
+                        .foregroundStyle(.secondary)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(viewModel.flowState == .loading)
+                        .accessibilityHint("Returns to the previous account.")
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .frame(maxWidth: Spacing.authContentWidth)
-            .disabled(isSignInDisabled)
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier(AccessibilityID.Login.signInButton)
-
-            if let accounts, accounts.isAddingAccount {
-                // Returns to the previous account's unlock screen; nothing is signed out.
-                Button("Cancel") { accounts.onCancelAdd() }
-                    .buttonStyle(.plain)
-                    .font(Typography.screenBody)
-                    .foregroundStyle(.secondary)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(viewModel.flowState == .loading)
-                    .accessibilityHint("Returns to the previous account.")
-            }
-
         }
-        .padding(Spacing.authCardPadding)
-        .frame(width: Spacing.authCardWidth)
-        .modifier(AuthCardSurface())
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
-        .toolbarVisibility(.hidden, for: .windowToolbar)
-        .frame(minWidth: Spacing.authWindowWidth, minHeight: Spacing.authWindowHeight)
+        .lockScreenLayout()
         .onAppear {
             // Expand before focusing: a collapsed field cannot take focus.
             serverOptionsExpanded = viewModel.serverURL.isEmpty

@@ -28,7 +28,13 @@ final class MockVaultRepository: VaultRepository {
 
     // MARK: - State
 
-    private(set) var populatedItems: [VaultItem] = []
+    private(set) var populatedItems: [VaultItem] = [] {
+        didSet { revisionCounter &+= 1 }
+    }
+    private(set) var revisionCounter: UInt64 = 0
+    // An explicit async getter: a stored property witnessing the `get async` requirement
+    // made the other requirements dispatch to the wrong methods (calls lost, bus errors).
+    var itemsRevision: UInt64 { get async { revisionCounter } }
     private(set) var populatedFolders: [Folder] = []
     private(set) var populatedOrganizations: [Organization] = []
     private(set) var populatedCollections: [OrgCollection] = []
@@ -67,6 +73,10 @@ final class MockVaultRepository: VaultRepository {
     func allItems() async throws -> [VaultItem] {
         allItemsCallCount += 1
         return populatedItems
+    }
+
+    func itemsSnapshot() async throws -> VaultItemsSnapshot {
+        VaultItemsSnapshot(items: populatedItems, revision: revisionCounter)
     }
 
     func folders() async throws -> [Folder] { populatedFolders }

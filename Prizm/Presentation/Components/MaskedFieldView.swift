@@ -60,6 +60,9 @@ struct MaskedFieldView: View {
     let itemId: String
 
     var onCopy: (() -> Void)?
+    /// The row's action focus and emphasis, so Reveal joins its trailing action column.
+    var focus: FocusState<RowAction?>.Binding?
+    var emphasized: Bool
 
     @State private var peekAllowed = true
     @State private var state: MaskedFieldState
@@ -69,8 +72,11 @@ struct MaskedFieldView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(OptionKeyMonitor.self) private var optionKeyMonitor
 
-    init(label: String, value: String?, itemId: String, onCopy: (() -> Void)? = nil) {
+    init(label: String, value: String?, itemId: String, onCopy: (() -> Void)? = nil,
+         focus: FocusState<RowAction?>.Binding? = nil, emphasized: Bool = true) {
         self.onCopy = onCopy
+        self.focus = focus
+        self.emphasized = emphasized
         self.label  = label
         self.value  = value
         self.itemId = itemId
@@ -88,7 +94,7 @@ struct MaskedFieldView: View {
     }
 
     var body: some View {
-        HStack {
+        HStack(spacing: Spacing.compactControlGap) {
             Text(effectiveDisplayValue)
                 .font(Typography.fieldValue.monospaced())
                 .textSelection(.enabled)
@@ -97,17 +103,14 @@ struct MaskedFieldView: View {
                 .id(effectiveDisplayValue == MaskedFieldState.maskedPlaceholder)
                 .onTapGesture { onCopy?() }
                 .accessibilityIdentifier(AccessibilityID.Masked.value(label))
-            Button {
-                state = state.toggled()
-            } label: {
-                Image(systemName: state.isRevealed ? "eye.slash" : "eye")
-                    .imageScale(.medium)
-                    .foregroundStyle(AccentStyle.text)
-            }
-            .buttonStyle(.plain)
-            .help(state.isRevealed ? "Hide" : "Reveal")
-            .accessibilityLabel(state.isRevealed ? "Hide \(label)" : "Reveal \(label)")
-            .accessibilityIdentifier(AccessibilityID.Masked.toggle(label))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, Spacing.headerGap)
+            RowActionButton(symbol: state.isRevealed ? "eye.slash" : "eye",
+                            label: state.isRevealed ? "Hide \(label)" : "Reveal \(label)",
+                            help: state.isRevealed ? "Hide" : "Reveal",
+                            id: .reveal, focus: focus, emphasized: emphasized) { state = state.toggled() }
+                .foregroundStyle(AccentStyle.text)
+                .accessibilityIdentifier(AccessibilityID.Masked.toggle(label))
         }
         .task(id: state.isRevealed) {
             guard state.isRevealed,

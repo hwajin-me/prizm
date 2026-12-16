@@ -565,3 +565,27 @@ extension VaultBrowserViewModelGlobalSearchTests {
         XCTAssertEqual(model.sidebarSelection, .allItems)
     }
 }
+
+// MARK: - Vault list refresh
+
+extension VaultBrowserViewModelGlobalSearchTests {
+
+    func testRepeatedRefreshesOfAnUnchangedVaultPublishNothing() async {
+        await wait("the vault list loads") { sut.metadataItems.count == 2 }
+        let revision = sut.itemsRevision
+        for _ in 0..<5 { sut.refreshCounts() }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(sut.itemsRevision, revision, "an unchanged list must not re-run dependent work")
+        XCTAssertEqual(sut.currentItem(id: "1")?.name, "GitHub")
+    }
+
+    func testAChangedVaultIsPublishedWithItsLookups() async {
+        await wait("the vault list loads") { sut.metadataItems.count == 2 }
+        let revision = sut.itemsRevision
+        await vault.populate(items: [sampleLogin], folders: [], organizations: [], collections: [], syncedAt: .now)
+        sut.refreshCounts()
+        await wait("the deleted card is gone") { sut.metadataItems.count == 1 }
+        XCTAssertGreaterThan(sut.itemsRevision, revision)
+        XCTAssertNil(sut.currentItem(id: "2"))
+    }
+}

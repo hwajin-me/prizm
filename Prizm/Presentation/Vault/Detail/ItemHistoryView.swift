@@ -253,7 +253,7 @@ struct ItemHistoryView: View {
             HStack(spacing: Spacing.headerGap) {
                 Text("\(ItemHistoryList.changeText(row.change)) · \(row.source)\(row.truncated ? " · Shortened" : "")")
                     .font(Typography.utility)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
                 Spacer()
                 if let onRestore, let value = row.value, !value.isEmpty, canRestore(row) {
                     Button("Restore This Value") {

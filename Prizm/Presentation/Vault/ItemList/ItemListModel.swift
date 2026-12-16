@@ -580,7 +580,22 @@ nonisolated enum SearchOperators {
 
 /// Links between items (related items, "Sign in with" targets), built once per vault change
 /// instead of on every selection. Lookups for one item are then dictionary reads.
-nonisolated struct ItemMetadataIndex {
+/// The vault list with everything derived from it, built together off the main actor.
+nonisolated struct VaultMetadataSnapshot: Sendable {
+    let items: [VaultItem]
+    let byID: [String: VaultItem]
+    let index: ItemMetadataIndex
+    let tagTree: [ItemTagNode]
+
+    init(items: [VaultItem]) {
+        self.items = items
+        byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        index = ItemMetadataIndex(items: items)
+        tagTree = ItemTags.tree(of: items)
+    }
+}
+
+nonisolated struct ItemMetadataIndex: Sendable {
     private(set) var itemsByID: [String: VaultItem] = [:]
     private(set) var metadata: [String: ItemMetadata] = [:]
     /// Item IDs that list the key in their related items.

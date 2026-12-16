@@ -34,8 +34,6 @@ final class CountdownRingNSView: NSView {
         didSet { if isRunning != oldValue { updateTimer() } }
     }
 
-    private var timer: Timer?
-
     override var isFlipped: Bool { true }
 
     override func viewDidMoveToWindow() {
@@ -43,19 +41,14 @@ final class CountdownRingNSView: NSView {
         updateTimer()
     }
 
+    /// Joins or leaves the shared clock: a long Codes list has one timer, not one per row.
     private func updateTimer() {
-        timer?.invalidate()
-        timer = nil
-        guard isRunning, window != nil else { return }
-        needsDisplay = true
-        // Fires just after each full second, so the number changes together with the clock.
-        let next = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down) + 1.005)
-        let timer = Timer(fire: next, interval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.needsDisplay = true }
+        if isRunning, window != nil {
+            needsDisplay = true
+            CountdownClock.shared.add(self)
+        } else {
+            CountdownClock.shared.remove(self)
         }
-        timer.tolerance = 0.05
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -87,5 +80,49 @@ final class CountdownRingNSView: NSView {
         ])
         let textSize = text.size()
         text.draw(at: NSPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2))
+    }
+}
+
+/// One once-per-second timer for every visible countdown ring, running only while at least
+/// one ring is visible. Rings are held weakly, so a ring that goes away without leaving (a
+/// torn-down window) cannot keep the timer alive.
+@MainActor
+final class CountdownClock {
+    static let shared = CountdownClock()
+
+    private let views = NSHashTable<CountdownRingNSView>.weakObjects()
+    private var timer: Timer?
+
+    /// Rings currently ticking; for tests.
+    var count: Int { views.allObjects.count }
+    var isTicking: Bool { timer != nil }
+
+    func add(_ view: CountdownRingNSView) {
+        views.add(view)
+        guard timer == nil else { return }
+        // Fires just after each full second, so the numbers change together with the clock.
+        let next = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down) + 1.005)
+        let timer = Timer(fire: next, interval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated { CountdownClock.shared.tick() }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func remove(_ view: CountdownRingNSView) {
+        views.remove(view)
+        if views.allObjects.isEmpty { stop() }
+    }
+
+    private func tick() {
+        let visible = views.allObjects
+        guard !visible.isEmpty else { return stop() }
+        for view in visible { view.needsDisplay = true }
+    }
+
+    private func stop() {
+        timer?.invalidate()
+        timer = nil
     }
 }

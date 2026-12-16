@@ -15,6 +15,7 @@ struct CredentialExchangeHubView: View {
             } header: {
                 Text("Receive from another app")
             }
+            .disabled(viewModel.readOnly)
             if viewModel.appleSync != nil {
                 Section {
                     Button("Sync with Apple Passwords…") { viewModel.open(.appleSync) }
@@ -23,12 +24,19 @@ struct CredentialExchangeHubView: View {
                 } header: {
                     Text("Two-way sync")
                 }
+                .disabled(viewModel.readOnly)
             }
             Section("Import from a file") {
                 Button("Import from 1Password…") { viewModel.open(.onePassword) }
                 Text("Includes the way to bring passkeys over from 1Password.")
                     .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                if viewModel.canImportVaultFiles {
+                    Button("Import Bitwarden or Browser File…") { viewModel.open(.vaultFile) }
+                    Text("Bitwarden and Vaultwarden JSON (also password protected) and CSV exports, and passwords exported from Chrome, Safari or Firefox.")
+                        .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                }
             }
+            .disabled(viewModel.readOnly)
             Section {
                 Button("Send Items to Another App…") { viewModel.open(.exporting) }
                 if viewModel.keepsHistory {
@@ -39,9 +47,19 @@ struct CredentialExchangeHubView: View {
             } footer: {
                 Text("Transfers happen only when you start them. Prizm cannot keep Apple Passwords in sync in the background, because macOS offers no public way to do that. To bring Passwords up to date, send again and show “Changed since last transfer”.")
             }
+            .disabled(viewModel.readOnly)
+            if viewModel.canExportVault {
+                // Reading the vault is enough, so the export stays available offline and read-only.
+                Section {
+                    Button("Export Vault…") { viewModel.open(.vaultExport) }
+                    Text("A backup of your personal vault as a Bitwarden JSON file, encrypted with a file password unless you choose otherwise.")
+                        .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                } header: {
+                    Text("Export")
+                }
+            }
         }
         .formStyle(.grouped)
-        .disabled(viewModel.readOnly)
         .overlay(alignment: .bottom) {
             if viewModel.readOnly {
                 InlineNotice(message: "Unlock a writable, online vault to import or send credentials.")
@@ -141,5 +159,144 @@ struct CredentialTransferHistoryView: View {
         case .partial: outcome = record.failed > 0 ? "Partly completed, \(record.failed) failed" : "Stopped part-way; imported items were kept"
         }
         return record.date.formatted(date: .abbreviated, time: .shortened) + " · " + outcome
+    }
+}
+
+/// Bitwarden JSON (plain or password protected), Bitwarden CSV and browser password CSV files.
+struct VaultFileImportView: View {
+    @ObservedObject var viewModel: CredentialExchangeViewModel
+    @State private var choosingFile = false
+    @State private var password = ""
+    @FocusState private var passwordFocused: Bool
+
+    private static let fileTypes: [UTType] = [.json, .commaSeparatedText]
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Choose a Bitwarden or Vaultwarden export (JSON, also password protected, or CSV), or a passwords file exported from Chrome, Safari or Firefox. You review every item before anything is saved. Lines that cannot be read are listed with their line number; the rest still import.")
+                InlineNotice(message: "Files that are not encrypted hold every password in readable form. Prizm reads them in memory and never copies them. Delete the file after the import; Prizm offers to move it to the Trash.")
+                Button("Choose File…") { choosingFile = true }
+                    .disabled(viewModel.busy || viewModel.readOnly)
+            } header: {
+                Text("Import a file")
+            }
+            if viewModel.filePasswordNeeded, let file = viewModel.pendingVaultFile {
+                Section {
+                    Text("“\(file.lastPathComponent)” is protected with a file password: the one chosen when it was exported.")
+                    HStack {
+                        SecureField("File password", text: $password)
+                            .focused($passwordFocused)
+                            .onSubmit(submit)
+                            .disabled(viewModel.busy)
+                            .frame(maxWidth: Spacing.pickerWidth)
+                        Button("Open File", action: submit)
+                            .disabled(viewModel.busy || password.isEmpty)
+                    }
+                    if let error = viewModel.filePasswordError { InlineNotice(message: error, isError: true) }
+                } header: {
+                    Text("File password")
+                }
+                .onAppear { passwordFocused = true }
+            }
+        }
+        .formStyle(.grouped)
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                password = ""
+                if let url = urls.first { viewModel.importVaultFile(url) }
+            case .failure:
+                viewModel.fileSelectionFailed()
+            }
+        }
+        .onDisappear { password = "" }
+    }
+
+    private func submit() {
+        guard let file = viewModel.pendingVaultFile, !password.isEmpty, !viewModel.busy else { return }
+        var bytes = Data(password.utf8)
+        password = ""
+        viewModel.importVaultFile(file, password: bytes)
+        bytes.wipe()
+    }
+}
+
+/// "Export Vault…": encrypted Bitwarden JSON by default, plain JSON only behind a warning, and
+/// always after the master password.
+struct VaultExportView: View {
+    @ObservedObject var viewModel: CredentialExchangeViewModel
+    @State private var filePassword = ""
+    @State private var confirmation = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Writes your personal vault to a Bitwarden JSON file that Prizm, Bitwarden and Vaultwarden can import. Organization items, items in the trash, attachments and passkeys are not included.")
+                Picker("Format", selection: $viewModel.vaultExportFormat) {
+                    ForEach(VaultExportFormat.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                .disabled(viewModel.busy)
+            } header: {
+                Text("Export your vault")
+            }
+            switch viewModel.vaultExportFormat {
+            case .passwordProtectedJSON:
+                Section {
+                    SecureField("File password", text: $filePassword)
+                    SecureField("Confirm file password", text: $confirmation)
+                    Text("At least \(VaultFilePolicy.minimumPasswordLength) characters, different from your master password. It is needed to import the file, and Prizm cannot recover it.")
+                        .font(Typography.fieldLabel).foregroundStyle(.secondary)
+                    if let error = viewModel.exportPasswordError { InlineNotice(message: error, isError: true) }
+                } header: {
+                    Text("File password")
+                }
+                .disabled(viewModel.busy || viewModel.needsMasterPassword)
+            case .plainJSON:
+                Section {
+                    InlineNotice(message: "A file that is not encrypted holds every password in readable form. Anyone who can open it, or any backup or sync service that copies it, can read your vault.", isError: true)
+                }
+            }
+            Section {
+                if viewModel.needsMasterPassword {
+                    MasterPasswordPrompt(count: 0, error: viewModel.masterPasswordError, busy: viewModel.busy,
+                                         verify: { viewModel.verifyMasterPasswordAndExportVault($0) },
+                                         cancel: { viewModel.cancelMasterPassword() },
+                                         text: "Enter your master password to export your vault.",
+                                         actionTitle: "Verify and Choose Location…")
+                } else {
+                    Button("Export Vault…", action: start)
+                        .disabled(viewModel.busy || !viewModel.canExportVault)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Export your vault without encryption?", isPresented: $viewModel.confirmingPlainExport) {
+            Button("Export Without Encryption", role: .destructive) { viewModel.confirmPlainExport() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every password, card number and note will be readable by anyone who gets the file. Choose the encrypted format unless another app needs plain JSON.")
+        }
+        .onChange(of: viewModel.vaultExportFormat) { _, _ in
+            filePassword = ""
+            confirmation = ""
+        }
+        .onDisappear {
+            filePassword = ""
+            confirmation = ""
+        }
+    }
+
+    private func start() {
+        var password = Data(filePassword.utf8)
+        var repeated = Data(confirmation.utf8)
+        viewModel.beginVaultExport(filePassword: password, confirmation: repeated)
+        password.wipe()
+        repeated.wipe()
+        if viewModel.exportPasswordError == nil {
+            filePassword = ""
+            confirmation = ""
+        }
     }
 }
