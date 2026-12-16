@@ -87,6 +87,18 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         set { locked_refreshResponse.value = newValue }
         _modify { yield &locked_refreshResponse.value }
     }
+    /// A rotated refresh token returned with the new access token (nil: not rotated).
+    private nonisolated let locked_rotatedRefreshToken = MockLockedValue<String?>(nil)
+    nonisolated var rotatedRefreshToken: String? {
+        get { locked_rotatedRefreshToken.value }
+        set { locked_rotatedRefreshToken.value = newValue }
+    }
+    /// Awaited inside `refreshAccessToken`, so a test can hold the request in flight.
+    private nonisolated let locked_refreshHook = MockLockedValue<(@Sendable () async -> Void)?>(nil)
+    nonisolated var refreshHook: (@Sendable () async -> Void)? {
+        get { locked_refreshHook.value }
+        set { locked_refreshHook.value = newValue }
+    }
     private nonisolated let locked_refreshShouldThrow = MockLockedValue<Error?>(nil)
     nonisolated var refreshShouldThrow: Error? {
         get { locked_refreshShouldThrow.value }
@@ -301,10 +313,11 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
 
     func refreshAccessToken(refreshToken: String) async throws -> (accessToken: String, refreshToken: String?) {
         refreshCallCount += 1
+        await refreshHook?()
         if let err = refreshShouldThrow { throw err }
         let token = refreshResponse ?? "refreshed-access-token"
         storedAccessToken = token
-        return (token, nil)
+        return (token, rotatedRefreshToken)
     }
 
     private nonisolated let capturedUpdate = MockLockedValue<RawCipher?>(nil)

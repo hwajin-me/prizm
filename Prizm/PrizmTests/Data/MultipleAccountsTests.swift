@@ -197,6 +197,59 @@ final class MultipleAccountsTests: XCTestCase {
         XCTAssertEqual(String(decoding: try fixture.keychain.read(key: KeychainKey.user("user-a", "refreshToken")), as: UTF8.self), "refresh-user-a")
     }
 
+    /// Codex finding: switching cancelled A's token refresh, so a refresh token the server had
+    /// already rotated was lost and A needed a new sign-in. The refresh now completes, saves
+    /// A's tokens under A, and leaves B's session alone.
+    func testRefreshFinishingAfterASwitch_savesTheRotatedTokenForItsAccount() async throws {
+        let fixture = try await makeTwoAccounts()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        fixture.api.refreshHook = { for await _ in gate { break } }
+        fixture.api.refreshResponse = "new-access-a"
+        fixture.api.rotatedRefreshToken = "rotated-refresh-a"
+
+        let refresh = Task { try await fixture.auth.refreshSessionToken() }
+        var spins = 0
+        while await fixture.api.refreshCallCount == 0, spins < 500 { spins += 1; await Task.yield() }
+        let started = await fixture.api.refreshCallCount
+        XCTAssertEqual(started, 1, "the refresh request must be in flight before switching")
+
+        try await fixture.auth.switchAccount(to: "user-b")
+        release.yield(())
+        release.finish()
+        let outcome = await refresh.result
+        if case .success = outcome { XCTFail("the refresh belongs to an account that is no longer active") }
+
+        func stored(_ id: String, _ name: String) throws -> String {
+            String(decoding: try fixture.keychain.read(key: KeychainKey.user(id, name)), as: UTF8.self)
+        }
+        XCTAssertEqual(try stored("user-a", "refreshToken"), "rotated-refresh-a", "A's rotated token must be kept")
+        XCTAssertEqual(try stored("user-a", "accessToken"), "new-access-a")
+        XCTAssertEqual(try stored("user-b", "refreshToken"), "refresh-user-b", "B's session is untouched")
+        XCTAssertEqual(try stored("user-b", "accessToken"), "token-user-b")
+        XCTAssertEqual(fixture.auth.activeAccountID, "user-b")
+        XCTAssertNil(fixture.api.storedAccessToken, "B is locked: A's new token must not be installed")
+    }
+
+    func testRefreshFinishingAfterSignOut_dropsTheTokens() async throws {
+        let fixture = try await makeTwoAccounts()
+        try await fixture.auth.switchAccount(to: "user-b")
+        await fixture.crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 1, count: 32), macKey: Data(repeating: 2, count: 32)))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        fixture.api.refreshHook = { for await _ in gate { break } }
+        fixture.api.rotatedRefreshToken = "rotated-refresh-b"
+
+        let refresh = Task { try await fixture.auth.refreshSessionToken() }
+        var spins = 0
+        while await fixture.api.refreshCallCount == 0, spins < 500 { spins += 1; await Task.yield() }
+        try await fixture.auth.switchAccount(to: "user-a")
+        try await fixture.auth.signOut(accountID: "user-b")
+        release.yield(())
+        release.finish()
+        _ = await refresh.result
+        XCTAssertThrowsError(try fixture.keychain.read(key: KeychainKey.user("user-b", "refreshToken")),
+                             "a signed-out account's rotated token is not written back")
+    }
+
     func testSwitching_toAnUnknownAccountFails() async throws {
         let fixture = try await makeTwoAccounts()
         do {

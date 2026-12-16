@@ -180,7 +180,12 @@ struct NativeDetailSection<Content: View>: View {
             content
         } header: {
             if let title, !title.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text(title).accessibilityAddTraits(.isHeader)
+                // Explicit style: the Form shrinks the first header that follows another
+                // header (the item title), so the sections would not match.
+                Text(title)
+                    .font(Typography.sectionHeader.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(AccessibilityID.Detail.cardHeader(title))
             }
         }

@@ -565,9 +565,11 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
 
     private var tokenRefreshTask: Task<Void, Error>?
     private var tokenRefreshID: UUID?
-    /// A rotated refresh token that the keychain refused to store. The server has already
-    /// invalidated the stored one, so using that again would sign the user out.
-    private var unsavedRefreshToken: (userId: String, token: String)?
+    /// The account whose refresh `tokenRefreshTask` runs; it may no longer be active.
+    private var tokenRefreshAccount: String?
+    /// Rotated refresh tokens that the keychain refused to store, per account. The server has
+    /// already invalidated the stored one, so using that again would sign the account out.
+    private var unsavedRefreshTokens: [String: String] = [:]
 
     /// The refresh behind every authenticated request (see `PrizmAPIClientImpl`). Runs only for
     /// the unlocked session that sent the rejected request.
@@ -592,41 +594,56 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         let generation = await crypto.sessionGeneration
         // No suspension from here until the task is stored: a second refresh must neither start
         // in parallel nor use a refresh token that the first one already rotated.
-        if let tokenRefreshTask { return try await Self.awaitShared(tokenRefreshTask) }
+        // A refresh still running for an account that is no longer active (an account switch
+        // does not cancel it) finishes first; one for the active account is shared.
+        while let running = tokenRefreshTask {
+            if tokenRefreshAccount == (try? readString(key: KeychainKey.activeUserId)) {
+                return try await Self.awaitShared(running)
+            }
+            _ = try? await Self.awaitShared(running)
+            try Task.checkCancellation()
+        }
         guard let userId = try? readString(key: KeychainKey.activeUserId),
-              let refreshToken = unsavedRefreshToken.flatMap({ $0.userId == userId ? $0.token : nil })
+              let refreshToken = unsavedRefreshTokens[userId]
                 ?? (try? readString(key: KeychainKey.user(userId, "refreshToken"))) else {
             throw SyncError.networkUnavailable
         }
-        if unsavedRefreshToken == nil, let rejected, let current = try? readString(key: KeychainKey.user(userId, "accessToken")), current != rejected {
+        if unsavedRefreshTokens[userId] == nil, let rejected, let current = try? readString(key: KeychainKey.user(userId, "accessToken")), current != rejected {
             return await restoreAPIAccessToken()
         }
         let lockGeneration = unlockGeneration
         let id = UUID()
         let task = Task { [self] in
             defer {
-                if tokenRefreshID == id { tokenRefreshTask = nil; tokenRefreshID = nil }
+                if tokenRefreshID == id { tokenRefreshTask = nil; tokenRefreshID = nil; tokenRefreshAccount = nil }
             }
             do {
                 let tokens = try await apiClient.refreshAccessToken(refreshToken: refreshToken)
-                guard (try? readString(key: KeychainKey.activeUserId)) == userId else {
-                    // Signed out or switched account meanwhile. The API client already holds the
-                    // old account's token in memory; put back the current session's token.
+                // The server may already have rotated the refresh token: keep it for this
+                // account even after a switch, or returning to it would need a new sign-in.
+                // A signed-out account is gone from the list; its tokens are dropped.
+                guard accountRegistry.accountIDs().contains(userId) else {
                     await restoreAPIAccessToken()
                     throw SyncError.sessionChanged
                 }
                 // Persist the rotated refresh token first, even after a lock: the session
                 // (and its Keychain tokens) survives lock/unlock.
                 let rotated = tokens.refreshToken ?? refreshToken
-                unsavedRefreshToken = (userId, rotated)
+                unsavedRefreshTokens[userId] = rotated
                 do {
                     try writeString(rotated, key: KeychainKey.user(userId, "refreshToken"))
                     try writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
-                    unsavedRefreshToken = nil
+                    unsavedRefreshTokens[userId] = nil
                 } catch {
                     // The API client already uses the new access token, so the request goes on.
                     // The next refresh uses the token kept in memory and stores its successor.
                     logger.error("Rotated session tokens could not be stored; kept in memory")
+                }
+                guard (try? readString(key: KeychainKey.activeUserId)) == userId else {
+                    // Switched account meanwhile: the API client received this account's new
+                    // token; put back the active session's token (none while it is locked).
+                    await restoreAPIAccessToken()
+                    throw SyncError.sessionChanged
                 }
                 // The vault locked while the request was in flight. Still locked: hold no token.
                 // Unlocked again: replace the old token that the unlock restored.
@@ -644,6 +661,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         }
         tokenRefreshTask = task
         tokenRefreshID = id
+        tokenRefreshAccount = userId
         try await Self.awaitShared(task)
     }
 
@@ -700,10 +718,15 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         unlockGeneration &+= 1
         await crypto.lockVault()
         await onVaultLocked?()
-        tokenRefreshTask?.cancel()
-        _ = await tokenRefreshTask?.result
+        // Only this account's refresh is cancelled; another account's may still be saving
+        // that account's rotated token.
+        let refreshing = tokenRefreshAccount
+        if refreshing == nil || refreshing == (loadedUserId ?? accountRegistry.activeID()) {
+            tokenRefreshTask?.cancel()
+            _ = await tokenRefreshTask?.result
+        }
         logger.info("Signing out — clearing session data")
-        unsavedRefreshToken = nil
+        if let id = loadedUserId ?? accountRegistry.activeID() { unsavedRefreshTokens[id] = nil }
         isAddingAccount = false
         addingFromAccountID = nil
         // Prefer the loaded identity: sign-out should not need a credential read. Launch
@@ -1091,7 +1114,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             throw AuthError.invalidCredentials
         }
         logger.info("Session finalized for user \(userId, privacy: .private)")
-        unsavedRefreshToken = nil
+        unsavedRefreshTokens[userId] = nil
 
         let previousID = try? readString(key: KeychainKey.activeUserId)
         let knownAccounts = accountRegistry.accountIDs()
@@ -1349,8 +1372,8 @@ extension AuthRepositoryImpl: AccountDirectory {
         isAddingAccount = false
         addingFromAccountID = nil
         guard id != accountRegistry.activeID() else { return }
-        tokenRefreshTask?.cancel()
-        unsavedRefreshToken = nil
+        // A refresh in flight for the previous account is not cancelled: it saves that
+        // account's rotated token and does not touch the new session (see refreshSessionToken).
         await lockVault()
         try writeString(id, key: KeychainKey.activeUserId)
         serverEnvironment = target.serverEnvironment
@@ -1365,7 +1388,6 @@ extension AuthRepositoryImpl: AccountDirectory {
         if pendingTwoFactor != nil { cancelTwoFactor() }
         if !isAddingAccount { addingFromAccountID = accountRegistry.activeID() }
         isAddingAccount = true
-        tokenRefreshTask?.cancel()
         await lockVault()
         logger.info("Adding an account")
     }
@@ -1414,6 +1436,7 @@ extension AuthRepositoryImpl: AccountDirectory {
         do { try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(accountID)) }
         catch { failure = failure ?? error }
         failure = removeAccountEntries(accountID) ?? failure
+        unsavedRefreshTokens[accountID] = nil
         loadedAccountIDs = accountRegistry.accountIDs()
         logger.info("Signed out an inactive account")
         await onAccountChanged?()
