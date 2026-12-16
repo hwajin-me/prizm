@@ -283,4 +283,10 @@ final class SecretClipboardPolicyTests: XCTestCase {
         settings.clearClipboardAutomatically = false
         XCTAssertFalse(SecretClipboardPolicy(settings: settings).clearsAutomatically)
     }
+
+    /// Fix: 1.0.0 crashed at launch with a stored account, because the settings were applied
+    /// from `PrizmApp.init()`, before the application object exists.
+    @MainActor func testApplyingSettingsBeforeTheApplicationExistsDoesNotCrash() {
+        AppVisibilityController.apply(AppSettings(appearance: .dark), app: nil, isRunningTests: false)
+    }
 }

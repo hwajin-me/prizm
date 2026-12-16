@@ -134,9 +134,16 @@ final class AppVisibilityController: NSObject, NSApplicationDelegate, Observable
     private static var lastLoginPreference: Bool?
     private static var lastSettings: AppSettings?
 
-    static func apply(_ settings: AppSettings) {
-        guard !AppContainer.isRunningTests else { return }
+    /// Applies Dock, login item and light/dark choices.
+    ///
+    /// `app` is nil while `PrizmApp.init()` runs: SwiftUI creates the application object after
+    /// it, but mirroring a stored account already changes the settings there. Nothing is lost,
+    /// because `applicationDidFinishLaunching` applies the current settings again.
+    static func apply(_ settings: AppSettings, app: NSApplication? = NSApp,
+                      isRunningTests: Bool = AppContainer.isRunningTests) {
+        guard !isRunningTests else { return }
         lastSettings = settings
+        guard let app else { return }
         // App-wide appearance covers every window, including Settings, About and the menu
         // bar panel. `preferredColorScheme(nil)` alone does not revert a window to System.
         let appearance: NSAppearance? = switch settings.appearance {
@@ -144,7 +151,7 @@ final class AppVisibilityController: NSObject, NSApplicationDelegate, Observable
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         }
-        if NSApp.appearance?.name != appearance?.name { NSApp.appearance = appearance }
+        if app.appearance?.name != appearance?.name { app.appearance = appearance }
         if lastLoginPreference != settings.launchAtLogin {
             let consented = AppDefaults.store.bool(forKey: "local.loginConsent")
             let action = AppVisibilityPolicy.loginItemAction(wanted: settings.launchAtLogin, consented: consented,
