@@ -149,12 +149,21 @@ struct NativeEmptyState: View {
 struct BottomActionBar: View {
     let primaryTitle: String
     var enabled = true
+    /// The primary action is running (e.g. "Saving…"): a spinner beside the buttons shows the
+    /// wait is work in progress, not a frozen window.
+    var busy = false
     let cancel: () -> Void
     let perform: () -> Void
     var body: some View {
         GlassEffectContainer(spacing: Spacing.headerGap) {
             HStack(spacing: Spacing.headerGap) {
                 Spacer()
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        // The button title already says what is happening; VoiceOver hears it there.
+                        .accessibilityHidden(true)
+                }
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                     .modifier(FloatingActionStyle())
                 Button(primaryTitle, action: perform).keyboardShortcut(.defaultAction)

@@ -48,7 +48,7 @@ struct ShareItemSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            Text("Share \u{201C}\(item.name)\u{201D}").font(Typography.sectionHeader).accessibilityAddTraits(.isHeader)
+            Text("Move \u{201C}\(item.name)\u{201D} to Organization").font(Typography.sectionHeader).accessibilityAddTraits(.isHeader)
             if eligibleOrganizations.isEmpty {
                 InlineNotice(message: "None of your organizations lets you add items. Ask an organization admin for a role that can manage collections.")
             } else {
@@ -68,7 +68,7 @@ struct ShareItemSheet: View {
                                     get: { selected.contains(collection.id) },
                                     set: { if $0 { selected.insert(collection.id) } else { selected.remove(collection.id) } }
                                 ))
-                                .accessibilityLabel("Share in collection \(collection.name)")
+                                .accessibilityLabel("Add to collection \(collection.name)")
                             }
                         }
                     }
@@ -78,13 +78,13 @@ struct ShareItemSheet: View {
                 summary
             }
             if legacyAttachmentCount > 0 {
-                InlineNotice(message: "\(legacyAttachmentCount) attachment(s) use an older format. If sharing is refused, save them to disk, delete them from the item, share it, then attach them again.")
+                InlineNotice(message: "\(legacyAttachmentCount) attachment(s) use an older format. If the move is refused, save them to disk, delete them from the item, move it, then attach them again.")
             }
             if let error { InlineNotice(message: error, isError: true) }
             if busy {
                 HStack(spacing: Spacing.headerGap) {
                     ProgressView().controlSize(.small)
-                    Text("Sharing…").font(Typography.progressLabel)
+                    Text("Moving…").font(Typography.progressLabel)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -95,7 +95,7 @@ struct ShareItemSheet: View {
                 } else {
                     Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                     Spacer()
-                    Button("Share") { share() }
+                    Button("Move") { share() }
                         .keyboardShortcut(.defaultAction)
                         .disabled(readOnly || busy || organizationId.isEmpty || selected.isEmpty)
                         .vaultMutationControl()

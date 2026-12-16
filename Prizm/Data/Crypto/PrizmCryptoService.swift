@@ -347,16 +347,55 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
 
     // MARK: - decryptList
 
+    /// Ciphers decrypted between cancellation checks. Small enough that a lock or account
+    /// switch during a 10,000-item unlock stops within milliseconds; large enough that the
+    /// checks and yields cost nothing measurable next to AES-CBC + HMAC per field.
+    static let decryptChunkSize = 256
+
+    #if DEBUG
+    /// Test seam: runs at every chunk boundary, in the decrypting task, before its checks.
+    private var chunkBoundaryHook: (@Sendable (_ index: Int) async -> Void)?
+    func setChunkBoundaryHookForTesting(_ hook: (@Sendable (_ index: Int) async -> Void)?) { chunkBoundaryHook = hook }
+    #endif
+
+    /// Decrypts the personal ciphers of a sync. Organization ciphers are skipped (they use
+    /// organization keys, decrypted elsewhere).
+    ///
+    /// - Security goal: a vault the user locks, or leaves by switching accounts, must not
+    ///   finish decrypting afterwards. Every `decryptChunkSize` ciphers this checks for task
+    ///   cancellation, then yields the actor so `lockVault()` and other crypto calls are not
+    ///   queued behind a large vault, then checks that the session is still the one it started
+    ///   in. A cancelled task or a changed session throws `CancellationError`: the work is
+    ///   obsolete, not failed, and callers must not show it as a decryption error.
+    /// - Algorithm: unchanged (`CipherMapper`, AES-256-CBC + HMAC-SHA256 per EncString).
+    /// - Not done: the local copy of the keys cannot be zeroed when a lock happens during a
+    ///   yield (see `lockVault()`); it is dropped when this call returns.
     func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data]) {
         guard let vaultKeys = keys else {
             throw PrizmCryptoServiceError.vaultLocked
         }
+        let session = sessionGeneration
+        try Task.checkCancellation()
         logger.info("decryptList: starting with \(ciphers.count) ciphers")
         let mapper = CipherMapper()
         var items: [VaultItem] = []
         var cipherKeyMap: [String: Data] = [:]
         var failedCount = 0
         for (index, cipher) in ciphers.enumerated() {
+            if index > 0, index.isMultiple(of: Self.decryptChunkSize) {
+                #if DEBUG
+                await chunkBoundaryHook?(index)
+                #endif
+                try Task.checkCancellation()
+                // Actor re-entrancy is the point here: while suspended, lockVault() or
+                // unlockWith(keys:) may run, so the session is checked again afterwards.
+                await Task.yield()
+                guard sessionGeneration == session, keys != nil else {
+                    logger.info("decryptList: stopped at \(index, privacy: .public) — the vault was locked or changed")
+                    throw CancellationError()
+                }
+                try Task.checkCancellation()
+            }
             if cipher.organizationId != nil {
                 if DebugConfig.isEnabled {
                     logger.debug("[debug] cipher[\(index, privacy: .public)] skipped — organizationId present")

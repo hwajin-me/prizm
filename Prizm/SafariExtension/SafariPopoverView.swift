@@ -71,7 +71,15 @@ struct SafariPopoverView: View {
                 Button("Open Extension Settings") { model.openExtensionSettings() }
             }
         case .needsReload:
-            message("Reload this page so Prizm can see its forms. Pages that were open before you allowed Prizm need one reload.", systemImage: "arrow.clockwise")
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                message("Reload this page so Prizm can see its forms. Pages that were open before you allowed Prizm need one reload.", systemImage: "arrow.clockwise")
+                if let notice = model.notice {
+                    message(notice.text, systemImage: notice.isError ? "exclamationmark.triangle" : "info.circle", isError: notice.isError)
+                }
+                Button("Reload Page") { model.perform { await $0.reloadPage() } }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityHint("Reloads this page in Safari and closes the Prizm popover.")
+            }
         case .locked:
             stateWithApp("Prizm is locked. Unlock it; this list refreshes by itself.", systemImage: "lock")
         case .busy:

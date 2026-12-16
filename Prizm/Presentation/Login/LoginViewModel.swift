@@ -115,6 +115,12 @@ final class LoginViewModel: ObservableObject {
                 logger.error("Sign-in failed: \(err.localizedDescription, privacy: .public)")
                 errorMessage = err.errorDescription
                 flowState    = .login
+            } catch is CancellationError {
+                // Abandoned (lock, sign-out, or the vault changed while it was decrypting):
+                // not a failure to show. The form stays usable for another attempt.
+                guard attempt == generation, !Task.isCancelled else { return }
+                logger.info("Sign-in was cancelled")
+                flowState = .login
             } catch {
                 guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("Sign-in failed: \(error.localizedDescription, privacy: .public)")
@@ -147,6 +153,12 @@ final class LoginViewModel: ObservableObject {
                 logger.error("TOTP submission failed: \(err.localizedDescription, privacy: .public)")
                 errorMessage = err.errorDescription
                 flowState    = .totpPrompt
+            } catch is CancellationError {
+                // As for sign-in: cancelled, not failed. The session's keys were dropped by the
+                // lock that cancelled it, so the form starts over.
+                guard attempt == generation, !Task.isCancelled else { return }
+                logger.info("Two-step sign-in was cancelled")
+                flowState = .login
             } catch {
                 guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("TOTP submission failed: \(error.localizedDescription, privacy: .public)")

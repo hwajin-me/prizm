@@ -107,6 +107,16 @@ final class SafariAppChannel: SafariFrameChannel {
                            wait: window, expected: min(max(expected, 1), SafariPageMessage.maxFrames + 1))
     }
 
+    func reload(_ tab: SafariTabID) async throws {
+        guard let object = self.tab(tab), let page = await object.activePage() else {
+            throw SafariPageChannelError.noPage
+        }
+        // The page read before the reload is about to be replaced; a later snapshot request
+        // must ask Safari for the new one.
+        recent[tab] = nil
+        page.reload()
+    }
+
     func events() -> AsyncStream<SafariPageEvent> {
         let key = UUID()
         return AsyncStream { continuation in

@@ -127,8 +127,9 @@ struct VaultFileImportUseCaseImpl: ImportVaultFileUseCase {
 /// Security goal: by default the file is Bitwarden's password-protected export (see
 /// `PasswordProtectedExportCrypto`); plaintext JSON is written only when the user picked it behind
 /// a warning. Plaintext never reaches a temporary file: the encrypted export is written atomically
-/// (its temporary file holds ciphertext), the plain one in place into a file created 0600 first,
-/// and a failed plain write removes what it wrote. Organization items stay with the organization,
+/// (its temporary file holds ciphertext), the plain one in place into a file narrowed to 0600 first,
+/// and a failed plain write removes only what it wrote. A cancelled export, or one whose vault was
+/// locked or switched while the file was prepared, writes nothing. Organization items stay with the organization,
 /// as in Bitwarden's personal export; items in the trash are not exported. Nothing is logged but
 /// the format and counts.
 @MainActor
@@ -162,47 +163,96 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
         guard !personal.isEmpty else { throw VaultFileExportError.nothingToExport }
         let crypto = crypto
         let kdf = kdf
-        var summary: VaultExportSummary
+        let preparing = Task.detached(priority: .userInitiated) {
+            try Self.prepare(items: personal, folders: folders, format: format, password: password, kdf: kdf, crypto: crypto)
+        }
+        var prepared: PreparedExport
         do {
-            summary = try await Task.detached(priority: .userInitiated) {
-                try Self.write(items: personal, folders: folders, to: destination, format: format,
-                               password: password, kdf: kdf, crypto: crypto)
-            }.value
+            // A detached task does not inherit cancellation. Forward it, so a cancelled export stops
+            // at the preparation's next check instead of running on in the background.
+            prepared = try await withTaskCancellationHandler {
+                try await preparing.value
+            } onCancel: {
+                preparing.cancel()
+            }
         } catch let error as VaultFileExportError {
             logger.error("Vault export failed: \(String(describing: error), privacy: .public)")
             throw error
         }
+        defer { prepared.bytes.wipe() }
+        // Last gate before the disk, on this actor: the export must still be wanted, and the vault
+        // must still be the session whose master password was re-verified. A lock or account switch
+        // while the file was prepared leaves nothing behind.
+        try Task.checkCancellation()
+        guard generation == (await vault.sessionGeneration) else {
+            logger.error("Vault export stopped: the vault was locked while the file was prepared")
+            throw VaultError.vaultLocked
+        }
+        do {
+            // The disk work runs off the main actor so a large file or a slow, removable destination
+            // never freezes the window. Deliberately not interrupted: a lock or cancel that arrives
+            // during the write lets this one write, already authorised by the check above, finish,
+            // rather than leave a half-written file; its bytes are the ones checked for this session.
+            try await Self.write(prepared, to: destination)
+        } catch let error as VaultFileExportError {
+            logger.error("Vault export failed: \(String(describing: error), privacy: .public)")
+            throw error
+        }
+        var summary = prepared.summary
         summary.skippedOrganizationItems = current.count - personal.count
         logger.info("Vault exported (\(format == .plainJSON ? "plain" : "protected", privacy: .public), \(summary.exportedItems) items)")
         return summary
     }
 
-    nonisolated static func write(items: [VaultItem], folders: [Folder], to destination: URL, format: VaultExportFormat,
-                                  password: Data?, kdf: KdfParams, crypto: any PrizmCryptoService) throws -> VaultExportSummary {
+    /// The file's bytes, ready to write: ciphertext, or plain JSON when that format was chosen.
+    nonisolated struct PreparedExport {
+        var bytes: Data
+        var summary: VaultExportSummary
+        let format: VaultExportFormat
+    }
+
+    /// Serializes and, for the protected format, encrypts. Checks for cancellation between the
+    /// steps; the KDF itself cannot be interrupted, so the check follows it directly.
+    nonisolated static func prepare(items: [VaultItem], folders: [Folder], format: VaultExportFormat,
+                                    password: Data?, kdf: KdfParams, crypto: any PrizmCryptoService) throws -> PreparedExport {
         let (object, summary) = BitwardenExportMapper.export(items: items, folders: folders)
+        try Task.checkCancellation()
         var plain: Data
         do {
             plain = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         } catch {
             throw VaultFileExportError.writeFailed
         }
-        defer { plain.wipe() }
-        let scoped = destination.startAccessingSecurityScopedResource()
-        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
         switch format {
+        case .plainJSON:
+            do { try Task.checkCancellation() } catch {
+                plain.wipe()
+                throw error
+            }
+            return PreparedExport(bytes: plain, summary: summary, format: format)
         case .passwordProtectedJSON:
+            defer { plain.wipe() }
             guard let password, !password.isEmpty else { throw VaultFileExportError.passwordRequired }
+            try Task.checkCancellation()
             let sealed: Data
             do {
                 sealed = try crypto.sealPasswordProtectedExport(plain, password: password, kdf: kdf)
             } catch {
                 throw VaultFileExportError.writeFailed
             }
-            try writeCiphertext(sealed, to: destination)
-        case .plainJSON:
-            try writePlaintext(plain, to: destination)
+            try Task.checkCancellation()
+            return PreparedExport(bytes: sealed, summary: summary, format: format)
         }
-        return summary
+    }
+
+    @concurrent
+    nonisolated static func write(_ export: PreparedExport, to destination: URL) async throws {
+        let scoped = destination.startAccessingSecurityScopedResource()
+        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+        switch export.format {
+        case .passwordProtectedJSON: try writeCiphertext(export.bytes, to: destination)
+        case .plainJSON: try writePlaintext(export.bytes, to: destination)
+        }
     }
 
     /// Atomic: a temporary file, then a rename. Safe because the bytes are already encrypted.
@@ -215,19 +265,26 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
         }
     }
 
-    /// In place, never through a temporary copy: the file is made (or narrowed to) 0600 before
-    /// any plaintext goes in, and removed again if the write fails part-way.
+    /// In place, never through a temporary copy: the file is narrowed to 0600 through its open
+    /// descriptor before any plaintext goes in. On failure, only a file this export created or
+    /// already emptied is removed; a destination it could not open (a folder, a locked file) is
+    /// still the user's and stays as it was.
     nonisolated private static func writePlaintext(_ data: Data, to url: URL) throws {
         let files = FileManager.default
+        var created = false
+        var truncated = false
         do {
-            if files.fileExists(atPath: url.path) {
-                try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            } else if !files.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) {
-                throw VaultFileExportError.writeFailed
+            if !files.fileExists(atPath: url.path) {
+                guard files.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                    throw VaultFileExportError.writeFailed
+                }
+                created = true
             }
             let handle = try FileHandle(forWritingTo: url)
             do {
+                guard fchmod(handle.fileDescriptor, 0o600) == 0 else { throw VaultFileExportError.writeFailed }
                 try handle.truncate(atOffset: 0)
+                truncated = true
                 try handle.write(contentsOf: data)
                 try handle.synchronize()
                 try handle.close()
@@ -237,7 +294,7 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
                 throw error
             }
         } catch {
-            if files.fileExists(atPath: url.path) {
+            if created || truncated {
                 do { try files.removeItem(at: url) } catch {
                     Logger(subsystem: "com.prizm", category: "VaultFileExport")
                         .error("A partly written plain export could not be removed")

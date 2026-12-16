@@ -203,7 +203,8 @@ nonisolated enum CSVVaultFileMapper {
             }
             return nil
         }
-        /// Untrimmed, for notes and multi-line values.
+        /// Untrimmed, for secrets, usernames, notes and multi-line values: a username or password
+        /// may begin or end with spaces, and trimming would change the credential itself.
         func raw(_ candidates: String...) -> String? {
             for candidate in candidates {
                 if let index = columns.names.firstIndex(of: candidate), index < fields.count, !fields[index].isEmpty {
@@ -239,7 +240,7 @@ nonisolated enum CSVVaultFileMapper {
         case "login":
             let uris = (row.raw("login_uri") ?? "").split(whereSeparator: { $0 == "," || $0.isNewline })
                 .compactMap { trimmed(String($0)) }.map { LoginURI(uri: $0, matchType: nil) }
-            let username = row.value("login_username")
+            let username = row.raw("login_username")
             let password = row.raw("login_password")
             let totp = row.value("login_totp")
             guard name != nil || notes != nil || !fields.isEmpty || !uris.isEmpty || username != nil
@@ -258,14 +259,14 @@ nonisolated enum CSVVaultFileMapper {
 
     private static func browserRow(_ row: Row) -> Result<(DraftVaultItem, String?), RowProblem> {
         let url = row.value("url", "login_uri", "website", "uri")
-        let username = row.value("username", "login_username", "user name", "login")
+        let username = row.raw("username", "login_username", "user name", "login")
         let password = row.raw("password", "login_password")
         let notes = row.raw("note", "notes", "comments", "extra")
         let totp = row.value("otpauth", "totp", "login_totp", "otp")
         guard url != nil || username != nil || password != nil || notes != nil || totp != nil else {
             return .failure(.nothingToImport)
         }
-        let name = row.value("name", "title") ?? url.flatMap { host($0) } ?? username ?? "Untitled"
+        let name = row.value("name", "title") ?? url.flatMap { host($0) } ?? username.flatMap { trimmed($0) } ?? "Untitled"
         let content = ItemContent.login(LoginContent(username: username, password: password,
             uris: url.map { [LoginURI(uri: $0, matchType: nil)] } ?? [], totp: totp, notes: notes, customFields: []))
         return .success((draft(name: name, content: content, favorite: false, reprompt: 0), row.value("folder", "group")))

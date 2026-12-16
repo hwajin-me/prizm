@@ -36,6 +36,12 @@ protocol SafariPageChannel: AnyObject {
     /// when the message is dispatched; pass nil only for requests that carry no values.
     func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
               expectedOrigin: String?, timeout: Duration) async throws -> [String: SafariJSON]
+    /// Asks Safari to reload the tab's current top-level page (`SFSafariPage.reload()`).
+    /// Unlike `send`, this needs no content script: a page opened before Prizm was allowed has
+    /// none, and only Safari can reload it so the script loads with the new page. Throws
+    /// `SafariPageChannelError.noPage` when the tab or its page is gone. Safari reports nothing
+    /// after accepting the request, so success means "asked", not "finished loading".
+    func reload(_ tab: SafariTabID) async throws
     /// Navigation, tab and window changes, as far as Safari reports them. Each call returns a
     /// new stream; it ends when the caller stops iterating or the channel is torn down.
     func events() -> AsyncStream<SafariPageEvent>

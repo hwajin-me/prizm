@@ -139,7 +139,10 @@ struct VaultBrowserView: View {
                 onBulkTrash:    { ids in Task { await viewModel.moveToTrash(ids: ids) } },
                 onMoveToFolder: { ids, folderId in viewModel.moveItemsToFolder(itemIds: ids, folderId: folderId) },
                 onEscape:       { if !viewModel.searchQuery.isEmpty { clearSearch() } },
-                includeConcealed: $viewModel.includeConcealedInSearch
+                includeConcealed: $viewModel.includeConcealedInSearch,
+                scopeTitle:     viewModel.searchScopeTitle,
+                onSearchAllItems: { viewModel.searchAllItems() },
+                createActions:  emptyCreateActions
             )
         }
     }
@@ -238,6 +241,28 @@ struct VaultBrowserView: View {
                 Label("Import from Google Authenticator…", systemImage: "square.and.arrow.down").labelStyle(.titleAndIcon)
             }
             .help("Import accounts from a Google Authenticator export")
+        }
+    }
+
+    /// What an empty category offers: its own kind ("New Card"), or every type for mixed lists
+    /// (All Items, Favorites, folders, collections, tags). Nothing while read-only.
+    private var emptyCreateActions: [ItemListCreateAction] {
+        guard !viewModel.isReadOnly else { return [] }
+        let create = { (type: ItemType) in
+            ItemListCreateAction(title: "New \(type.displayName)", symbol: type.sfSymbol) {
+                viewModel.createTemplate = nil
+                viewModel.createItemType = type
+            }
+        }
+        switch viewModel.sidebarSelection {
+        case .type(let type):
+            return [create(type)]
+        case .template(let template):
+            return [ItemListCreateAction(title: "New \(template.title)", symbol: template.symbol) { createFromTemplate(template) }]
+        case .allItems, .favorites, .folder, .collection, .organization, .tag:
+            return ItemType.allCases.map(create)
+        case .trash, .verificationCodes, .securityCheck, .newFolder, .newCollection:
+            return []
         }
     }
 
@@ -627,11 +652,11 @@ struct VaultBrowserView: View {
                     .vaultMutationControl()
                 }
             } else {
-                // Share and Favorite form one glass group; Edit is the prominent trailing action.
+                // Move to Organization and Favorite form one glass group; Edit is the prominent trailing action.
                 ToolbarItemGroup(placement: .primaryAction) {
                     if item.organizationId == nil {
-                        Button("Share…", systemImage: "person.2") { sharingItem = item }
-                            .help(viewModel.organizations.isEmpty ? "Join an organization to share items" : "Share to an organization")
+                        Button(VaultMenuAction.share.rawValue, systemImage: "person.2") { sharingItem = item }
+                            .help(viewModel.organizations.isEmpty ? "Join an organization to move items into it" : "Move this item into an organization")
                             .disabled(viewModel.organizations.isEmpty)
                             .vaultMutationControl()
                     }

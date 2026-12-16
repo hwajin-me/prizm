@@ -1023,6 +1023,25 @@ final class SafariPopoverModel {
 
     func openExtensionSettings() { dependencies.openExtensionSettings() }
 
+    /// "Reload Page" in the reload-required state. That page has no Prizm script (it was open
+    /// before access was granted), so no message can reach it; Safari's own reload can, and the
+    /// script loads with the new page. The popover then closes: its contents describe the old
+    /// page. A failure stays in the popover so the user knows to reload by hand.
+    func reloadPage() async {
+        let session = self.session
+        do {
+            guard let tab else { throw SafariPageChannelError.noPage }
+            try await dependencies.channel.reload(tab)
+            guard session == self.session else { return }
+            dependencies.dismiss()
+        } catch {
+            // Only the error's type: nothing about the page goes to the log.
+            logger.error("Page reload failed: \(String(describing: type(of: error)), privacy: .public)")
+            guard session == self.session else { return }
+            notice = Notice(text: "Safari couldn’t reload this page. Reload it yourself (Command-R), then open Prizm again.", isError: true)
+        }
+    }
+
     // MARK: - Questions
 
     private func ask(_ message: String, _ choices: [String]) async -> Int? {

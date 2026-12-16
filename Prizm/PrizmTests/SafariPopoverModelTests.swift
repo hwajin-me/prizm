@@ -25,6 +25,13 @@ private final class FakePage: SafariFrameChannel {
     func window(of tab: SafariTabID) async -> SafariWindowID? { SafariWindowID(rawValue: 1) }
     func info(of tab: SafariTabID) async -> SafariPageInfo? { info }
     func events() -> AsyncStream<SafariPageEvent> { AsyncStream { $0.finish() } }
+    /// Makes `reload` fail as Safari does when the tab closed meanwhile.
+    var reloadFails = false
+    private(set) var reloads: [SafariTabID] = []
+    func reload(_ tab: SafariTabID) async throws {
+        if reloadFails { throw SafariPageChannelError.noPage }
+        reloads.append(tab)
+    }
 
     func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
               expectedOrigin: String?, timeout: Duration) async throws -> [String: SafariJSON] {
@@ -118,12 +125,13 @@ final class SafariPopoverModelTests: XCTestCase {
     private var page: FakePage!
     private var app: FakeApp!
     private var used: [String] = []
+    private var dismissals = 0
     private var clock = ContinuousClock.now
 
     private func makeModel() -> SafariPopoverModel {
         page = page ?? FakePage()
         app = app ?? FakeApp()
-        return SafariPopoverModel(.init(channel: page, app: app.client, recordUse: { [weak self] in self?.used.append($0) },
+        return SafariPopoverModel(.init(channel: page, app: app.client, dismiss: { [weak self] in self?.dismissals += 1 }, recordUse: { [weak self] in self?.used.append($0) },
                                         defaults: AppDefaults.ephemeral(), retryInterval: .seconds(3600), retryLimit: .zero,
                                         now: { [unowned self] in self.clock }))
     }
@@ -143,6 +151,39 @@ final class SafariPopoverModelTests: XCTestCase {
         let model = makeModel()
         await model.refresh()
         XCTAssertEqual(model.phase, .needsReload)
+    }
+
+    func testReloadPageReloadsTheTabAndCloses() async {
+        page = FakePage()
+        page.snapshotTimesOut = true
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .needsReload)
+        await model.reloadPage()
+        XCTAssertEqual(page.reloads, [page.tab])
+        XCTAssertEqual(dismissals, 1)
+        XCTAssertNil(model.notice)
+    }
+
+    func testFailedReloadStaysOpenAndSaysSo() async {
+        page = FakePage()
+        page.snapshotTimesOut = true
+        page.reloadFails = true
+        let model = makeModel()
+        await model.refresh()
+        await model.reloadPage()
+        XCTAssertEqual(dismissals, 0)
+        XCTAssertEqual(model.phase, .needsReload)
+        XCTAssertEqual(model.notice?.isError, true)
+    }
+
+    func testReloadBeforeAnyPageWasReadReportsIt() async {
+        page = FakePage()
+        let model = makeModel()
+        await model.reloadPage()
+        XCTAssertTrue(page.reloads.isEmpty)
+        XCTAssertEqual(dismissals, 0)
+        XCTAssertEqual(model.notice?.isError, true)
     }
 
     func testAppNotRunning() async {

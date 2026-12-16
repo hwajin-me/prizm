@@ -589,3 +589,51 @@ extension VaultBrowserViewModelGlobalSearchTests {
         XCTAssertNil(sut.currentItem(id: "2"))
     }
 }
+
+// MARK: - Selection reload and search recovery
+
+extension VaultBrowserViewModelGlobalSearchTests {
+
+    func testAFailedReloadKeepsTheSelection() async {
+        sut.itemSelection = sampleLogin
+        vault.itemDetailError = VaultError.decryptionFailed("test")
+        sut.refreshItemSelection()
+        await settle()
+        XCTAssertEqual(sut.itemSelection?.id, "1", "only a missing item is deselected")
+        let reload = await sut.reloadSelection(id: "1")
+        guard case .failed = reload else { return XCTFail("expected .failed, got \(reload)") }
+    }
+
+    func testAMissingItemReloadsAsGone() async {
+        let reload = await sut.reloadSelection(id: "missing")
+        guard case .gone = reload else { return XCTFail("expected .gone, got \(reload)") }
+    }
+
+    func testAccessModeRefreshKeepsTheSelectionWhenReadingFails() async {
+        sut.itemSelection = sampleLogin
+        vault.itemDetailError = VaultError.vaultLocked
+        await sut.refreshAccessMode()
+        XCTAssertEqual(sut.itemSelection?.id, "1")
+    }
+
+    func testSearchScopeIsNamedAndSearchAllItemsKeepsTheQuery() async {
+        sut.sidebarSelection = .type(.login)
+        sut.searchQuery = "zzz"
+        XCTAssertEqual(sut.searchScopeTitle, "Login")
+        sut.searchAllItems()
+        XCTAssertEqual(sut.sidebarSelection, .allItems)
+        XCTAssertEqual(sut.searchQuery, "zzz")
+        XCTAssertNil(sut.searchScopeTitle)
+    }
+
+    func testGlobalSearchHasNoScopeAndKeepsTheQueryWhenWidened() async {
+        sut.sidebarSelection = .favorites
+        sut.activateGlobalSearch()
+        sut.searchQuery = "git"
+        XCTAssertNil(sut.searchScopeTitle)
+        sut.searchAllItems()
+        XCTAssertFalse(sut.isGlobalSearch)
+        XCTAssertEqual(sut.searchQuery, "git")
+        XCTAssertEqual(sut.sidebarSelection, .allItems)
+    }
+}

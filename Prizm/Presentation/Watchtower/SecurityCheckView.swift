@@ -130,6 +130,13 @@ struct SecurityCheckView: View {
                 let rows = visibleRows(section.rows)
                 if !rows.isEmpty {
                     Section {
+                        // In the section, not its header: a List header is one line tall and would
+                        // cut the explanation off mid-sentence.
+                        Text(section.kind.explanation)
+                            .font(Typography.utility)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .selectionDisabled()
                         ForEach(rows) { row in
                             DeferredRow { issueRow(row) }.tag(row.id)
                         }
@@ -164,7 +171,7 @@ struct SecurityCheckView: View {
     private var summaryView: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
             Text("Security Check")
-                .font(Typography.sectionHeader)
+                .font(Typography.sectionHeader.weight(.bold))
                 .accessibilityAddTraits(.isHeader)
             if let summary = model.summary {
                 Text(headline(summary))
@@ -295,10 +302,6 @@ struct SecurityCheckView: View {
                     .help("Hide this category from Security Check")
                     .accessibilityLabel("Ignore \(section.kind.title)")
             }
-            Text(section.kind.explanation)
-                .font(Typography.utility)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(section.kind.title), \(section.rows.count) items")

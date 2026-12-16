@@ -104,7 +104,8 @@ struct ItemEditView: View {
             // Read-only freezes the form and Save; the bar's Cancel (Discard) stays enabled.
             .disabled(readOnly)
             BottomActionBar(primaryTitle: viewModel.isSaving ? "Saving…" : "Save",
-                            enabled: viewModel.canSave && !readOnly, cancel: handleDiscard, perform: viewModel.save)
+                            enabled: viewModel.canSave && !readOnly, busy: viewModel.isSaving,
+                            cancel: handleDiscard, perform: viewModel.save)
         }
         .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
                minHeight: ControlMetrics.editorMinHeight, idealHeight: ControlMetrics.editorIdealHeight)
@@ -147,6 +148,14 @@ struct ItemEditView: View {
         .onDisappear { viewModel.discard() }
         .onChange(of: viewModel.isDismissed) { _, dismissed in
             if dismissed { isPresented = false }
+        }
+        // The form is disabled while saving and errors appear above it, out of VoiceOver's
+        // focus: announce both so a save that is slow or fails is not silent.
+        .onChange(of: viewModel.isSaving) { _, saving in
+            if saving { AccessibilityNotification.Announcement("Saving").post() }
+        }
+        .onChange(of: viewModel.saveError) { _, error in
+            if let error { AccessibilityNotification.Announcement("Could not save. \(error)").post() }
         }
     }
 

@@ -31,12 +31,74 @@ struct ItemListView: View {
     var onEscape: (() -> Void)? = nil
     /// Lets search also match concealed values; nil hides the option.
     var includeConcealed: Binding<Bool>? = nil
+    /// The sidebar scope a search is limited to ("Work", "Login"); nil when it covers all items.
+    var scopeTitle: String? = nil
+    /// Widens an empty search to all items, keeping the query.
+    var onSearchAllItems: (() -> Void)? = nil
+    /// What an empty category offers to create; empty while read-only.
+    var createActions: [ItemListCreateAction] = []
 
     @Environment(\.vaultReadOnly) private var readOnly
     @AppStorage(ItemListSort.descendingKey, store: AppDefaults.store) private var sortDescending = false
     @AppStorage(ItemListSort.defaultsKey, store: AppDefaults.store) private var sortField = ItemListSort.name
     @AppStorage(ItemListFilter.defaultsKey, store: AppDefaults.store) private var filter = ItemListFilter.all
     @State private var pendingTrash: [String] = []
+
+    @ViewBuilder
+    private var emptyState: some View {
+        switch ItemListEmptyState(searchQuery: searchQuery, scopeTitle: onSearchAllItems == nil ? nil : scopeTitle,
+                                  filter: filter, canCreate: !readOnly && !createActions.isEmpty) {
+        case .noResults(let query, let scope, let activeFilter):
+            ContentUnavailableView {
+                Label("No Results", systemImage: "magnifyingglass")
+            } description: {
+                Text(ItemListEmptyState.noResultsMessage(query: query, scope: scope, filter: activeFilter))
+            } actions: {
+                // Say what limits the search and offer the way out, keeping what was typed.
+                if scope != nil, let onSearchAllItems {
+                    Button("Search All Items", action: onSearchAllItems)
+                }
+                if activeFilter != nil {
+                    Button("Show All Items") { filter = .all }
+                }
+            }
+        case .filtered(let activeFilter):
+            ContentUnavailableView {
+                Label("No Matching Items", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("Nothing here matches the filter “\(activeFilter.title)”.")
+            } actions: {
+                Button("Show All Items") { filter = .all }
+            }
+        case .empty(let canCreate):
+            ContentUnavailableView {
+                Label(emptyTitle, systemImage: "tray")
+            } description: {
+                Text(emptyMessage)
+            } actions: {
+                if canCreate { createControl }
+            }
+        }
+    }
+
+    /// One action is a button ("New Card"); several share a "New Item" menu.
+    @ViewBuilder
+    private var createControl: some View {
+        if createActions.count == 1, let only = createActions.first {
+            Button(only.title, action: only.perform)
+                .vaultMutationControl()
+        } else {
+            Menu("New Item") {
+                ForEach(createActions) { action in
+                    Button(action: action.perform) {
+                        Label(action.title, systemImage: action.symbol).labelStyle(.titleAndIcon)
+                    }
+                }
+            }
+            .fixedSize()
+            .vaultMutationControl()
+        }
+    }
 
     /// Kept for the codes list and existing tests; the list itself uses `ItemListBuilder`.
     static func groupedSections(for items: [VaultItem]) -> [(letter: String, items: [VaultItem])] {
@@ -46,23 +108,8 @@ struct ItemListView: View {
     var body: some View {
         Group {
             if sections.isEmpty {
-                if searchQuery == nil && filter != .all {
-                    ContentUnavailableView {
-                        Label("No Matching Items", systemImage: "line.3.horizontal.decrease.circle")
-                    } description: {
-                        Text("Nothing here matches the filter “\(filter.title)”.")
-                    } actions: {
-                        Button("Show All Items") { filter = .all }
-                    }
+                emptyState
                     .accessibilityIdentifier(AccessibilityID.ItemList.emptyState)
-                } else {
-                    ContentUnavailableView(
-                        searchQuery == nil ? emptyTitle : "No Results",
-                        systemImage: searchQuery == nil ? "tray" : "magnifyingglass",
-                        description: Text(searchQuery.map { "No items match “\($0)”. Narrow or widen with operators such as type:login, has:otp or is:favorite." } ?? emptyMessage)
-                    )
-                    .accessibilityIdentifier(AccessibilityID.ItemList.emptyState)
-                }
             } else {
                 list
             }
@@ -208,5 +255,46 @@ struct ItemListView: View {
             }
         }
         .disabled(ids.isEmpty)
+    }
+}
+
+// MARK: - Empty states
+
+/// Something an empty list offers to create.
+struct ItemListCreateAction: Identifiable {
+    let title: String
+    let symbol: String
+    let perform: () -> Void
+    var id: String { title }
+}
+
+/// Which empty state the list shows. Decided apart from the view so the rules are testable.
+nonisolated enum ItemListEmptyState: Equatable {
+    /// A search found nothing; `scope` and `filter` are what limited it (nil when not limited).
+    case noResults(query: String, scope: String?, filter: ItemListFilter?)
+    /// No search, but the list filter hides everything here.
+    case filtered(ItemListFilter)
+    /// Nothing in this category at all.
+    case empty(canCreate: Bool)
+
+    init(searchQuery: String?, scopeTitle: String?, filter: ItemListFilter, canCreate: Bool) {
+        let activeFilter = filter == .all ? nil : filter
+        if let searchQuery {
+            self = .noResults(query: searchQuery, scope: scopeTitle, filter: activeFilter)
+        } else if let activeFilter {
+            self = .filtered(activeFilter)
+        } else {
+            self = .empty(canCreate: canCreate)
+        }
+    }
+
+    static func noResultsMessage(query: String, scope: String?, filter: ItemListFilter?) -> String {
+        var limits: [String] = []
+        if let scope { limits.append("in “\(scope)”") }
+        if let filter { limits.append("with the filter “\(filter.title)”") }
+        guard !limits.isEmpty else {
+            return "No items match “\(query)”. Narrow or widen with operators such as type:login, has:otp or is:favorite."
+        }
+        return "No items \(limits.joined(separator: " ")) match “\(query)”."
     }
 }

@@ -13,7 +13,9 @@ nonisolated enum VaultMenuAction: String, CaseIterable {
     case favorite = "Favorite"
     case changeIcon = "Change Icon…"
     case removeIcon = "Remove Icon"
-    case share = "Share…"
+    // The case name stays `share` (Bitwarden's API term); the title says what it does: the item
+    // leaves the personal vault for an organization and cannot be moved back.
+    case share = "Move to Organization…"
     case trash = "Move to Trash"
     case restore = "Restore"
 
@@ -43,7 +45,7 @@ nonisolated enum VaultMenuAction: String, CaseIterable {
         case .favorite: "star"
         case .changeIcon: "photo"
         case .removeIcon: "photo.slash"
-        case .share: "square.and.arrow.up"
+        case .share: "person.2"
         case .trash: "trash"
         case .restore: "arrow.uturn.backward"
         }

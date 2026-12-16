@@ -121,12 +121,15 @@ private struct SettingsSplitView: View {
             .interfaceSidebar()
             .navigationSplitViewColumnWidth(SettingsMetrics.sidebarWidth)
             .scrollEdgeEffectStyle(.soft, for: .top)
+            // A settings window's sidebar is its only navigation, as in System Settings:
+            // collapsing it would hide every other pane.
+            .toolbar(removing: .sidebarToggle)
         } detail: {
             detail
                 .formStyle(.grouped)
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                .navigationTitle(navigation.pane.title)
         }
-        .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .frame(minWidth: SettingsMetrics.minWidth, idealWidth: SettingsMetrics.idealWidth,
                minHeight: SettingsMetrics.minHeight)

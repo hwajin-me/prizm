@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import os
 @testable import Prizm
 
@@ -86,6 +87,39 @@ final class FaviconLoaderTests: XCTestCase {
         await loader.setServer(nil)
         let afterSignOut = await loader.favicon(for: "github.com")
         XCTAssertNil(afterSignOut, "Nothing cached survives sign-out, and nothing is requested without a server")
+    }
+
+    // MARK: - Decoding
+
+    /// A large icon is decoded off the actor at display size only (64 px), and the loader
+    /// hands out a ready NSImage of half that in points (2x).
+    func testLargeIconIsDecodedAtDisplaySize() async throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 512, pixelsHigh: 256,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let thumbnail = try XCTUnwrap(FaviconLoader.thumbnail(png))
+        XCTAssertEqual(thumbnail.width, FaviconLoader.thumbnailPixels)
+        XCTAssertEqual(thumbnail.height, FaviconLoader.thumbnailPixels / 2)
+
+        let loader = makeLoader(body: png)
+        await loader.setServer(ServerEnvironment(base: URL(string: "https://vault.example.org")!))
+        let loaded = await loader.favicon(for: "wide.example.com")
+        let image = try XCTUnwrap(loaded)
+        XCTAssertEqual(image.size, NSSize(width: FaviconLoader.thumbnailPixels / 2, height: FaviconLoader.thumbnailPixels / 4))
+        let again = await loader.favicon(for: "wide.example.com")
+        XCTAssertTrue(again === image, "served from the cache")
+        XCTAssertEqual(requested.withLock { $0 }.count, 1)
+    }
+
+    func testUndecodableBodyIsRememberedAsMissing() async {
+        let loader = makeLoader(body: Data("not an image".utf8))
+        await loader.setServer(ServerEnvironment(base: URL(string: "https://vault.example.org")!))
+        let first = await loader.favicon(for: "broken.example.com")
+        let second = await loader.favicon(for: "broken.example.com")
+        XCTAssertNil(first)
+        XCTAssertNil(second)
+        XCTAssertEqual(requested.withLock { $0 }.count, 1, "a missing icon is not requested again")
     }
 
     // MARK: - Limits

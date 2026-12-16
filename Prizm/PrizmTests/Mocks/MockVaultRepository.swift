@@ -136,8 +136,12 @@ final class MockVaultRepository: VaultRepository {
 
     func itemCounts() async throws -> [SidebarSelection: Int] { [:] }
 
+    /// Thrown by `itemDetail` instead of a lookup, when set.
+    var itemDetailError: Error?
+
     func itemDetail(id: String) async throws -> VaultItem {
         itemDetailCallCount += 1
+        if let itemDetailError { throw itemDetailError }
         guard let item = populatedItems.first(where: { $0.id == id }) else {
             throw VaultError.itemNotFound(id)
         }

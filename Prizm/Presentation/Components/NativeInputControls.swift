@@ -39,9 +39,13 @@ struct SecretInput: View {
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 HStack {
                     Group {
-                        if revealed { TextField(title, text: $text) }
-                        else { SecureField(title, text: $text) }
-                    }.accessibilityLabel(title)
+                        // LabeledContent shows the title; a Form would draw the field's own title
+                        // as a second label beside it.
+                        if revealed { TextField(text: $text, prompt: Text(verbatim: "")) { Text(title) } }
+                        else { SecureField(text: $text, prompt: Text(verbatim: "")) { Text(title) } }
+                    }
+                    .labelsHidden()
+                    .accessibilityLabel(title)
                     Button { revealed.toggle() } label: {
                         Image(systemName: revealed ? "eye.slash" : "eye")
                     }.accessibilityLabel(ControlLabels.action(revealed ? "Hide" : "Reveal", field: title))

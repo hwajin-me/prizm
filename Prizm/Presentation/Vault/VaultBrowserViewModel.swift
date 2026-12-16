@@ -727,9 +727,9 @@ final class VaultBrowserViewModel: ObservableObject {
         guard generation == syncGeneration else { return }
         if !offline, accessMode != .refreshing, let id = itemSelection?.id {
             // Resolve the selected object from the newly refreshed store before writes resume.
-            let fresh = try? await vault.itemDetail(id: id)
+            let reload = await reloadSelection(id: id)
             guard generation == syncGeneration, itemSelection?.id == id else { return }
-            itemSelection = fresh
+            apply(reload, to: id)
         }
         guard generation == syncGeneration else { return }
         isReadOnly = accessMode != .online || offline
@@ -856,12 +856,76 @@ final class VaultBrowserViewModel: ObservableObject {
         }
     }
 
-    /// Whether a search changed the listed items. Counts and IDs first (cheap), then full
-    /// equality, which catches edits that keep the order; off the main actor.
+    /// Whether a search changed the listed items, off the main actor. Compares what identifies
+    /// a version of a row: ID and order, the dates the list sorts and groups by, and every value
+    /// a row shows or a list filter reads (`rowInputsEqual`). Comparing whole decrypted items,
+    /// passwords and history included, cost milliseconds per keystroke on 10,000 items.
     @concurrent nonisolated static func itemsDiffer(_ old: [VaultItem], _ new: [VaultItem]) async -> Bool {
         guard old.count == new.count else { return true }
-        for index in old.indices where old[index].id != new[index].id { return true }
-        return old != new
+        return zip(old, new).contains { !sameListedVersion($0, $1) }
+    }
+
+    nonisolated static func sameListedVersion(_ lhs: VaultItem, _ rhs: VaultItem) -> Bool {
+        lhs.id == rhs.id && lhs.revisionDate == rhs.revisionDate && lhs.creationDate == rhs.creationDate
+            && rowInputsEqual(lhs, rhs)
+    }
+
+    /// The inputs of `ItemListRow` and the list filters. The revision date alone is not enough:
+    /// favorite, folder and attachment changes are patched locally without a new revision
+    /// (`updateAttachments`), and a missed one would leave a wrong badge on the row.
+    nonisolated static func rowInputsEqual(_ lhs: VaultItem, _ rhs: VaultItem) -> Bool {
+        // Per-user and sharing state: favorite star, re-prompt lock, shared badge, permissions.
+        guard lhs.name == rhs.name, lhs.isFavorite == rhs.isFavorite, lhs.folderId == rhs.folderId,
+              lhs.isDeleted == rhs.isDeleted, lhs.reprompt == rhs.reprompt,
+              lhs.organizationId == rhs.organizationId, lhs.collectionIds == rhs.collectionIds,
+              // Attachment badge and the "With Attachments" filter.
+              lhs.attachments.map(\.id) == rhs.attachments.map(\.id),
+              // Custom icon, template symbol and subtitle, tags.
+              lhs.metadataFields == rhs.metadataFields
+        else { return false }
+        switch (lhs.content, rhs.content) {
+        case let (.login(a), .login(b)):
+            // Subtitle, favicon host, one-time code and passkey badges and filters.
+            return a.username == b.username && a.uris.first == b.uris.first && a.totp == b.totp
+                && a.passkeys.count == b.passkeys.count
+        case let (.card(a), .card(b)):
+            return a.number == b.number && a.brand == b.brand
+        case let (.identity(a), .identity(b)):
+            // Names, email, company and document numbers all feed the subtitle.
+            return a == b
+        case let (.secureNote(a), .secureNote(b)):
+            return a.notes == b.notes
+        case let (.sshKey(a), .sshKey(b)):
+            return a.keyFingerprint == b.keyFingerprint
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Empty list recovery
+
+    /// The sidebar scope a search is limited to, named for the empty state ("Work", "Login");
+    /// nil when the search already covers all items.
+    var searchScopeTitle: String? {
+        guard !isGlobalSearch else { return nil }
+        switch sidebarSelection {
+        case .allItems, .trash, .verificationCodes, .securityCheck, .newFolder, .newCollection: return nil
+        case .folder(let id): return folders.first { $0.id == id }?.name ?? "Folder"
+        case .collection(let id): return collections.first { $0.id == id }?.name ?? "Collection"
+        case .organization(let id): return organizations.first { $0.id == id }?.name ?? "Organization"
+        case .favorites, .type, .template, .tag: return sidebarSelection.displayName
+        }
+    }
+
+    /// "Search All Items" in an empty result: widens the search to every item and keeps the
+    /// query the user typed.
+    func searchAllItems() {
+        if isGlobalSearch {
+            // Leaving global search would clear the query; the new scope is all items anyway.
+            isGlobalSearch = false
+            previousSelection = nil
+        }
+        if sidebarSelection == .allItems { refreshItems() } else { sidebarSelection = .allItems }
     }
 
     @Published private(set) var pendingPasskeyIssues: [PendingPasskeyIssue] = []
@@ -914,16 +978,44 @@ final class VaultBrowserViewModel: ObservableObject {
         guard let currentId = itemSelection?.id else { return }
         Task { [weak self] in
             guard let self else { return }
-            do {
-                let updated = try await vault.itemDetail(id: currentId)
-                guard itemSelection?.id == currentId else { return }
-                itemSelection = updated
-            } catch {
-                // Gone after a sync or delete: never keep showing (and copying from) the old copy.
-                guard itemSelection?.id == currentId else { return }
-                logger.info("Selected item is no longer available: \(String(describing: type(of: error)), privacy: .public)")
-                itemSelection = nil
-            }
+            let reload = await reloadSelection(id: currentId)
+            guard itemSelection?.id == currentId else { return }
+            apply(reload, to: currentId)
+        }
+    }
+
+    /// What re-reading the selected item found.
+    enum SelectionReload {
+        case updated(VaultItem)
+        /// Deleted or moved away (sync, another device): the old copy must go.
+        case gone
+        /// Reading failed for another reason (decryption, a lock in progress, cancellation).
+        case failed
+    }
+
+    /// Only a missing item deselects. Any other failure keeps the selection: deselecting would
+    /// look like the item had been deleted, and the detail pane re-reads it on the next change.
+    func reloadSelection(id: String) async -> SelectionReload {
+        do {
+            return .updated(try await vault.itemDetail(id: id))
+        } catch VaultError.itemNotFound {
+            logger.info("Selected item is no longer in the vault")
+            return .gone
+        } catch is CancellationError {
+            // Replaced by a newer refresh or a lock, which handles the selection itself.
+            return .failed
+        } catch {
+            // The error type only: messages can carry item details.
+            logger.error("Could not reload the selected item, keeping it: \(String(describing: type(of: error)), privacy: .public)")
+            return .failed
+        }
+    }
+
+    private func apply(_ reload: SelectionReload, to id: String) {
+        switch reload {
+        case .updated(let item): itemSelection = item
+        case .gone: itemSelection = nil
+        case .failed: break
         }
     }
 

@@ -418,6 +418,73 @@ final class VaultFileTransferTests: XCTestCase {
         XCTAssertEqual(login(item("Mail", batch))?.customFields, login(sampleItems[0])?.customFields)
     }
 
+    func testExportStopsWithoutWritingWhenTheVaultLocksDuringPreparation() async throws {
+        let vault = populatedVault()
+        let destination = directory.appendingPathComponent("locked.json")
+        let exporter = VaultFileExportUseCaseImpl(vault: vault, crypto: PrizmCryptoServiceImpl(), kdf: fastKdf)
+        let export = Task {
+            try await exporter.execute(to: destination, format: .passwordProtectedJSON, password: Data("file pass 123".utf8))
+        }
+        // Let the export reach its background preparation, then lock.
+        await Task.yield()
+        await vault.clearVault()
+        do {
+            _ = try await export.value
+            XCTFail("A lock during the export must stop it")
+        } catch {
+            XCTAssertTrue(error is VaultError)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    func testCancelledExportWritesNothing() async throws {
+        let destination = directory.appendingPathComponent("cancelled.json")
+        let exporter = VaultFileExportUseCaseImpl(vault: populatedVault(), crypto: PrizmCryptoServiceImpl(), kdf: fastKdf)
+        let export = Task { try await exporter.execute(to: destination, format: .plainJSON, password: nil) }
+        await Task.yield()
+        export.cancel()
+        do {
+            _ = try await export.value
+            XCTFail("A cancelled export must not finish")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    func testFailedPlainExportLeavesADestinationItCouldNotOpenAlone() async throws {
+        // A folder at the chosen path cannot be opened for writing; it is still the user's.
+        let folder = directory.appendingPathComponent("Existing.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let kept = folder.appendingPathComponent("keep.txt")
+        try Data("mine".utf8).write(to: kept)
+        let before = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+        let exporter = VaultFileExportUseCaseImpl(vault: populatedVault(), crypto: PrizmCryptoServiceImpl(), kdf: fastKdf)
+        do {
+            _ = try await exporter.execute(to: folder, format: .plainJSON, password: nil)
+            XCTFail("A folder is not a file to export into")
+        } catch {
+            XCTAssertEqual(error as? VaultFileExportError, .writeFailed)
+        }
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int, before)
+        XCTAssertEqual(try Data(contentsOf: kept), Data("mine".utf8))
+    }
+
+    func testCSVUsernamesKeepTheirSpaces() throws {
+        let chrome = try CSVVaultFileMapper.batch(data: Data("""
+        name,url,username,password,note
+        A,https://a.example, bob ,pw1,
+        B,https://b.example,   ,pw2,
+        """.utf8))
+        XCTAssertEqual(login(item("A", chrome))?.username, " bob ")
+        XCTAssertEqual(login(item("B", chrome))?.username, "   ")
+        let bitwarden = try CSVVaultFileMapper.batch(data: Data("""
+        folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+        ,,login,C,,,0,https://c.example,  carol  ,pw3,
+        """.utf8))
+        XCTAssertEqual(login(item("C", bitwarden))?.username, "  carol  ")
+    }
+
     // MARK: View model
 
     func testViewModelAsksForFilePasswordAndKeepsItOutOfTheReview() async throws {

@@ -93,6 +93,13 @@ struct ItemDetailView: View {
         ItemPermissions(item: item, collections: collections)
     }
 
+    /// Width of the detail pane, for centering the bounded content column.
+    @State private var paneWidth: CGFloat = 0
+
+    private var sideMargin: CGFloat {
+        max(0, (paneWidth - ControlMetrics.detailContentMax) / 2)
+    }
+
     var body: some View {
         if let item {
             Form {
@@ -130,9 +137,10 @@ struct ItemDetailView: View {
             .id(item.id)
             .formStyle(.grouped)
             // Centered column of bounded width, so on a wide window copy and open buttons stay
-            // near their values; the outer frame keeps the pane full width.
-            .frame(maxWidth: ControlMetrics.detailContentMax)
-            .frame(maxWidth: .infinity)
+            // near their values. Margins rather than a narrower frame: the form keeps one
+            // background across the whole pane and still scrolls from its edges.
+            .contentMargins(.horizontal, sideMargin, for: .scrollContent)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
             .onChange(of: item.id) { _, _ in iconError = nil }
             .onDisappear {
                 iconError = nil

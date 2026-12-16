@@ -88,24 +88,30 @@ struct MaskedEditFieldRow: View {
             HStack(spacing: Spacing.headerGap) {
                 Group {
                 if isRevealed {
+                    // The row's LabeledContent already shows the label; inside a macOS Form a field's
+                    // own title is drawn as a second label beside the value, so it is hidden here.
                     TextField(
-                        label,
                         text: Binding(
                             get:  { value ?? "" },
                             set:  { value = $0.isEmpty ? nil : $0 }
-                        )
-                    )
+                        ),
+                        prompt: Text(verbatim: "")
+                    ) { Text(label) }
+                    .labelsHidden()
                     .accessibilityLabel(label)
                     .font(Typography.fieldValue.monospaced())
                     .textFieldStyle(.plain)
                 } else {
+                    // The row's LabeledContent already shows the label; inside a macOS Form a field's
+                    // own title is drawn as a second label beside the value, so it is hidden here.
                     SecureField(
-                        label,
                         text: Binding(
                             get:  { value ?? "" },
                             set:  { value = $0.isEmpty ? nil : $0 }
-                        )
-                    )
+                        ),
+                        prompt: Text(verbatim: "")
+                    ) { Text(label) }
+                    .labelsHidden()
                     .accessibilityLabel(label)
                     .font(Typography.fieldValue.monospaced())
                     .textFieldStyle(.plain)

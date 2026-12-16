@@ -152,10 +152,12 @@ actor FaviconLoader {
         request.timeoutInterval = 10
         request.httpShouldHandleCookies = false
         do {
-            guard let data = try await Self.download(request, session: session),
-                  let thumbnail = Self.thumbnail(data) else { return .missing }
-            let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+            // Download and decode both run off the actor, so several icons finishing together
+            // never queue their ImageIO work behind each other or behind cache lookups.
+            guard let thumbnail = try await Self.downloadThumbnail(request, session: session) else { return .missing }
             guard requestGeneration == generation, !Task.isCancelled else { return .skipped }
+            // Only wraps the already decoded bitmap (no decoding here); views draw it on main.
+            let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
             cache.setObject(image, forKey: host as NSString, cost: thumbnail.bytesPerRow * thumbnail.height)
             return .image(image)
         } catch {
@@ -187,13 +189,26 @@ actor FaviconLoader {
         return data
     }
 
-    private nonisolated static func thumbnail(_ data: Data) -> CGImage? {
+    /// Fetches and decodes on the cooperative pool, returning a bitmap ready to draw. Nil when
+    /// the answer is not an image within the limits.
+    @concurrent private static func downloadThumbnail(_ request: URLRequest, session: URLSession) async throws -> CGImage? {
+        guard let data = try await download(request, session: session) else { return nil }
+        try Task.checkCancellation()
+        return thumbnail(data)
+    }
+
+    /// Display pixels per side: a 32-point icon at 2x, the largest size a favicon is drawn.
+    static let thumbnailPixels = 64
+
+    /// Decodes only the display size (ImageIO subsamples large images while decoding) and
+    /// forces the decode now (`ShouldCacheImmediately`), so drawing on main never decodes.
+    nonisolated static func thumbnail(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
             return nil
         }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 64,
+            kCGImageSourceThumbnailMaxPixelSize: thumbnailPixels,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary)

@@ -82,6 +82,9 @@ final class FakeSafari: SafariPageChannel {
         page.onPress[element]?()
         return ["status": .string("ok"), "applied": .array([.number(Double(element))])]
     }
+    func reload(_ tab: SafariTabID) async throws {
+        guard tabsByID[tab] != nil else { throw SafariPageChannelError.noPage }
+    }
     func events() -> AsyncStream<SafariPageEvent> { AsyncStream { $0.finish() } }
 }
 

@@ -49,10 +49,10 @@ struct LoginEditForm: View {
                     }
                 }
 
+                // Form rows draw their own separators; an explicit Divider() here renders as an empty row.
                 Section("Websites & Apps") {
                     ForEach(draft.uris) { uri in
                         if let index = draft.uris.firstIndex(where: { $0.id == uri.id }) {
-                            if index > 0 { Divider() }
                             URIEditRow(
                                 uri: $draft.uris.element(index, fallback: uri),
                                 canMoveUp: index > 0,
@@ -73,7 +73,6 @@ struct LoginEditForm: View {
                             )
                         }
                     }
-                    if !draft.uris.isEmpty { Divider() }
                     Button {
                         draft.uris.append(DraftLoginURI())
                     } label: {
@@ -83,7 +82,6 @@ struct LoginEditForm: View {
                     }
                     .buttonStyle(.borderless)
                     if let preferred = LoginPreference.binding(for: $draft.customFields, configuration: FieldIntegrations.current) {
-                        Divider()
                         Toggle("Prefer on this site", isOn: preferred)
                             .font(Typography.fieldValue)
                             .help(LoginPreference.help)
