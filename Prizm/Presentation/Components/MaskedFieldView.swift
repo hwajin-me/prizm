@@ -92,6 +92,9 @@ struct MaskedFieldView: View {
             Text(effectiveDisplayValue)
                 .font(Typography.fieldValue.monospaced())
                 .textSelection(.enabled)
+                // Selectable text keeps its first accessibility value, so VoiceOver still read
+                // the dots after Reveal. A new identity makes it read what is on screen.
+                .id(effectiveDisplayValue == MaskedFieldState.maskedPlaceholder)
                 .onTapGesture { onCopy?() }
                 .accessibilityIdentifier(AccessibilityID.Masked.value(label))
             Button {

@@ -167,7 +167,7 @@ Pull requests welcome. Please open an issue first for anything significant.
 
 ## Credits
 
-Prizm began as a fork of [b0x42's Prizm](https://github.com/b0x42), which is © 2026 Benjamin (b0x42) under the MIT License. This repository is now independent of that fork; the original copyright notice and license terms are kept in [LICENSE](LICENSE).
+Prizm began as a fork of [b0x42's Prizm](https://github.com/b0x42/prizm), © 2026 Benjamin (b0x42). It is now developed independently. The original copyright notice and license (MIT with the Commons Clause) are kept in [LICENSE](LICENSE).
 
 ---
 

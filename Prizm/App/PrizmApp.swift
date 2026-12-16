@@ -395,7 +395,7 @@ final class RootViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await container.vaultRepo.populate(
-                    items: UITestFixtures.items, folders: [], organizations: [],
+                    items: UITestFixtures.items, folders: UITestFixtures.folders, organizations: [],
                     collections: [], syncedAt: Date()
                 )
                 self.transitionToVault(caller: "UITestFixtures")

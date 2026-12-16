@@ -47,7 +47,7 @@ spctl --assess --type execute "$APP" || fail "Gatekeeper rejects the app."
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION" ] || fail "The zip holds another version."
 SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
 
-echo "▸ Pushing main and creating $TAG…"
+echo "▸ Pushing main and creating ${TAG}…"
 git push origin HEAD:main
 ARGS=(--repo "$REPO" --target "$(git rev-parse HEAD)" --title "Prizm $VERSION")
 if [ -n "${NOTES_FILE:-}" ]; then ARGS+=(--notes-file "$NOTES_FILE"); else ARGS+=(--generate-notes); fi

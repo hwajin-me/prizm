@@ -100,6 +100,8 @@ struct VaultBrowserView: View {
                 },
                 onImport:      importAuthenticatorAction,
                 collections:   viewModel.collections,
+                organizations: viewModel.organizations,
+                rowCache:      viewModel.rowCache,
                 onCopy:        { viewModel.copy($0, label: "One-Time Code") }
             )
         } else if viewModel.sidebarSelection == .securityCheck, !viewModel.isGlobalSearch, let securityCheck {

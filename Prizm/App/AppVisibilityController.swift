@@ -19,10 +19,12 @@ final class AppVisibilityController: NSObject, NSApplicationDelegate, Observable
     /// True while an item editor holds changes that closing its window would discard.
     var hasUnsavedEdit: (() -> Bool)?
     private var windowObservers: [NSObjectProtocol] = []
+    private var backgroundActivity: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         isLoginLaunch = isLoginLaunch || loginEventReader()
         observeWindows()
+        stayResponsiveInBackground()
         if let settings = settingsProvider?() { Self.apply(settings) }
         if isLoginLaunch {
             // SwiftUI may already have created its default window before this event. Close it
@@ -32,6 +34,18 @@ final class AppVisibilityController: NSObject, NSApplicationDelegate, Observable
             Self.scheduleActivationPolicyRefresh()
         }
     }
+
+    /// Keeps App Nap off. With its windows covered, macOS otherwise drops Prizm to the lowest
+    /// priority and delays its timers: the Safari extension and Quick Access waited about two
+    /// seconds for an answer, and auto-lock or clearing the clipboard could run late.
+    /// Prizm idles near 0 % CPU, and the Mac may still go to sleep.
+    private func stayResponsiveInBackground() {
+        guard backgroundActivity == nil, !AppContainer.isRunningTests else { return }
+        backgroundActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "Answering the Safari extension and locking on time")
+    }
+
     func applicationWillTerminate(_ notification: Notification) { SecretClipboard.shared.clear() }
     var openMainWindow: (() -> Void)?
     static let openNotification = Notification.Name("PrizmOpenMainWindow")

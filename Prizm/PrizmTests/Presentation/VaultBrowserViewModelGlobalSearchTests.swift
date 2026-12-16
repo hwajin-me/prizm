@@ -88,10 +88,10 @@ final class VaultBrowserViewModelGlobalSearchTests: XCTestCase {
         sut.activateGlobalSearch()
         sut.searchQuery = "Visa"
 
-        // Yield twice: once for the outer Task spawned by searchQuery.didSet,
-        // once for the inner Task spawned by refreshItems().
-        await Task.yield()
-        await Task.yield()
+        // The search runs off the main actor, so wait for its result, not for a number of turns.
+        for _ in 0..<200 where !sut.displayedItems.contains(where: { $0.name == "Visa" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         // Visa is a Card, not a Login — should still appear in global search
         XCTAssertTrue(sut.displayedItems.contains(where: { $0.name == "Visa" }))

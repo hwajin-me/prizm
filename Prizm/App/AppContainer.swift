@@ -301,7 +301,15 @@ final class AppContainer: ObservableObject {
             try await Self.applyServer(settings, to: self.authRepository)
         }
         auth.onAccountChanged = { [weak self] in self?.mirrorActiveAccount() }
-        if !Self.isRunningTests { mirrorActiveAccount() }
+        // Read off the main actor: a slow or prompting keychain must not delay the first window.
+        if !Self.isRunningTests {
+            Task { [weak self, keychain] in
+                let account = await loadLaunchAccount(from: keychain)
+                // A sign-in or sign-out that finished first has already mirrored newer values.
+                guard let self, !hasMirroredAccount else { return }
+                mirror(account)
+            }
+        }
     }
 
     static func applyServer(_ settings: AppSettings, to auth: any AuthRepository) async throws {
@@ -313,8 +321,12 @@ final class AppContainer: ObservableObject {
         try await auth.setServerEnvironment(environment)
     }
 
-    private func mirrorActiveAccount() {
-        let account = authRepository.storedAccount()
+    private func mirrorActiveAccount() { mirror(authRepository.storedAccount()) }
+
+    private var hasMirroredAccount = false
+
+    private func mirror(_ account: Account?) {
+        hasMirroredAccount = true
         // Site icons come only from the signed-in server, so host names reach no third party.
         let server = account?.serverEnvironment
         Task { [faviconLoader] in await faviconLoader.setServer(server) }

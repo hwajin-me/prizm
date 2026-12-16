@@ -131,7 +131,7 @@ struct SecurityCheckView: View {
                 if !rows.isEmpty {
                     Section {
                         ForEach(rows) { row in
-                            issueRow(row).tag(row.id)
+                            DeferredRow { issueRow(row) }.tag(row.id)
                         }
                     } header: {
                         header(for: section)
@@ -393,4 +393,11 @@ struct SecurityCheckView: View {
             }
         }
     }
+}
+
+/// List asks for the content of every row to match tags with the selection, also far outside
+/// the window. This keeps that cheap: the row with its menus is built only once it is shown.
+private struct DeferredRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
 }

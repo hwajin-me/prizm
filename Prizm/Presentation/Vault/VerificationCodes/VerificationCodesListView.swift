@@ -20,6 +20,9 @@ struct VerificationCodesListView: View {
     var onImport: (() -> Void)?
     /// Collections decide which codes may be shown ("hide passwords" covers codes too).
     var collections: [OrgCollection] = []
+    var organizations: [Organization] = []
+    /// Shared with the regular list, which has already built the rows of these items.
+    var rowCache = ItemListRowCache()
 
     @StateObject private var codes: TOTPCodesViewModel
 
@@ -32,11 +35,15 @@ struct VerificationCodesListView: View {
         onCreateLogin: (() -> Void)? = nil,
         onImport: (() -> Void)? = nil,
         collections: [OrgCollection] = [],
+        organizations: [Organization] = [],
+        rowCache: ItemListRowCache = ItemListRowCache(),
         onCopy: @escaping (String) -> Void
     ) {
         self.onCreateLogin = onCreateLogin
         self.onImport = onImport
         self.collections = collections
+        self.organizations = organizations
+        self.rowCache = rowCache
         self.items = items
         self._selection = selection
         self.faviconLoader = faviconLoader
@@ -53,11 +60,13 @@ struct VerificationCodesListView: View {
     @State private var visibleIDs: Set<String> = []
     /// Items whose collection hides passwords; computed with the sections, not per body.
     @State private var hiddenIDs: Set<String> = []
+    @State private var itemsByID: [String: VaultItem] = [:]
 
     /// Re-prompt items never get a code in the list; the detail pane verifies first. Items in a
     /// collection that hides passwords never get one at all.
     private var trackedItems: [VaultItem] {
-        items.filter { visibleIDs.contains($0.id) && $0.reprompt == 0 && !hiddenIDs.contains($0.id) }
+        // Looks up the few visible rows; filtering every item on each update was slow.
+        visibleIDs.subtracting(hiddenIDs).sorted().compactMap { itemsByID[$0] }.filter { $0.reprompt == 0 }
     }
 
     var body: some View {
@@ -69,10 +78,12 @@ struct VerificationCodesListView: View {
 
     private func rebuild() {
         // While searching, `items` arrive ranked by the vault search; keep that order.
+        itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision, itemCount: items.count)
         sections = searchQuery == nil
-            ? ItemListBuilder.sections(for: items, collections: collections)
-            : ItemListBuilder.resultSections(for: items, organizations: [], filter: .all,
-                                             collections: collections, matches: [:])
+            ? ItemListBuilder.sections(for: items, organizations: organizations, collections: collections, cache: rowCache)
+            : ItemListBuilder.resultSections(for: items, organizations: organizations, filter: .all,
+                                             collections: collections, matches: [:], cache: rowCache)
         hiddenIDs = Set(sections.flatMap(\.rows).filter { !$0.permissions.viewSecrets }.map(\.id))
     }
 

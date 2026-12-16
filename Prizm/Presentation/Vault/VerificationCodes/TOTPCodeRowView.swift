@@ -36,19 +36,21 @@ struct TOTPCodeRowView: View {
     @State private var showsLargeType = false
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            row(at: context.date)
-        }
+        row
     }
 
-    private func row(at date: Date) -> some View {
-        let current: TOTPCodeState
-        if case .code(let code) = state {
-            let seconds = max(0, Int(date.timeIntervalSince1970))
-            current = .code(TOTPCode(digits: code.digits, period: code.period,
-                secondsRemaining: code.period - seconds % max(1, code.period)))
-        } else { current = state }
-        return HStack(spacing: Spacing.itemRowGap) {
+    /// Whole seconds, shared by every row: the countdowns tick together, on the second and in
+    /// one update, instead of each row waking the window at its own offset.
+    private static let secondBoundary = Date(timeIntervalSinceReferenceDate: Date.now.timeIntervalSinceReferenceDate.rounded(.down))
+
+    static func code(_ code: TOTPCode, at date: Date) -> TOTPCode {
+        let seconds = max(0, Int(date.timeIntervalSince1970))
+        return TOTPCode(digits: code.digits, period: code.period,
+                        secondsRemaining: code.period - seconds % max(1, code.period))
+    }
+
+    private var row: some View {
+        HStack(spacing: Spacing.itemRowGap) {
             if let label {
                 Text(label)
                     .font(Typography.fieldValue)
@@ -73,11 +75,14 @@ struct TOTPCodeRowView: View {
                 }
                 Spacer(minLength: Spacing.headerGap)
             }
-            switch current {
+            switch state {
             case .code(let code):
                 if label == nil && !showsName { Spacer(minLength: Spacing.headerGap) }
                 copyButton(for: code)
-                codeView(code)
+                // Only the countdown is redrawn every second, not the name, icon and menus.
+                TimelineView(.periodic(from: Self.secondBoundary, by: 1)) { context in
+                    codeView(Self.code(code, at: context.date))
+                }
             case .unavailable:
                 if label == nil && !showsName { Spacer(minLength: 0) }
                 Text("Code unavailable")
@@ -101,7 +106,7 @@ struct TOTPCodeRowView: View {
             optionalAnimation(.easeInOut(duration: 0.15)) { isHovered = hovering }
         }
         .onTapGesture {
-            if copiesOnTap, case .code(let code) = current { copy(code) }
+            if copiesOnTap, case .code(let code) = state { copy(code) }
         }
     }
 

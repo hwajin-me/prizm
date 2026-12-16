@@ -246,7 +246,7 @@ final class VaultBrowserViewModel: ObservableObject {
     }
     private var displayedIndex: [String: Int] = [:]
     /// List rows kept between rebuilds (search keystrokes, filters); emptied on lock.
-    private let rowCache = ItemListRowCache()
+    let rowCache = ItemListRowCache()
     /// False until the vault list has loaded once; before that the shown list is all there is.
     private var metadataLoaded = false
     @Published var metadataItems: [VaultItem] = [] {

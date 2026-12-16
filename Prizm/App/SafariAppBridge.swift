@@ -56,7 +56,12 @@ import os
         guard fd >= 0 else { return Self.report("socket errno=\(errno)") }
         // Only one app instance should own this endpoint. Never unlink a live listener.
         let probe = socket(AF_UNIX, SOCK_STREAM, 0)
-        let active = probe >= 0 && (try? SafariSocket.withAddress { connect(probe, $0, $1) }) == 0
+        // Non-blocking, because this runs on the main thread while launching. A listener that
+        // is too busy to answer at once is still alive.
+        if probe >= 0 { _ = fcntl(probe, F_SETFL, O_NONBLOCK) }
+        let connected = probe >= 0 ? try? SafariSocket.withAddress { connect(probe, $0, $1) } : nil
+        let probeError = errno
+        let active = connected == 0 || (connected != nil && [EINPROGRESS, EAGAIN].contains(probeError))
         if probe >= 0 { close(probe) }
         guard !active else {
             close(fd)
