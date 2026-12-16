@@ -1,6 +1,6 @@
 cask "prizm" do
   version "1.0.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "059d79a2093a6778b0ef161b436df9f4819cd0520c705efa3afe515d873fce39"
 
   url "https://github.com/hwajin-me/prizm/releases/download/v#{version}/Prizm-#{version}.zip"
   name "Prizm"
