@@ -300,8 +300,9 @@ final class OnePasswordImportTests: XCTestCase {
         let vault = MockVaultRepository()
         let url = try write(try ZipFixture.onePux(export([item("003", "Note", details: ["notesPlain": "x"])])))
         let reading = Task { try await OnePasswordImportUseCaseImpl(vault: vault).execute(fileURL: url) }
-        // Let the read start and suspend on the background unzip, then lock.
-        await Task.yield()
+        // Wait until the read has taken its session generation (it then inflates the file
+        // off the main actor), then lock: a fixed yield sometimes locked before it began.
+        while vault.sessionGenerationReads == 0 { await Task.yield() }
         await vault.clearVault()
         do {
             _ = try await reading.value

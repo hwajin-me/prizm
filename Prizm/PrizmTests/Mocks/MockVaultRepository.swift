@@ -8,10 +8,16 @@ import Foundation
 @MainActor
 final class MockVaultRepository: VaultRepository {
 
-    private(set) var sessionGeneration: UInt64 = 0
+    private var generationStorage: UInt64 = 0
+    /// How often callers read the generation: lets a test wait until an operation has started.
+    private(set) var sessionGenerationReads = 0
+    var sessionGeneration: UInt64 {
+        sessionGenerationReads += 1
+        return generationStorage
+    }
     func populate(items: [VaultItem], folders: [Folder], organizations: [Organization],
                   collections: [OrgCollection], syncedAt: Date, expectedGeneration: UInt64) throws {
-        guard expectedGeneration == sessionGeneration else { throw SyncError.sessionChanged }
+        guard expectedGeneration == generationStorage else { throw SyncError.sessionChanged }
         populate(items: items, folders: folders, organizations: organizations,
                  collections: collections, syncedAt: syncedAt)
     }
@@ -58,7 +64,7 @@ final class MockVaultRepository: VaultRepository {
     }
 
     func clearVault() async {
-        sessionGeneration &+= 1
+        generationStorage &+= 1
         populatedItems         = []
         populatedFolders       = []
         populatedOrganizations = []

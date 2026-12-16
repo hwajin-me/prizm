@@ -13,6 +13,9 @@ final class VaultBrowserViewModelSyncStatusTests: XCTestCase {
         vault    = MockVaultRepository()
         syncRepo = MockSyncTimestampRepository(storedDate: nil)
         sut = makeViewModel()
+        // The model starts read-only until its first (off-main) load checks the vault; tests
+        // that write would otherwise race that load.
+        for _ in 0..<300 where sut.isReadOnly { try await Task.sleep(for: .milliseconds(10)) }
     }
 
     private func makeViewModel(storedDate: Date? = nil, search: (any SearchVaultUseCase)? = nil) -> VaultBrowserViewModel {
@@ -37,8 +40,9 @@ final class VaultBrowserViewModelSyncStatusTests: XCTestCase {
         )
     }
 
-    func testOfflineTransitionPreservesCreateDraft() async {
+    func testOfflineTransitionPreservesCreateDraft() async throws {
         sut.createItemType = .login
+        XCTAssertEqual(sut.createItemType, .login, "precondition: the create sheet opened")
         vault.offlineReadOnly = true
         await sut.refreshAccessMode()
         XCTAssertEqual(sut.createItemType, .login)
