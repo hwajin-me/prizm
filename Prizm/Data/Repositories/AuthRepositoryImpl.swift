@@ -548,22 +548,42 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
 
     private var tokenRefreshTask: Task<Void, Error>?
     private var tokenRefreshID: UUID?
+    /// A rotated refresh token that the keychain refused to store. The server has already
+    /// invalidated the stored one, so using that again would sign the user out.
+    private var unsavedRefreshToken: (userId: String, token: String)?
 
-    /// One refresh shared by concurrent sync callers; only invalid_grant revokes a session.
+    /// The refresh behind every authenticated request (see `PrizmAPIClientImpl`). Runs only for
+    /// the unlocked session that sent the rejected request.
+    func refreshUnlockedSessionToken(rejected: String) async throws {
+        let lockGeneration = unlockGeneration
+        guard await crypto.isUnlocked, lockGeneration == unlockGeneration else { throw SyncError.sessionChanged }
+        try await refreshSessionToken(replacing: rejected)
+        guard lockGeneration == unlockGeneration else { throw SyncError.sessionChanged }
+    }
+
+    /// One refresh shared by concurrent callers; only invalid_grant revokes a session.
     ///
     /// The refresh runs to completion even when every caller stops waiting (lock, cancelled
     /// sync): a server that rotates refresh tokens invalidates the old one as soon as it
     /// answers, so abandoning the response would make the next refresh fail with
     /// invalid_grant and sign the user out. A caller that is cancelled stops waiting at once,
     /// so a hung request cannot hold the lock screen. Only sign-out cancels the request.
-    func refreshSessionToken() async throws {
+    ///
+    /// - Parameter rejected: The token the server refused. When the Keychain already holds a
+    ///   newer one, another caller finished the refresh and no request is sent.
+    func refreshSessionToken(replacing rejected: String? = nil) async throws {
+        let generation = await crypto.sessionGeneration
+        // No suspension from here until the task is stored: a second refresh must neither start
+        // in parallel nor use a refresh token that the first one already rotated.
         if let tokenRefreshTask { return try await Self.awaitShared(tokenRefreshTask) }
         guard let userId = try? readString(key: KeychainKey.activeUserId),
-              let refreshToken = try? readString(key: KeychainKey.user(userId, "refreshToken")) else {
+              let refreshToken = unsavedRefreshToken.flatMap({ $0.userId == userId ? $0.token : nil })
+                ?? (try? readString(key: KeychainKey.user(userId, "refreshToken"))) else {
             throw SyncError.networkUnavailable
         }
-        let generation = await crypto.sessionGeneration
-        if let tokenRefreshTask { return try await Self.awaitShared(tokenRefreshTask) }
+        if unsavedRefreshToken == nil, let rejected, let current = try? readString(key: KeychainKey.user(userId, "accessToken")), current != rejected {
+            return await restoreAPIAccessToken()
+        }
         let lockGeneration = unlockGeneration
         let id = UUID()
         let task = Task { [self] in
@@ -580,15 +600,20 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
                 }
                 // Persist the rotated refresh token first, even after a lock: the session
                 // (and its Keychain tokens) survives lock/unlock.
-                if let refresh = tokens.refreshToken {
-                    try writeString(refresh, key: KeychainKey.user(userId, "refreshToken"))
+                let rotated = tokens.refreshToken ?? refreshToken
+                unsavedRefreshToken = (userId, rotated)
+                do {
+                    try writeString(rotated, key: KeychainKey.user(userId, "refreshToken"))
+                    try writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
+                    unsavedRefreshToken = nil
+                } catch {
+                    // The API client already uses the new access token, so the request goes on.
+                    // The next refresh uses the token kept in memory and stores its successor.
+                    logger.error("Rotated session tokens could not be stored; kept in memory")
                 }
-                try writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
-                // The API client keeps the new bearer token in memory. If the vault locked while
-                // the request was in flight and is still locked, drop it again.
-                if lockGeneration != unlockGeneration, !(await crypto.isUnlocked) {
-                    await apiClient.clearAccessToken()
-                }
+                // The vault locked while the request was in flight. Still locked: hold no token.
+                // Unlocked again: replace the old token that the unlock restored.
+                if lockGeneration != unlockGeneration { await restoreAPIAccessToken() }
             } catch APIError.httpError(let status, let body) {
                 guard await crypto.sessionGeneration == generation else { throw SyncError.sessionChanged }
                 if (status == 400 || status == 401),
@@ -611,7 +636,10 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         if await crypto.isUnlocked,
            let userId = try? readString(key: KeychainKey.activeUserId),
            let token = try? readString(key: KeychainKey.user(userId, "accessToken")) {
+            let lockGeneration = unlockGeneration
             await apiClient.setAccessToken(token)
+            // A lock during the call above may have cleared the token before it was set.
+            if lockGeneration != unlockGeneration, !(await crypto.isUnlocked) { await apiClient.clearAccessToken() }
         } else {
             await apiClient.clearAccessToken()
         }
@@ -653,6 +681,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         tokenRefreshTask?.cancel()
         _ = await tokenRefreshTask?.result
         logger.info("Signing out — clearing session data")
+        unsavedRefreshToken = nil
         var deletionError: Error?
         do {
             LoginUsage.clear()
@@ -977,6 +1006,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             throw AuthError.invalidCredentials
         }
         logger.info("Session finalized for user \(userId, privacy: .private)")
+        unsavedRefreshToken = nil
 
         if let previousID = try? readString(key: KeychainKey.activeUserId), previousID != userId {
             LoginUsage.clear()

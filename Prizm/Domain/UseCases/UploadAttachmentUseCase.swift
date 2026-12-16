@@ -153,7 +153,14 @@ nonisolated struct TransferScratch: Sendable {
 
     /// The app's scratch folder. Tests pass their own root instead.
     static let standard = TransferScratch(root: FileManager.default.temporaryDirectory
-        .appendingPathComponent("PrizmTransfers", isDirectory: true))
+        .appendingPathComponent(folderName, isDirectory: true))
+
+    /// Parallel test processes share the temporary directory, and a lock in one would purge the
+    /// files of another, so each gets its own folder.
+    private static var folderName: String {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+            ? "PrizmTransfers" : "PrizmTransfers-\(ProcessInfo.processInfo.processIdentifier)"
+    }
 
     private static let chunkSize = 1 << 20
 

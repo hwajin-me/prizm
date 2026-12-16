@@ -76,6 +76,9 @@ final class SafariPopoverModel {
         /// Access exists but the page has no Prizm script: it was open before access was granted.
         case needsReload
         case locked, notRunning, untrusted
+        /// Prizm runs but did not get to the request in time. Not the same as locked: the list
+        /// is asked for again by itself.
+        case busy
         /// Prizm could not open its connection for Safari when it last started.
         case bridgeFailed
     }
@@ -158,6 +161,9 @@ final class SafariPopoverModel {
     /// Changes with every listing; an older listing still in flight stops at its next check.
     @ObservationIgnored private var listing: UInt64 = 0
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// The latest listing's request to the app: cancelled by a newer listing and on closing, so
+    /// an outdated one does not stay in line ahead of it.
+    @ObservationIgnored private var listingRequest: Task<[String: SafariJSON], any Error>?
     @ObservationIgnored private var listedAt: ContinuousClock.Instant?
     /// The top page's snapshot from the latest listing, reused by a fill while fresh.
     @ObservationIgnored private var page: (snapshot: SafariPageSnapshot, at: ContinuousClock.Instant)?
@@ -194,6 +200,8 @@ final class SafariPopoverModel {
     /// read at the same time, and the page's kind only refines the list afterwards.
     func open() async {
         reset()
+        // Connecting (both signatures are verified) overlaps Safari's tab and page lookups.
+        dependencies.app.warm()
         let interval = signposter.beginInterval("popover-open")
         defer { signposter.endInterval("popover-open", interval) }
         signInNotice = dependencies.signIn?.status?.text
@@ -207,6 +215,7 @@ final class SafariPopoverModel {
         answer(nil)
         for task in tasks.values { task.cancel() }
         tasks = [:]
+        listingRequest?.cancel(); listingRequest = nil
         retry?.cancel(); retry = nil; retryUntil = nil
         rows = []
         target = nil
@@ -252,13 +261,15 @@ final class SafariPopoverModel {
 
     private func list(detectKind: Bool) async {
         retry?.cancel(); retry = nil
+        listingRequest?.cancel(); listingRequest = nil
         listing &+= 1
         let session = self.session, listing = self.listing
         /// False once the popover closed or a newer listing started: stop without touching state.
         func live() -> Bool { session == self.session && listing == self.listing }
         let interval = signposter.beginInterval("list")
         defer { signposter.endInterval("list", interval) }
-        phase = .loading
+        // While waiting for a busy Prizm the explanation stays; a skeleton would only flicker.
+        if phase != .busy { phase = .loading }
         rows = []
         listedAt = nil
         hint = nil
@@ -314,8 +325,11 @@ final class SafariPopoverModel {
     private func fetchRows(_ kind: SafariFillKind, tab: SafariTabID, origin: String, live: () -> Bool) async {
         let listed = Target(tab: tab, kind: kind, topOrigin: origin, frameOrigin: origin, confirmHTTP: false)
         let reply: [String: SafariJSON]
+        let app = dependencies.app, message = request("summaries", listed)
+        let asking = Task { try await app.request(message) }
+        listingRequest = asking
         do {
-            reply = try await dependencies.app.request(request("summaries", listed))
+            reply = try await asking.value
         } catch {
             if live() { appFailure(error) }
             return
@@ -443,11 +457,17 @@ final class SafariPopoverModel {
                 notice = Notice(text: result.text, isError: !started && !fallback)
                 signInNotice = result.text
                 if started { dependencies.dismiss(); return }
+                // Nothing was sent for this row, so it can be chosen again.
+                if result.code == "appBusy", let index = rows.firstIndex(where: { $0.id == row.id }) { rows[index].used = false }
                 if !fallback { return }
             }
             var target = listed
             if target.kind == .card {
-                let top = try await currentTop(target, session: session)
+                let cached = cachedTop
+                var top: SafariPageSnapshot
+                if let cached { top = cached } else { top = try await readTop(target, session: session) }
+                // A form rendered after the popover opened is not in the reused snapshot.
+                if cached != nil, !Self.hasCardFields(top) { top = try await readTop(target, session: session) }
                 if !Self.hasCardFields(top) { target = try await chooseFrame(target, top: top, session: session) }
             }
             if ![.login, .otp].contains(target.kind), [target.frameOrigin, target.topOrigin].contains(where: { $0.hasPrefix("http:") }) {
@@ -462,14 +482,15 @@ final class SafariPopoverModel {
                 try ensureLive(session)
                 guard answer == 0 else { throw FillProblem(text: "Not filled. Choose Refresh to pick again.") }
             }
-            try await verify(target)
-            try ensureLive(session)
-            let requestID = try await grant(for: row, target: target, session: session, retarget: target != listed)
-            var extra: [String: SafariJSON] = ["itemID": .string(row.id), "requestID": .string(requestID)]
-            if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
-            let reply = try await dependencies.app.request(request("fill", target, extra: extra))
-            // Values received after the popover closed are dropped here, never written.
-            try ensureLive(session)
+            let reply: [String: SafariJSON]
+            do {
+                reply = try await askFill(for: row, target: target, session: session, retarget: target != listed)
+            } catch is AppBusy {
+                // The request never ran, so nothing is repeated: ask once more, after all checks.
+                notice = Notice(text: "Prizm is busy. Trying again…", isError: false)
+                reply = try await askFill(for: row, target: target, session: session, retarget: target != listed)
+            }
+            notice = nil
             guard reply["status"]?.string == "ok" else { return appStatus(reply["status"]?.string) }
             if let signIn = reply["signIn"]?.string {
                 notice = Notice(text: signIn + ": choose that button on this page. On the sign-in page, Prizm lists that account first.", isError: false)
@@ -482,8 +503,12 @@ final class SafariPopoverModel {
             if target.kind == .login && !isPrivate { dependencies.recordUse(row.id) }
             notice = Notice(text: "Filled \(row.title).", isError: false)
             dependencies.dismiss()
-        } catch is Ended {
-            logger.debug("Fill ended: the popover closed")
+        } catch let error where session != self.session {
+            logger.debug("Fill ended, the popover closed: \(String(describing: type(of: error)), privacy: .public)")
+        } catch is AppBusy {
+            // Prizm never saw the grant, so the row can be chosen again.
+            if let index = rows.firstIndex(where: { $0.id == row.id }) { rows[index].used = false }
+            notice = Notice(text: Self.statusText("appBusy"), isError: true)
         } catch let problem as FillProblem {
             notice = Notice(text: problem.text, isError: true)
         } catch {
@@ -491,13 +516,34 @@ final class SafariPopoverModel {
         }
     }
 
+    /// Prizm answered "appBusy": it did not run the request and never will.
+    private struct AppBusy: Error {}
+
+    /// One fill request, with every check before it: Safari's current origin, then a live grant.
+    /// Values received after the popover closed are dropped here, never written.
+    private func askFill(for row: Row, target: Target, session: UInt64, retarget: Bool) async throws -> [String: SafariJSON] {
+        try await verify(target)
+        try ensureLive(session)
+        let requestID = try await grant(for: row, target: target, session: session, retarget: retarget)
+        var extra: [String: SafariJSON] = ["itemID": .string(row.id), "requestID": .string(requestID)]
+        if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
+        let reply = try await dependencies.app.request(request("fill", target, extra: extra))
+        try ensureLive(session)
+        if reply["status"]?.string == "appBusy" { throw AppBusy() }
+        return reply
+    }
+
     /// The row's grant, renewed first when the app may already have expired it or the fill
     /// goes to a frame the list was not made for: the item is listed again for that target
     /// (whose page was just re-verified) and its new one-use grant is taken.
     private func grant(for row: Row, target: Target, session: UInt64, retarget: Bool) async throws -> String {
-        if !retarget, let listedAt, dependencies.now() - listedAt < Self.grantRenewal { return row.requestID }
+        if !retarget, let listedAt, dependencies.now() - listedAt < Self.grantRenewal {
+            // The listed row, not the caller's copy: an earlier renewal replaced its grant.
+            return rows.first(where: { $0.id == row.id })?.requestID ?? row.requestID
+        }
         let reply = try await dependencies.app.request(request("summaries", target))
         try ensureLive(session)
+        if reply["status"]?.string == "appBusy" { throw AppBusy() }
         guard reply["status"]?.string == "ok" else { throw FillProblem(text: Self.statusText(reply["status"]?.string)) }
         let fresh = (reply["items"]?.array ?? []).compactMap(Self.row)
         guard let renewed = fresh.first(where: { $0.id == row.id }) else {
@@ -514,9 +560,15 @@ final class SafariPopoverModel {
 
     struct FillProblem: Error { let text: String }
 
-    /// The top page as last read, while fresh; otherwise read again.
-    private func currentTop(_ target: Target, session: UInt64) async throws -> SafariPageSnapshot {
-        if let page, dependencies.now() - page.at < Self.snapshotReuse { return page.snapshot }
+    /// The top page as last read, while fresh.
+    private var cachedTop: SafariPageSnapshot? {
+        guard let page, dependencies.now() - page.at < Self.snapshotReuse else { return nil }
+        return page.snapshot
+    }
+
+    /// Reads the top page now.
+    private func readTop(_ target: Target, session: UInt64) async throws -> SafariPageSnapshot {
+        page = nil
         let top = try await topSnapshot(tab: target.tab, origin: target.topOrigin)
         try ensureLive(session)
         page = (top, dependencies.now())
@@ -524,8 +576,9 @@ final class SafariPopoverModel {
     }
 
     /// Plans against a snapshot of the target document and sends exactly that plan. A reused
-    /// snapshot the page has since replaced is answered "stale" or "gone": then once more
-    /// with a fresh one.
+    /// snapshot can be out of date: the form rendered later (nothing to fill), or the page was
+    /// replaced ("stale" or "gone", answered before anything is written). Then the page is read
+    /// and planned once more. A fill that wrote anything, or got no answer, is never repeated.
     private func apply(_ values: [String: String], target: Target, session: UInt64) async throws {
         if target.isFrame {
             let top = try await topSnapshot(tab: target.tab, origin: target.topOrigin)
@@ -539,22 +592,26 @@ final class SafariPopoverModel {
             try await send(values, to: frame.snapshot, target: target, session: session)
             return
         }
-        let reused = page.map { dependencies.now() - $0.at < Self.snapshotReuse } ?? false
-        do {
-            try await send(values, to: try await currentTop(target, session: session), target: target, session: session)
-        } catch let stale as StaleSnapshot where reused {
-            logger.debug("Reused snapshot was \(stale.status, privacy: .public); reading the page again")
-            page = nil
-            try await send(values, to: try await currentTop(target, session: session), target: target, session: session)
+        if let reused = cachedTop {
+            do {
+                return try await send(values, to: reused, target: target, session: session, rereads: true)
+            } catch let stale as StaleSnapshot {
+                logger.debug("Reused snapshot: \(stale.status, privacy: .public); reading the page again")
+            }
         }
+        let top = try await readTop(target, session: session)
+        try await send(values, to: top, target: target, session: session)
     }
 
     private struct StaleSnapshot: Error { let status: String }
     /// A snapshot taken when the popover opened serves a fill this long.
     static let snapshotReuse: Duration = .seconds(10)
 
-    private func send(_ values: [String: String], to snapshot: SafariPageSnapshot, target: Target, session: UInt64) async throws {
+    /// `rereads`: the caller reads the page again when this snapshot turns out to be out of date.
+    private func send(_ values: [String: String], to snapshot: SafariPageSnapshot, target: Target, session: UInt64,
+                      rereads: Bool = false) async throws {
         switch SafariPageAnalysis.plan(values: values, snapshot: snapshot) {
+        case .nothing where rereads: throw StaleSnapshot(status: "nothing to fill")
         case .nothing: throw FillProblem(text: "Nothing was filled: no visible matching fields here, or the page changed.")
         case .ambiguous:
             throw FillProblem(text: "This page’s ID box could mean more than one kind of number. Prizm filled nothing; type the \(target.kind.sensitiveName ?? "number") yourself.")
@@ -569,7 +626,7 @@ final class SafariPopoverModel {
             let result = SafariCommandResult(json: reply)
             switch result?.status {
             case "ok": page = nil   // The page changed by our own writes.
-            case "stale", "gone" where !target.isFrame: throw StaleSnapshot(status: result?.status ?? "")
+            case "stale" where rereads, "gone" where rereads: throw StaleSnapshot(status: result?.status ?? "")
             case "changed" where result?.applied.isEmpty == false:
                 // The page reacted to a write by changing a later target: Prizm stopped there.
                 throw FillProblem(text: "The page changed while Prizm was filling it, so Prizm stopped. Some fields may be filled; check them, then choose Refresh.")
@@ -613,8 +670,10 @@ final class SafariPopoverModel {
                 notice = Notice(text: "Check Prizm’s Save Login window: nothing is saved until you confirm there.", isError: false)
                 dependencies.dismiss()
             }
-        } catch is Ended {
-            logger.debug("Save Login ended: the popover closed")
+        } catch let error where session != self.session {
+            logger.debug("Save Login ended, the popover closed: \(String(describing: type(of: error)), privacy: .public)")
+        } catch SafariFillError.noAnswer {
+            notice = Notice(text: "Prizm did not answer in time. If its Save Login window is not open, choose Save Login again.", isError: true)
         } catch let problem as FillProblem {
             notice = Notice(text: problem.text, isError: true)
         } catch {
@@ -640,7 +699,10 @@ final class SafariPopoverModel {
             if let max = info?.maxLength { limits["maxLength"] = .number(Double(max)) }
             let generated = try await dependencies.app.request(request("generate", base, extra: limits))
             guard generated["status"]?.string == "ok", let token = generated["saveToken"]?.string,
-                  let password = generated["password"]?.string else { return appStatus(generated["status"]?.string) }
+                  let password = generated["password"]?.string else {
+                try ensureLive(session)
+                return appStatus(generated["status"]?.string)
+            }
             var username = ""
             var filled = false
             var fillProblem: String?
@@ -667,22 +729,30 @@ final class SafariPopoverModel {
                 fillProblem = "The page changed while Prizm filled it."
                 logger.error("Generated password not filled: \(String(describing: type(of: error)), privacy: .public)")
             }
-            // Whatever happened on the page, the generated password must reach the save sheet.
-            let answer = try await dependencies.app.request(request("save", base, extra: ["saveToken": .string(token), "username": .string(String(username.prefix(SafariSavePolicy.maxUsername)))]))
+            // Whatever happened on the page, the generated password must reach the save sheet:
+            // a task of its own, so closing the popover does not cancel this request.
+            let app = dependencies.app
+            let message = request("save", base, extra: ["saveToken": .string(token), "username": .string(String(username.prefix(SafariSavePolicy.maxUsername)))])
+            let answer: [String: SafariJSON]
+            do { answer = try await Task { try await app.request(message) }.value } catch SafariFillError.noAnswer {
+                answer = ["status": .string("appBusy")]
+            }
             try ensureLive(session)
             if answer["status"]?.string == "locked" {
                 throw FillProblem(text: filled ? "The page has the new password but Prizm locked and did not keep it. Unlock Prizm, then generate a new one."
                                                : Self.statusText("locked"))
             }
             guard answer["status"]?.string == "ok" else {
-                throw FillProblem(text: Self.statusText(answer["status"]?.string) + " Prizm keeps the generated password for 5 minutes and opens its Save Login window as soon as it can.")
+                let status = answer["status"]?.string
+                let reason = status == "appBusy" ? "Prizm is busy." : Self.statusText(status)
+                throw FillProblem(text: reason + " Prizm keeps the generated password for 5 minutes and opens its Save Login window as soon as it can.")
             }
             notice = Notice(text: filled ? "Filled a new password. Save it in Prizm’s Save Login window, then submit the page."
                                          : [fillProblem, "No new-password box could take it. Save it in Prizm’s window, where you can copy it."].compactMap { $0 }.joined(separator: " "),
                             isError: !filled)
             if filled { dependencies.dismiss() }
-        } catch is Ended {
-            logger.debug("Generate Password ended: the popover closed")
+        } catch let error where session != self.session {
+            logger.debug("Generate Password ended, the popover closed: \(String(describing: type(of: error)), privacy: .public)")
         } catch let problem as FillProblem {
             notice = Notice(text: problem.text, isError: true)
         } catch {
@@ -748,6 +818,8 @@ final class SafariPopoverModel {
         case "untrusted": "Prizm could not be verified. Install Prizm and its Safari extension from the same signed build."
         case "readOnly": "Prizm is offline and read-only. Nothing was saved. Connect, sync and try again."
         case "unsatisfiable": "Prizm cannot make a password that meets this page’s rules. Nothing was filled."
+        case "appBusy": "Prizm is busy, so nothing was done. Try again in a moment."
+        case "noAnswer": "Prizm did not answer in time, so nothing was filled. Choose Refresh, then try again."
         case "busy": "Several Save Login windows are waiting in Prizm. Finish those, then try again."
         default: "Prizm refused the request. Choose Refresh; if it repeats, reload the page."
         }
@@ -758,9 +830,13 @@ final class SafariPopoverModel {
         case "locked": phase = .locked; scheduleRetry()
         case "unavailable": phase = dependencies.bridgeProblem() ? .bridgeFailed : .notRunning; scheduleRetry()
         case "untrusted": phase = .untrusted
-        default: notice = Notice(text: Self.statusText(status), isError: true); if phase == .loading { phase = .ready }
+        // While listing: say so and ask again. An action on a shown list only gets a notice.
+        case "appBusy" where listingPhase, "noAnswer" where listingPhase: phase = .busy; scheduleRetry()
+        default: notice = Notice(text: Self.statusText(status), isError: true); if listingPhase { phase = .ready }
         }
     }
+
+    private var listingPhase: Bool { phase == .loading || phase == .busy }
 
     private func appFailure(_ error: any Error) {
         switch error {
@@ -769,23 +845,27 @@ final class SafariPopoverModel {
         case SafariFillError.invalid: appStatus("rejected")
         case let channel as SafariPageChannelError:
             notice = Notice(text: channel == .noAccess ? "Prizm has no access to this website." : "The page changed. Choose Refresh.", isError: true)
-            if phase == .loading { phase = .ready }
+            if listingPhase { phase = .ready }
+        case SafariFillError.noAnswer: appStatus("noAnswer")
         default:
-            // A timeout or dropped connection means the app is busy or mid-lock.
             logger.error("App request failed: \(String(describing: type(of: error)), privacy: .public)")
-            appStatus("locked")
+            appStatus("rejected")
         }
     }
 
-    /// While the popover stays open, wait for Prizm to start or unlock.
+    /// While the popover stays open, wait for Prizm to start, unlock or catch up.
     private func scheduleRetry() {
         let now = ContinuousClock.now
         if retryUntil == nil { retryUntil = now + dependencies.retryLimit }
         guard let until = retryUntil, now < until else { retryUntil = nil; return }
         let interval = dependencies.retryInterval
+        retry?.cancel()
         retry = Task { [weak self] in
             do { try await Task.sleep(for: interval) } catch { return }   // Cancelled: closed or refreshed.
-            await self?.refresh()
+            guard let self, !Task.isCancelled else { return }
+            // No longer the waiting retry: the listing it starts must not cancel this very task.
+            self.retry = nil
+            await self.refresh()
         }
     }
 

@@ -52,6 +52,9 @@ final class TOTPCodesViewModel: ObservableObject {
     /// Set only by `stop()` and cleared by `start(items:)`. While set, passes are ignored so a
     /// late in-flight pass cannot repopulate codes after the view has gone away.
     private var isStopped = false
+    /// Counts `stop()` calls, so a copy that was generating a code then gives up even when the
+    /// tracker has been started again since.
+    private var stopCount = 0
     private var lastLoggedUnavailableCount = 0
     /// Counts completed passes; the test seam `waitForFirstPass()` observes it.
     private var passCount = 0
@@ -100,15 +103,56 @@ final class TOTPCodesViewModel: ObservableObject {
         generation += 1
         cached.removeAll()
         isStopped = true
+        stopCount += 1
         loop?.cancel()
         loop = nil
         states = [:]
     }
 
-    /// The clipboard value (digits only) for an item, or nil when it has no usable code.
-    func copyValue(for itemId: String) -> String? {
-        guard case .code(let code)? = states[itemId] else { return nil }
-        return code.copyValue
+    /// The clipboard value (digits only) valid at this moment, or nil when the item has no
+    /// usable code. `states` may still hold the code of the last period (the refresh runs once
+    /// per second, and not while the Mac sleeps), so the clock is read again here and a new code
+    /// is generated, and shown, when the period has moved on.
+    func currentCopyValue(for itemId: String) async -> String? {
+        guard var entry = cached[itemId] else { return nil }
+        let stops = stopCount
+        while true {
+            let moment = now()
+            let step = Self.seconds(at: moment) / Int64(entry.code.period)
+            // Checked again after generating: the period can also change while waiting.
+            if step == entry.step { return entry.code.copyValue }
+            do {
+                let (code, configuration) = try await self.code(seed: entry.seed, configuration: entry.configuration, at: moment)
+                guard stopCount == stops, let current = cached[itemId] else { return nil }
+                // The item was edited or synced meanwhile: never copy a code of the old seed.
+                guard current.seed == entry.seed else { entry = current; continue }
+                entry = Entry(seed: entry.seed, configuration: configuration, code: code, step: step)
+                cached[itemId] = entry
+                states[itemId] = .code(code)
+            } catch {
+                guard stopCount == stops else { return nil }
+                logger.error("Verification code could not be generated for copying")
+                if cached[itemId]?.seed == entry.seed {
+                    cached[itemId] = nil
+                    states[itemId] = .unavailable
+                }
+                return nil
+            }
+        }
+    }
+
+    private static func seconds(at moment: Date) -> Int64 {
+        max(0, Int64(moment.timeIntervalSince1970.rounded(.down)))
+    }
+
+    /// One code, reusing an already parsed seed when the use case supports it.
+    private func code(seed: String, configuration: TOTPConfiguration?,
+                      at moment: Date) async throws -> (TOTPCode, TOTPConfiguration?) {
+        guard let prepared = generate as? any PreparedTOTPCodeUseCase else {
+            return (try await generate.execute(seed: seed, at: moment), nil)
+        }
+        let parsed = try configuration ?? TOTPSeedParser.parse(seed)
+        return (try await prepared.execute(configuration: parsed, at: moment), parsed)
     }
 
     // MARK: - One pass
@@ -119,7 +163,7 @@ final class TOTPCodesViewModel: ObservableObject {
         guard !isStopped else { return }
         let currentGeneration = generation
         let moment = now()
-        let seconds = max(0, Int64(moment.timeIntervalSince1970.rounded(.down)))
+        let seconds = Self.seconds(at: moment)
         var nextCache: [String: Entry] = [:]
         var next: [String: TOTPCodeState] = [:]
         var unavailable = 0
@@ -137,13 +181,8 @@ final class TOTPCodesViewModel: ObservableObject {
                     configuration = previous.configuration
                     code = TOTPCode(digits: previous.code.digits, period: previous.code.period,
                         secondsRemaining: previous.code.period - Int(seconds % Int64(previous.code.period)))
-                } else if let prepared = generate as? any PreparedTOTPCodeUseCase {
-                    let parsed = try previous?.configuration ?? TOTPSeedParser.parse(seed)
-                    configuration = parsed
-                    code = try await prepared.execute(configuration: parsed, at: moment)
                 } else {
-                    configuration = nil
-                    code = try await generate.execute(seed: seed, at: moment)
+                    (code, configuration) = try await self.code(seed: seed, configuration: previous?.configuration, at: moment)
                 }
                 next[item.id] = .code(code)
                 nextCache[item.id] = Entry(seed: seed, configuration: configuration, code: code,

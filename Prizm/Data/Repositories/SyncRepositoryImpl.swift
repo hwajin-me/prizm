@@ -41,7 +41,6 @@ actor SyncRepositoryImpl: SyncRepository {
     private let accountIDProvider: (@MainActor @Sendable () throws -> String?)?
     private let serverURLProvider: (@MainActor @Sendable () -> URL?)?
     private let accessState: VaultAccessState?
-    private let refreshAuthentication: (@Sendable () async throws -> Void)?
     private let organizationKeyPins: OrganizationKeyPins?
     private var onOrganizationKeysChanged: (@MainActor @Sendable ([OrganizationKeyChange]) -> Void)?
     /// Organizations whose key differs from its pin, with the digest of the key the user
@@ -68,7 +67,6 @@ actor SyncRepositoryImpl: SyncRepository {
         accessState: VaultAccessState? = nil,
         serverURLProvider: (@MainActor @Sendable () -> URL?)? = nil,
         credentialIdentities: CredentialIdentitySync? = nil,
-        refreshAuthentication: (@Sendable () async throws -> Void)? = nil,
         organizationKeyPins: OrganizationKeyPins? = nil
     ) {
         self.apiClient       = apiClient
@@ -81,7 +79,6 @@ actor SyncRepositoryImpl: SyncRepository {
         self.serverURLProvider = serverURLProvider
         self.accessState = accessState
         self.credentialIdentities = credentialIdentities
-        self.refreshAuthentication = refreshAuthentication
         self.organizationKeyPins = organizationKeyPins
     }
 
@@ -199,15 +196,8 @@ actor SyncRepositoryImpl: SyncRepository {
                 syncResponse = try JSONDecoder().decode(SyncResponse.self, from: snapshot.payload)
                 cachedRevision = snapshot.revisionDate
             } else {
-            let response: SyncResponse
-            do { response = try await apiClient.fetchSync() }
-            catch APIError.httpError(statusCode: 401, body: _) {
-                guard let refreshAuthentication else { throw SyncError.networkUnavailable }
-                try await refreshAuthentication()
-                try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
-                do { response = try await apiClient.fetchSync() }
-                catch APIError.httpError(statusCode: 401, body: _) { throw SyncError.networkUnavailable }
-            }
+            // The API client refreshes an expired access token and repeats the request once.
+            let response = try await apiClient.fetchSync()
             if let accountID, response.profile.id != accountID {
                 throw SyncError.sessionChanged
             }

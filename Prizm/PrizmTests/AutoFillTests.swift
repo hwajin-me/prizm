@@ -3,6 +3,33 @@ import XCTest
 
 @MainActor
 final class AutoFillTests: XCTestCase {
+    func testPickerQueryFiltersOrdersAndStopsWhenCancelled() async {
+        func login(_ id: String, _ uri: String, user: String, passkeys: [PasskeySummary] = []) -> VaultItem {
+            VaultItem(id: id, name: id, isFavorite: false, isDeleted: false, creationDate: .distantPast, revisionDate: .distantPast,
+                      content: .login(LoginContent(username: user, password: nil, uris: [LoginURI(uri: uri, matchType: nil)],
+                                                   totp: nil, notes: nil, customFields: [], passkeys: passkeys)))
+        }
+        let passkey = PasskeySummary(rpId: "example.com", userName: "alice", creationDate: nil, credentialId: Data([1]))
+        let items = [login("a", "https://example.com", user: "alice"), login("b", "https://other.test", user: "bob"),
+                     login("c", "https://example.com", user: "carol", passkeys: [passkey])]
+        var query = CredentialPickerQuery(services: ["https://example.com"])
+        XCTAssertEqual(query.ranked(items).map(\.id), ["a", "c"])
+        query.search = "CAR"
+        XCTAssertEqual(query.ranked(items).map(\.id), ["c"])
+        query.search = ""
+        query.passkeyRP = "example.com"
+        XCTAssertEqual(query.ranked(items).map(\.id), ["c"])
+        query.passwordsAllowed = true
+        XCTAssertEqual(query.ranked(items).map(\.id), ["c", "a"])
+
+        let cancelled = Task.detached { [query] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return query.ranked(items)
+        }
+        let ids = await cancelled.value.map(\.id)
+        XCTAssertTrue(ids.isEmpty)
+    }
+
     func testIdentitySyncSkipsMissingAndCustomServices() async {
         let store = FakeCredentialIdentityStore()
         let sync = CredentialIdentitySync(store: store)

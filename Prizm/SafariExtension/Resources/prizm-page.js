@@ -295,8 +295,10 @@
         const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         // The native setter reaches frameworks that wrap the value property (React, Vue).
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-        el.dispatchEvent(new Event('input', {bubbles: true}));
-        el.dispatchEvent(new Event('change', {bubbles: true}));
+        // composed: the browser's own input events cross shadow roots, and apps that listen
+        // outside the component (on its host or the document) miss a value set without it.
+        el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
     }
 
     function writable(a) {

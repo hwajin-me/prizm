@@ -4,12 +4,13 @@ import SwiftUI
 
 /// Middle-column list for the "Verification Codes" sidebar entry (FR-004 to FR-009).
 ///
-/// `items` arrive already filtered, searched, and sorted alphabetically by the repository.
+/// `list` arrives finished from the view model (filtered, searched, sorted, grouped), so this
+/// view never builds rows or compares items itself.
 /// One tracker keeps every visible code current; it is restarted when the items change and
 /// stopped when the list goes away or the app is hidden or minimized.
 struct VerificationCodesListView: View {
 
-    let items: [VaultItem]
+    let list: ItemListSnapshot
     @Binding var selection: VaultItem?
     let faviconLoader: FaviconLoader
     var searchQuery: String? = nil
@@ -18,33 +19,22 @@ struct VerificationCodesListView: View {
     var onCreateLogin: (() -> Void)?
     /// Opens the Google Authenticator import; nil when read-only or not wired.
     var onImport: (() -> Void)?
-    /// Collections decide which codes may be shown ("hide passwords" covers codes too).
-    var collections: [OrgCollection] = []
-    var organizations: [Organization] = []
-    /// Shared with the regular list, which has already built the rows of these items.
-    var rowCache = ItemListRowCache()
 
     @StateObject private var codes: TOTPCodesViewModel
 
     init(
-        items: [VaultItem],
+        list: ItemListSnapshot,
         selection: Binding<VaultItem?>,
         faviconLoader: FaviconLoader,
         searchQuery: String? = nil,
         makeViewModel: @escaping () -> TOTPCodesViewModel,
         onCreateLogin: (() -> Void)? = nil,
         onImport: (() -> Void)? = nil,
-        collections: [OrgCollection] = [],
-        organizations: [Organization] = [],
-        rowCache: ItemListRowCache = ItemListRowCache(),
         onCopy: @escaping (String) -> Void
     ) {
         self.onCreateLogin = onCreateLogin
         self.onImport = onImport
-        self.collections = collections
-        self.organizations = organizations
-        self.rowCache = rowCache
-        self.items = items
+        self.list = list
         self._selection = selection
         self.faviconLoader = faviconLoader
         self.searchQuery = searchQuery
@@ -52,44 +42,21 @@ struct VerificationCodesListView: View {
         _codes = StateObject(wrappedValue: makeViewModel())
     }
 
-    /// Alphabetical letter sections, like the regular item list. `items` is already sorted by
-    /// name, so grouping keeps the order inside each section.
-    @State private var sections: [ItemListSection] = []
     /// Rows currently on screen. Only these get codes, so a large vault does not compute codes
     /// for thousands of rows nobody can see.
     @State private var visibleIDs: Set<String> = []
-    /// Items whose collection hides passwords; computed with the sections, not per body.
-    @State private var hiddenIDs: Set<String> = []
-    @State private var itemsByID: [String: VaultItem] = [:]
 
     /// Re-prompt items never get a code in the list; the detail pane verifies first. Items in a
     /// collection that hides passwords never get one at all.
     private var trackedItems: [VaultItem] {
         // Looks up the few visible rows; filtering every item on each update was slow.
-        visibleIDs.subtracting(hiddenIDs).sorted().compactMap { itemsByID[$0] }.filter { $0.reprompt == 0 }
+        visibleIDs.sorted().compactMap { list.rowsByID[$0] }
+            .filter { $0.permissions.viewSecrets && $0.item.reprompt == 0 }.map(\.item)
     }
 
     var body: some View {
-        content
-            .onChange(of: items, initial: true) { _, _ in rebuild() }
-            .onChange(of: collections) { _, _ in rebuild() }
-            .onChange(of: searchQuery) { _, _ in rebuild() }
-    }
-
-    private func rebuild() {
-        // While searching, `items` arrive ranked by the vault search; keep that order.
-        itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision, itemCount: items.count)
-        sections = searchQuery == nil
-            ? ItemListBuilder.sections(for: items, organizations: organizations, collections: collections, cache: rowCache)
-            : ItemListBuilder.resultSections(for: items, organizations: organizations, filter: .all,
-                                             collections: collections, matches: [:], cache: rowCache)
-        hiddenIDs = Set(sections.flatMap(\.rows).filter { !$0.permissions.viewSecrets }.map(\.id))
-    }
-
-    private var content: some View {
         Group {
-            if items.isEmpty {
+            if list.items.isEmpty {
                 ContentUnavailableView {
                     Label(searchQuery == nil ? "No Codes" : "No Results",
                           systemImage: searchQuery == nil ? "clock" : "magnifyingglass")
@@ -110,7 +77,7 @@ struct VerificationCodesListView: View {
                 // Clicking a row opens the item in the detail pane (countdown included); the hover
                 // copy button on the row copies the code.
                 List(selection: $selection) {
-                    ForEach(sections) { section in
+                    ForEach(list.sections) { section in
                         Section {
                             ForEach(section.rows) { row in
                                 self.row(for: row)
@@ -172,7 +139,8 @@ struct VerificationCodesListView: View {
                     .accessibilityLabel("Code hidden until you verify your master password")
             } else if let state = codes.states[row.id] {
                 TOTPCodeRowView(itemId: row.id, name: row.name, state: state, showsName: true,
-                                subtitle: row.subtitle, copiesOnTap: false, showsCountdown: true, onCopy: onCopy)
+                                subtitle: row.subtitle, copiesOnTap: false, showsCountdown: true,
+                                currentCopyValue: { await codes.currentCopyValue(for: row.id) }, onCopy: onCopy)
             } else {
                 nameStack(row)
                 Spacer(minLength: Spacing.headerGap)

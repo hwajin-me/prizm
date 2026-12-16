@@ -161,6 +161,13 @@ final class AppContainer: ObservableObject {
                 await credentialIdentities.vaultItemsChanged { try await vault.allItems() }
             }
         }
+        // Every authenticated request, sync included, shares this one token refresh.
+        Task {
+            await api.setAuthorizationRefresher { [weak auth] rejected in
+                guard let auth else { throw SyncError.sessionChanged }
+                try await auth.refreshUnlockedSessionToken(rejected: rejected)
+            }
+        }
         let sync = SyncRepositoryImpl(
             apiClient:       api,
             crypto:          crypto,
@@ -174,7 +181,6 @@ final class AppContainer: ObservableObject {
             accessState: accessState,
             serverURLProvider: { auth.serverEnvironment?.base },
             credentialIdentities: credentialIdentities,
-            refreshAuthentication: { try await auth.refreshSessionToken() },
             organizationKeyPins: OrganizationKeyPins(
                 read: { try keychain.read(key: $0) },
                 write: { try keychain.write(data: $0, key: $1) })
@@ -415,6 +421,10 @@ final class AppContainer: ObservableObject {
         )
         let verifyMasterPassword = VerifyMasterPasswordUseCaseImpl(auth: authRepository)
         model.verifyPassword = { password in try await verifyMasterPassword.execute(password) }
+        // A save, delete or upload can be the first to learn that the session was revoked.
+        Task { [apiClient] in
+            await apiClient.setSessionExpiredHandler { [weak model] in model?.onSessionRevoked?() }
+        }
         return model
     }
 

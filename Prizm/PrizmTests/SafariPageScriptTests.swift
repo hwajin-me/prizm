@@ -251,6 +251,24 @@ final class SafariPageScriptTests: XCTestCase {
         XCTAssertEqual(filled, "4111111111111111")
     }
 
+    func testFillEventsReachListenersOutsideTheShadowRoot() async throws {
+        try await load("<div id=host></div>")
+        try await page("""
+            const root = document.getElementById('host').attachShadow({mode: 'open'});
+            root.innerHTML = '<input id=s autocomplete=cc-number style="width:200px;height:24px">';
+            for (const type of ['input', 'change']) document.addEventListener(type, () => {
+                document.body.dataset.seen = (document.body.dataset.seen || '') + type + ' ';
+            });
+            """)
+        let taken = try await snapshot()
+        guard case .fill(let assignments) = SafariPageAnalysis.plan(values: ["cc-number": "4111111111111111"], snapshot: taken) else {
+            return XCTFail("Not planned")
+        }
+        _ = try await send(SafariPageMessage.fill, SafariFillCommand(document: taken.document, sequence: taken.sequence, assignments: assignments).payload)
+        let seen = try await webView.evaluateJavaScript("document.body.dataset.seen || ''", contentWorld: .page) as? String
+        XCTAssertEqual(seen, "input change ")
+    }
+
     func testIframesReportTheirContentSize() async throws {
         try await load(#"<iframe src="https://pay.test/" style="width:300px;height:100px;border:2px solid;padding:5px"></iframe>"#)
         let taken = try await snapshot()

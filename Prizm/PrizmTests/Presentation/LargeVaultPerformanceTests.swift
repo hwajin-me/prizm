@@ -28,13 +28,13 @@ final class LargeVaultPerformanceTests: XCTestCase {
 
     func testRebuildReusesRowsAcrossKeystrokes() {
         let cache = ItemListRowCache()
-        cache.prepare(collections: [], configurationRevision: FieldIntegrations.revision, itemCount: Self.count)
-        let first = ItemListBuilder.sections(for: Self.items, organizations: [], options: ItemListOptions(), cache: cache)
+        let session = cache.prepare(collections: [], configurationRevision: FieldIntegrations.revision, itemCount: Self.count)
+        let first = ItemListBuilder.sections(for: Self.items, organizations: [], options: ItemListOptions(), cache: session)
         XCTAssertEqual(cache.count, Self.count)
         measure {
-            cache.prepare(collections: [], configurationRevision: FieldIntegrations.revision, itemCount: Self.count)
+            let session = cache.prepare(collections: [], configurationRevision: FieldIntegrations.revision, itemCount: Self.count)
             let again = ItemListBuilder.resultSections(for: Self.items, organizations: [], filter: .all,
-                                                       matches: [:], cache: cache)
+                                                       matches: [:], cache: session)
             XCTAssertEqual(again.first?.rows.count, Self.count)
         }
         XCTAssertEqual(first.flatMap(\.rows).first { $0.id == "item-0" }?.subtitle,
@@ -43,19 +43,45 @@ final class LargeVaultPerformanceTests: XCTestCase {
 
     func testRowCacheDropsRowsWhenPermissionsOrSettingsChange() {
         let cache = ItemListRowCache()
-        cache.prepare(collections: [], configurationRevision: 1, itemCount: 10)
-        _ = ItemListBuilder.sections(for: Array(Self.items.prefix(10)), cache: cache)
+        let old = cache.prepare(collections: [], configurationRevision: 1, itemCount: 10)
+        _ = ItemListBuilder.sections(for: Array(Self.items.prefix(10)), cache: old)
         XCTAssertEqual(cache.count, 10)
-        cache.prepare(collections: [], configurationRevision: 2, itemCount: 10)
+        let session = cache.prepare(collections: [], configurationRevision: 2, itemCount: 10)
         XCTAssertEqual(cache.count, 0, "field settings change symbols and icons")
+        _ = ItemListBuilder.sections(for: Array(Self.items.prefix(10)), cache: old)
+        XCTAssertEqual(cache.count, 0, "a late build with the old settings leaves no rows behind")
 
-        _ = ItemListBuilder.sections(for: Array(Self.items.prefix(10)), cache: cache)
+        _ = ItemListBuilder.sections(for: Array(Self.items.prefix(10)), cache: session)
         let renamed = VaultItem(id: "item-0", name: "Renamed", isFavorite: false, isDeleted: false,
                                 creationDate: Self.items[0].creationDate, revisionDate: Self.items[0].revisionDate,
                                 content: Self.items[0].content)
-        XCTAssertNil(cache.row(for: renamed, orgName: nil), "a changed item is rebuilt")
-        XCTAssertNotNil(cache.row(for: Self.items[1], orgName: nil))
-        XCTAssertNil(cache.row(for: Self.items[1], orgName: "Team"), "the organization name is part of the row")
+        XCTAssertNil(session.row(for: renamed, orgName: nil), "a changed item is rebuilt")
+        XCTAssertNotNil(session.row(for: Self.items[1], orgName: nil))
+        XCTAssertNil(session.row(for: Self.items[1], orgName: "Team"), "the organization name is part of the row")
+    }
+
+    func testRowCacheStaysEmptyAfterALockWhileAListIsBuilt() {
+        let cache = ItemListRowCache()
+        let session = cache.prepare(collections: [], configurationRevision: 1, itemCount: 10)
+        cache.removeAll()
+        _ = ItemListBuilder.sections(for: Array(Self.items.prefix(10)), cache: session)
+        XCTAssertEqual(cache.count, 0, "decrypted rows must not return after a lock")
+    }
+
+    func testRowCacheIsSafeAcrossConcurrentBuilds() async {
+        let cache = ItemListRowCache()
+        var input = ItemListInput()
+        input.source.items = Array(Self.items.prefix(600))
+        await withTaskGroup(of: Int.self) { group in
+            for revision in 0..<8 {
+                let session = cache.prepare(collections: [], configurationRevision: revision / 4, itemCount: 600)
+                group.addTask { [input] in
+                    await ItemListSnapshot.build(input, cache: session)?.rowsByID.count ?? 0
+                }
+            }
+            for await count in group { XCTAssertEqual(count, 600) }
+        }
+        XCTAssertEqual(cache.count, 600)
     }
 
     func testSearchIndexBuildAndKeystrokesFor5000Items() throws {

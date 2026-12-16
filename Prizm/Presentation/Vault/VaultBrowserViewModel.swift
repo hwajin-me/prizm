@@ -201,7 +201,7 @@ final class VaultBrowserViewModel: ObservableObject {
     /// list no longer has is gone (deleted or moved to Trash elsewhere). Trash rows are only in
     /// the shown list.
     private func item(withID id: String) -> VaultItem? {
-        let shown = displayedIndex[id].flatMap { displayedItems.indices.contains($0) ? displayedItems[$0] : nil }
+        let shown = list.item(id: id)
         let stored = metadataByID[id]
         switch (shown, stored) {
         case let (shown?, stored?): return stored.revisionDate > shown.revisionDate ? stored : shown
@@ -219,34 +219,38 @@ final class VaultBrowserViewModel: ObservableObject {
     /// The sidebar selection that was active before global search was activated.
     private(set) var previousSelection: SidebarSelection?
 
-    @Published private(set) var displayedItems: [VaultItem] = [] {
-        didSet { rebuildListSections() }
-    }
-    /// Rows grouped by letter, rebuilt only when the items or organization names change.
+    /// The list on screen: items, rows and lookups, always replaced together.
+    @Published private(set) var list = ItemListSnapshot()
+    /// What the newest finished search returned. Ahead of `list` while a large list is built.
+    private var listSource = ItemListInput.Source()
+    private var listTask: Task<Void, Never>?
+    private var listGeneration = 0
+    /// From this many items on, the list is built off the main actor (10,000 items took
+    /// 100-200 ms). Smaller lists are built at once, so they never lag a frame behind.
+    nonisolated static let backgroundListThreshold = 500
+
+    var displayedItems: [VaultItem] { list.items }
+    /// Rows grouped by letter or date, or in one ranked group while searching.
+    var listSections: [ItemListSection] { list.sections }
+    var listRowsByID: [String: ItemListRow] { list.rowsByID }
+    /// IDs the current search returned (before the list filter); nil without a query. Screens
+    /// such as Security Check filter with it without rescanning.
+    var searchResultIDs: Set<String>? { list.searchResultIDs }
+    /// Where each result matched, by item ID ("Matched in Notes"). Empty without a query.
+    var searchMatches: [String: VaultSearchMatch] { list.source.matches }
+
     /// Search may also match passwords, hidden fields and other concealed values. Off by
     /// default and after every lock; matches then report only "Matched in a hidden field".
     @Published var includeConcealedInSearch = false {
         didSet { if oldValue != includeConcealedInSearch, !isResettingSearch { refreshItems() } }
     }
     private var isResettingSearch = false
-    /// Where each result matched, by item ID ("Matched in Notes"). Empty without a query.
-    @Published private(set) var searchMatches: [String: VaultSearchMatch] = [:]
-    /// True while `listSections` shows ranked results instead of letter groups.
-    private var listIsRanked = false
-    /// IDs the current search returned (before the list filter); nil without a query. Built
-    /// with the sections so screens such as Security Check filter without rescanning.
-    private(set) var searchResultIDs: Set<String>?
-
-    @Published private(set) var listSections: [ItemListSection] = []
-    /// Rows by ID, built with `listSections` so menus and bulk actions look rows up in O(1).
-    private(set) var listRowsByID: [String: ItemListRow] = [:]
     /// Sort and filter for the item list; the view mirrors them from AppStorage.
     @Published var listOptions = ItemListOptions() {
         didSet { if oldValue != listOptions { rebuildListSections() } }
     }
-    private var displayedIndex: [String: Int] = [:]
     /// List rows kept between rebuilds (search keystrokes, filters); emptied on lock.
-    let rowCache = ItemListRowCache()
+    private let rowCache = ItemListRowCache()
     /// False until the vault list has loaded once; before that the shown list is all there is.
     private var metadataLoaded = false
     @Published var metadataItems: [VaultItem] = [] {
@@ -478,6 +482,8 @@ final class VaultBrowserViewModel: ObservableObject {
     func fieldIntegrationsDidChange() {
         metadataIndex = ItemMetadataIndex(items: metadataItems)
         itemsRevision &+= 1
+        // The items stay equal, so the refresh alone would keep rows with the old icons.
+        rebuildListSections()
         refreshItems()
     }
 
@@ -578,19 +584,38 @@ final class VaultBrowserViewModel: ObservableObject {
     /// Recently used items that still exist and are not in Trash.
     var recentItems: [VaultItem] { RecentItems.resolve(recentItemIDs, in: metadataByID) }
 
+    /// Builds the list again from the newest items, options and permissions. A large list is
+    /// built off the main actor; the previous one stays on screen until the new one is complete,
+    /// and only the newest build is published.
     private func rebuildListSections() {
-        listIsRanked = !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
-        searchResultIDs = listIsRanked ? Set(displayedItems.map(\.id)) : nil
-        rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision,
-                         itemCount: displayedItems.count)
-        listSections = listIsRanked
-            ? ItemListBuilder.resultSections(for: displayedItems, organizations: organizations, filter: listOptions.filter,
-                                             collections: collections, matches: searchMatches, cache: rowCache)
-            : ItemListBuilder.sections(for: displayedItems, organizations: organizations, options: listOptions,
-                                       collections: collections, cache: rowCache)
-        listRowsByID = Dictionary(listSections.lazy.flatMap(\.rows).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        displayedIndex = Dictionary(displayedItems.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        pruneHiddenSelection()
+        guard let pane = listSource.pane else { return }   // nothing loaded, or locked
+        listTask?.cancel()
+        listTask = nil
+        listGeneration += 1
+        let generation = listGeneration
+        // The Codes pane has no sort or filter menu: always every code, A to Z.
+        let input = ItemListInput(source: listSource, organizations: organizations, collections: collections,
+                                  options: pane == .verificationCodes ? ItemListOptions() : listOptions)
+        // Taken here, not in the task: a lock before the task runs must shut this build out.
+        let cache = rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision,
+                                     itemCount: input.source.items.count)
+        guard input.source.items.count >= Self.backgroundListThreshold else {
+            publish(ItemListSnapshot(input, cache: cache))
+            return
+        }
+        listTask = Task { [weak self] in
+            guard let snapshot = await ItemListSnapshot.build(input, cache: cache),
+                  let self, generation == self.listGeneration else { return }
+            listTask = nil
+            publish(snapshot)
+        }
+    }
+
+    private func publish(_ snapshot: ItemListSnapshot) {
+        list = snapshot
+        // A running search may be about to add the selected item (just created or restored); it
+        // checks the selection itself when it ends.
+        if finishedSearchGeneration == searchGeneration { pruneHiddenSelection() }
     }
 
     /// Like Mail and Notes: a selected item that leaves the list (search, filter, sync, delete)
@@ -600,9 +625,8 @@ final class VaultBrowserViewModel: ObservableObject {
     /// its item so a draft is never lost.
     private func pruneHiddenSelection() {
         guard !selectedItemIDs.isEmpty, !editSheetOpen else { return }
-        let ownList = sidebarSelection == .verificationCodes || sidebarSelection == .trash
-            || (sidebarSelection == .securityCheck && !isGlobalSearch)
-        let visible = selectedItemIDs.filter { ownList ? displayedIndex[$0] != nil : listRowsByID[$0] != nil }
+        let ownList = list.pane == .verificationCodes || list.pane == .trash || list.pane == .securityCheck
+        let visible = selectedItemIDs.filter { ownList ? list.indexByID[$0] != nil : list.rowsByID[$0] != nil }
         if visible != selectedItemIDs { selectedItemIDs = visible }
     }
 
@@ -640,6 +664,8 @@ final class VaultBrowserViewModel: ObservableObject {
     /// Reloads items for the current selection and search query.
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = 0
+    /// The newest search that has ended. Behind `searchGeneration` while one is running.
+    private var finishedSearchGeneration = 0
     private var lockGeneration = 0
 
     /// Called by the lock path before releasing the unlocked browser.
@@ -650,18 +676,22 @@ final class VaultBrowserViewModel: ObservableObject {
         verifiedItemID = nil
         cancelVerification()
         lockGeneration += 1
+        listTask?.cancel()
+        listTask = nil
+        listGeneration += 1
         searchTask?.cancel()
         searchGeneration += 1
         searchQuery = ""
         searchTask?.cancel()
         searchGeneration += 1
+        finishedSearchGeneration = searchGeneration
         isGlobalSearch = false
         previousSelection = nil
-        searchMatches = [:]
         isResettingSearch = true
         includeConcealedInSearch = false
         isResettingSearch = false
-        displayedItems = []
+        listSource = ItemListInput.Source()
+        list = ItemListSnapshot()
         itemSelection = nil
         selectedItemIDs = []
         metadataItems = []
@@ -688,6 +718,9 @@ final class VaultBrowserViewModel: ObservableObject {
             if case .folder = sidebarSelection { return sidebarSelection }
             return .allItems
         }() : (sidebarSelection == .securityCheck ? .allItems : sidebarSelection)   // Security Check filters its own rows
+        // Global results always use the regular list, also when started from Trash or Codes.
+        let pane: SidebarSelection = isGlobalSearch ? .allItems : sidebarSelection
+        let isRanked = !query.trimmingCharacters(in: .whitespaces).isEmpty
         searchTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -702,22 +735,27 @@ final class VaultBrowserViewModel: ObservableObject {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 // Comparing thousands of decrypted items field by field is done off the main
                 // actor; typing stays responsive while the previous list is still shown.
-                let itemsChanged = await Self.itemsDiffer(displayedItems, results.items)
+                let itemsChanged = await Self.itemsDiffer(listSource.items, results.items)
                 guard !Task.isCancelled, generation == searchGeneration else { return }
-                let matchesChanged = searchMatches != results.matches
-                if matchesChanged { searchMatches = results.matches }
-                let ranked = !query.trimmingCharacters(in: .whitespaces).isEmpty
-                if itemsChanged {
-                    displayedItems = results.items   // rebuilds the sections
-                } else if matchesChanged || ranked != listIsRanked {
+                finishedSearchGeneration = generation
+                if itemsChanged || listSource.matches != results.matches || listSource.isRanked != isRanked
+                    || listSource.pane != pane {
+                    listSource = ItemListInput.Source(items: results.items, matches: results.matches,
+                                                      isRanked: isRanked, pane: pane)
                     rebuildListSections()
+                } else if listTask == nil {
+                    // A list built while this search ran left the selection alone; check it now.
+                    pruneHiddenSelection()
                 }
             } catch is CancellationError {
+                // Replaced by a newer search, or the vault locked.
+                if generation == searchGeneration { finishedSearchGeneration = generation }
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 logger.error("Failed to load vault items: \(error.localizedDescription, privacy: .public)")
-                searchMatches = [:]
-                displayedItems = []
+                finishedSearchGeneration = generation
+                listSource = ItemListInput.Source(isRanked: isRanked, pane: pane)
+                rebuildListSections()
             }
         }
     }
@@ -947,10 +985,11 @@ final class VaultBrowserViewModel: ObservableObject {
             try await deleteUseCase.execute(id: id)
             logger.info("Item soft-deleted: \(id, privacy: .public)")
             if itemSelection?.id == id {
-                let index = displayedItems.firstIndex { $0.id == id } ?? 0
-                let remaining = displayedItems.filter { $0.id != id }
+                let index = listSource.items.firstIndex { $0.id == id } ?? 0
+                let remaining = listSource.items.filter { $0.id != id }
                 itemSelection = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)]
-                displayedItems = remaining
+                listSource.items = remaining
+                rebuildListSections()
                 refreshItems()
             } else {
                 refreshItems()

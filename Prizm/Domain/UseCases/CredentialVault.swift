@@ -160,6 +160,58 @@ nonisolated enum CredentialSelectionPolicy {
     }
 }
 
+/// Everything that decides which logins the AutoFill picker lists, and in which order.
+/// A value, so the picker can evaluate it off the main actor.
+nonisolated struct CredentialPickerQuery: Sendable {
+    var services: [String] = []
+    var requestedRecord: String?
+    var passkeyRP: String?
+    var allowedPasskeys: [Data] = []
+    var passwordsAllowed = false
+    var oneTimeCodes = false
+    var order: LoginOrder = .bestMatch
+    var priorityFieldNames: [String] = [LoginMatchRanking.defaultPriorityFieldName]
+    var lastUsed: [String: Date] = [:]
+    var search = ""
+
+    func matchesPasskey(_ item: VaultItem) -> Bool {
+        guard let passkeyRP, case .login(let login) = item.content else { return false }
+        return login.passkeys.contains { key in
+            key.rpId == passkeyRP && key.credentialId.map { allowedPasskeys.isEmpty || allowedPasskeys.contains($0) } == true
+        }
+    }
+
+    /// Passkeys for the relying party first, then `LoginMatchRanking`. Nothing is preselected,
+    /// so a sibling-subdomain login is only ever filled when the user picks it.
+    /// Stops early with an empty list when the surrounding task is cancelled.
+    func ranked(_ items: [VaultItem]) -> [LoginMatchRanking.Ranked] {
+        var passkeyIDs: Set<String> = []
+        var eligible: [VaultItem] = []
+        for item in items {
+            if Task.isCancelled { return [] }
+            guard case .login(let login) = item.content, matchesSearch(item, login),
+                  !oneTimeCodes || login.hasUsableOneTimeCode else { continue }
+            if matchesPasskey(item) {
+                passkeyIDs.insert(item.id)
+            } else {
+                guard passkeyRP == nil || passwordsAllowed,
+                      CredentialSelectionPolicy.matches(record: item.id, requestedRecord: requestedRecord,
+                                                        uris: login.uris, services: services) else { continue }
+            }
+            eligible.append(item)
+        }
+        if Task.isCancelled { return [] }
+        let ordered = LoginMatchRanking.rank(eligible, services: services, order: order, lastUsed: lastUsed,
+                                             priorityFieldNames: priorityFieldNames)
+        return ordered.filter { passkeyIDs.contains($0.id) } + ordered.filter { !passkeyIDs.contains($0.id) }
+    }
+
+    private func matchesSearch(_ item: VaultItem, _ login: LoginContent) -> Bool {
+        search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+            || (login.username?.localizedCaseInsensitiveContains(search) ?? false)
+    }
+}
+
 /// URI semantics shared by the editor, launcher and offline AutoFill extension.
 nonisolated enum LoginLink: Equatable {
     case web, deepLink, mobileApp, rejected

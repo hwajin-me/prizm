@@ -77,34 +77,12 @@ struct VaultBrowserView: View {
     }
 
     /// The middle column: Trash, Verification Codes, or the regular item list.
+    ///
+    /// Trash and Codes follow the pane the list was loaded for, not the sidebar, so the column
+    /// changes together with its rows: a large category still loading never shows as Trash.
     @ViewBuilder
     private var itemListPane: some View {
-        if viewModel.sidebarSelection == .trash {
-            TrashView(
-                items:             viewModel.displayedItems,
-                selection:         $viewModel.itemSelection,
-                faviconLoader:     faviconLoader,
-                onRestore:         { id in await viewModel.performRestore(id: id) },
-                onPermanentDelete: { id in await viewModel.performPermanentDelete(id: id) }
-            )
-        } else if viewModel.sidebarSelection == .verificationCodes, let makeCodesViewModel {
-            VerificationCodesListView(
-                items:         viewModel.displayedItems,
-                selection:     $viewModel.itemSelection,
-                faviconLoader: faviconLoader,
-                searchQuery:   viewModel.searchQuery.isEmpty ? nil : viewModel.searchQuery,
-                makeViewModel: makeCodesViewModel,
-                onCreateLogin: viewModel.isReadOnly ? nil : {
-                    viewModel.createTemplate = nil
-                    viewModel.createItemType = .login
-                },
-                onImport:      importAuthenticatorAction,
-                collections:   viewModel.collections,
-                organizations: viewModel.organizations,
-                rowCache:      viewModel.rowCache,
-                onCopy:        { viewModel.copy($0, label: "One-Time Code") }
-            )
-        } else if viewModel.sidebarSelection == .securityCheck, !viewModel.isGlobalSearch, let securityCheck {
+        if viewModel.sidebarSelection == .securityCheck, !viewModel.isGlobalSearch, let securityCheck {
             // Global search shows its results in the regular list below instead.
             if let securityCheckModel {
                 SecurityCheckView(model: securityCheckModel,
@@ -117,6 +95,31 @@ struct VaultBrowserView: View {
                 ProgressView()
                     .onAppear { securityCheckModel = SecurityCheckViewModel(dependencies: securityCheck) }
             }
+        } else if viewModel.list.pane == nil {
+            // Nothing loaded yet; "No Items" would be wrong.
+            Color.clear.accessibilityHidden(true)
+        } else if viewModel.list.pane == .trash {
+            TrashView(
+                items:             viewModel.displayedItems,
+                selection:         $viewModel.itemSelection,
+                faviconLoader:     faviconLoader,
+                onRestore:         { id in await viewModel.performRestore(id: id) },
+                onPermanentDelete: { id in await viewModel.performPermanentDelete(id: id) }
+            )
+        } else if viewModel.list.pane == .verificationCodes, let makeCodesViewModel {
+            VerificationCodesListView(
+                list:          viewModel.list,
+                selection:     $viewModel.itemSelection,
+                faviconLoader: faviconLoader,
+                searchQuery:   viewModel.searchQuery.isEmpty ? nil : viewModel.searchQuery,
+                makeViewModel: makeCodesViewModel,
+                onCreateLogin: viewModel.isReadOnly ? nil : {
+                    viewModel.createTemplate = nil
+                    viewModel.createItemType = .login
+                },
+                onImport:      importAuthenticatorAction,
+                onCopy:        { viewModel.copy($0, label: "One-Time Code") }
+            )
         } else {
             ItemListView(
                 sections:       viewModel.listSections,
@@ -520,6 +523,7 @@ struct VaultBrowserView: View {
                onDismiss: { listFocused = true }) {
             if let authenticatorImport {
                 AuthenticatorImportSheet(model: authenticatorImport, items: viewModel.metadataItems,
+                                         itemsRevision: viewModel.itemsRevision,
                                          readOnly: viewModel.isReadOnly,
                                          canEdit: { viewModel.permissions(for: $0).blockedReason(for: .edit) == nil },
                                          onImported: { viewModel.refreshItems(); viewModel.refreshCounts() })
@@ -754,7 +758,9 @@ struct VaultBrowserView: View {
             menuCodeTask = Task {
                 await codes.refreshNow(items: [item])
                 guard !Task.isCancelled else { return }
-                if let value = codes.copyValue(for: item.id) {
+                let value = await codes.currentCopyValue(for: item.id)
+                guard !Task.isCancelled else { return }
+                if let value {
                     viewModel.copy(value, label: action.copiedLabel, itemID: item.id)
                 } else {
                     viewModel.actionError = "A one-time code is not available for this item."

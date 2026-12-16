@@ -194,6 +194,11 @@ done < <(find "$APP" -type f -print0)
 # "Always Allow" decisions survive updates.
 codesign --verify -R "=identifier \"$APP_ID\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\"" "$APP"
 
+# Xcode registers what it builds. Safari and AutoFill prefer the highest version, so they
+# would run the extensions of this build folder instead of those in /Applications.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" >/dev/null 2>&1 || true
+for extension in "$APP"/Contents/PlugIns/*.appex; do pluginkit -r "$extension" 2>/dev/null || true; done
+
 if [ "$SIGN_ONLY" = 1 ]; then
     echo "✓ Signed and checked: $APP"
     echo "  SIGN_ONLY: not notarized or zipped."

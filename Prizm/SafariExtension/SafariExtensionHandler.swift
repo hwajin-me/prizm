@@ -74,7 +74,7 @@ final class SafariExtensionState {
     nonisolated static let log = Logger(subsystem: "com.prizm", category: "safari-extension")
 
     let channel: SafariAppChannel = .shared
-    let app = SafariAppClient()
+    let app = SafariAppClient(warm: { SafariConnection.shared.warm() })
     /// Outlives the popover, so a sign-in flow keeps driving the provider's pages.
     lazy var signIn = SafariSignInDriver(channel: channel, request: { [app] message in await Self.signInReply(app, message) })
     lazy var model = SafariPopoverModel(.init(
@@ -98,6 +98,8 @@ final class SafariExtensionState {
     static let signInMessageLimit = 4096
 
     /// The driver's sender never throws: transport failures become the statuses it understands.
+    /// A sign-in outlives the popover, so its requests run in a task of their own that closing
+    /// the popover does not cancel; only the list of options belongs to the popover.
     static func signInReply(_ app: SafariAppClient, _ message: [String: SafariJSON]) async -> [String: SafariJSON] {
         let status: String
         guard let action = message["action"]?.string, signInActions.contains(action),
@@ -106,13 +108,24 @@ final class SafariExtensionState {
             log.error("Sign-in message refused before the app: unknown action or too large")
             return ["version": .number(1), "status": .string("invalid")]
         }
-        do { return try await app.request(message) }
+        do {
+            if action == "signInOptions" { return try await app.request(message) }
+            return try await Task {
+                let reply = try await app.request(message)
+                // "appBusy" means the request never ran, so asking once more repeats nothing.
+                guard reply["status"]?.string == "appBusy" else { return reply }
+                return try await app.request(message)
+            }.value
+        }
         catch SafariFillError.unavailable { status = "unavailable" }
         catch SafariFillError.untrusted { status = "untrusted" }
+        catch SafariFillError.noAnswer {
+            log.error("Prizm did not answer a sign-in request in time")
+            status = "appBusy"
+        }
         catch {
-            // A timeout or dropped connection means Prizm is busy or mid-lock.
             log.error("Sign-in request to Prizm failed: \(String(describing: type(of: error)), privacy: .public)")
-            status = "locked"
+            status = "rejected"
         }
         return ["version": .number(1), "status": .string(status)]
     }

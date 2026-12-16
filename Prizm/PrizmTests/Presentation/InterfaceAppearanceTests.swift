@@ -77,11 +77,11 @@ final class InterfaceAppearanceTests: XCTestCase {
                              creationDate: .now, revisionDate: .now,
                              content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))
         let cache = ItemListRowCache()
-        cache.prepare(collections: [], configurationRevision: 0, itemCount: 1)
-        _ = ItemListBuilder.sections(for: [item], cache: cache)
+        let first = cache.prepare(collections: [], configurationRevision: 0, itemCount: 1)
+        _ = ItemListBuilder.sections(for: [item], cache: first)
         InterfaceAppearance.shared.update(.init(size: .extraLarge))
-        cache.prepare(collections: [], configurationRevision: 0, itemCount: 1)
-        XCTAssertNotNil(cache.row(for: item, orgName: nil), "rows hold data, not sizes")
+        let second = cache.prepare(collections: [], configurationRevision: 0, itemCount: 1)
+        XCTAssertNotNil(second.row(for: item, orgName: nil), "rows hold data, not sizes")
     }
 
     // MARK: - Sync and sharing

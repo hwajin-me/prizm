@@ -35,7 +35,8 @@ struct VerificationCodeCard: View {
                                  isSecret: true)
                 } else if let state = codes.states[item.id] {
                     TOTPCodeRowView(itemId: item.id, name: item.name, state: state,
-                                    label: "Code", copiesOnTap: true, onCopy: onCopy)
+                                    label: "Code", copiesOnTap: true,
+                                    currentCopyValue: { await codes.currentCopyValue(for: item.id) }, onCopy: onCopy)
                 } else {
                     ProgressView().controlSize(.small)
                 }

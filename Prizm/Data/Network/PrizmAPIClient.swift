@@ -474,6 +474,12 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
 
     private(set) var baseURL: URL?
     private var accessToken: String?
+    /// Changes on lock, sign-out and server change, so a request from an ended session is
+    /// neither refreshed nor repeated.
+    private var sessionEpoch: UInt64 = 0
+    private var refreshAuthorization: (@Sendable (_ rejectedToken: String) async throws -> Void)?
+    private var onSessionExpired: (@MainActor @Sendable () -> Void)?
+    private var reportedExpiryEpoch: UInt64?
     private var untrustedOrganizations: Set<String> = []
     private var untrustedCiphers: Set<String> = []
     /// Signed upload URL → item, so a blob upload is checked like its metadata request.
@@ -510,6 +516,8 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     // MARK: - Configuration
 
     func setBaseURL(_ url: URL) {
+        // A rejected request for the old server must never be repeated with a newer token.
+        if baseURL != url { sessionEpoch &+= 1 }
         baseURL = url
     }
 
@@ -518,10 +526,24 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     }
 
     func clearAccessToken() {
+        sessionEpoch &+= 1
         accessToken = nil
         untrustedOrganizations = []
         untrustedCiphers = []
         uploadOwners = [:]
+    }
+
+    /// Installs the one token refresh used by every authenticated request. It must share a
+    /// refresh between concurrent callers, persist rotated tokens and throw
+    /// `SyncError.unauthorized` only for a rejected refresh token.
+    func setAuthorizationRefresher(_ refresher: @escaping @Sendable (_ rejectedToken: String) async throws -> Void) {
+        refreshAuthorization = refresher
+    }
+
+    /// Called once per session when the refresh token is rejected outside a sync. Sync callers
+    /// receive `SyncError.unauthorized` and end the session themselves.
+    func setSessionExpiredHandler(_ handler: @escaping @MainActor @Sendable () -> Void) {
+        onSessionExpired = handler
     }
 
     func setUntrustedOrganizations(_ ids: Set<String>, cipherIDs: Set<String>) {
@@ -547,6 +569,64 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
 
     private func requireTrustedUpload(_ signedURL: URL) throws {
         if let owner = uploadOwners[signedURL.absoluteString] { try requireTrustedCipher(owner) }
+    }
+
+    private nonisolated enum Transfer {
+        case load(limit: Int)
+        case uploadData(Data, progress: (@Sendable (Double) -> Void)?)
+        case uploadFile(URL, progress: (@Sendable (Double) -> Void)?)
+    }
+
+    private func transfer(_ request: URLRequest, _ kind: Transfer) async throws -> (Data, URLResponse) {
+        switch kind {
+        case .load(let limit):
+            return try await load(request, limit: limit)
+        case .uploadData(let body, let progress):
+            let delegate = progress.map { TransferProgressDelegate(handler: $0) }
+            return try await session.upload(for: request, from: body, delegate: delegate)
+        case .uploadFile(let url, let progress):
+            let delegate = progress.map { TransferProgressDelegate(handler: $0) }
+            return try await session.upload(for: request, fromFile: url, delegate: delegate)
+        }
+    }
+
+    /// Sends `request`; on an explicit 401 refreshes the access token and sends it once more.
+    ///
+    /// - Only a received 401 is repeated: the server refused the token before doing any work.
+    ///   A timeout or lost response is thrown as is, because a write may already have run.
+    /// - Requests without the bearer token (prelogin, login, token refresh, signed upload URLs)
+    ///   never refresh, so a refresh cannot start another one.
+    /// - A second 401 is returned to the caller; there is no loop.
+    /// - Nothing is refreshed or repeated once the session ended (`sessionEpoch`).
+    private func send(_ request: URLRequest, _ kind: Transfer,
+                      callerEndsSession: Bool = false) async throws -> (Data, URLResponse) {
+        let epoch = sessionEpoch
+        let first = try await transfer(request, kind)
+        let prefix = "Bearer "
+        guard (first.1 as? HTTPURLResponse)?.statusCode == 401,
+              let refreshAuthorization, epoch == sessionEpoch,
+              let header = request.value(forHTTPHeaderField: "Authorization"), header.hasPrefix(prefix) else { return first }
+        try Task.checkCancellation()
+
+        let rejected = String(header.dropFirst(prefix.count))
+        // A different current token means another request already refreshed it.
+        if accessToken == rejected {
+            logger.info("Access token rejected; refreshing it once")
+            do {
+                try await refreshAuthorization(rejected)
+            } catch SyncError.unauthorized {
+                if !callerEndsSession, epoch == sessionEpoch, reportedExpiryEpoch != epoch {
+                    reportedExpiryEpoch = epoch
+                    await onSessionExpired?()
+                }
+                throw SyncError.unauthorized
+            }
+        }
+        try Task.checkCancellation()
+        guard epoch == sessionEpoch, let token = accessToken else { throw SyncError.sessionChanged }
+        var retry = request
+        retry.setValue(prefix + token, forHTTPHeaderField: "Authorization")
+        return try await transfer(retry, kind)
     }
 
     /// Streams the response with a byte limit and a redirect guard.
@@ -765,7 +845,8 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
-        let response: SyncResponse = try await perform(request: request, limit: ResponseLimit.sync)
+        let response: SyncResponse = try await perform(request: request, limit: ResponseLimit.sync,
+                                                         callerEndsSession: true)
         if DebugConfig.isEnabled {
             logger.debug("[debug] fetchSync ← ciphers=\(response.ciphers.count, privacy: .private) folders=\(response.folders.count, privacy: .private) profileEmail=\(response.profile.email, privacy: .private) hasPrivateKey=\(response.profile.privateKey != nil, privacy: .private)")
         }
@@ -1064,8 +1145,7 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     /// task delegate. Cancelling the calling Swift task cancels the URLSession task.
     private func performUpload(_ request: URLRequest, body: Data,
                                progress: (@Sendable (Double) -> Void)?) async throws {
-        let delegate = progress.map { TransferProgressDelegate(handler: $0) }
-        let (data, response) = try await session.upload(for: request, from: body, delegate: delegate)
+        let (data, response) = try await send(request, .uploadData(body, progress: progress))
         guard let http = response as? HTTPURLResponse else {
             throw APIError.httpError(statusCode: 0, body: "")
         }
@@ -1180,8 +1260,7 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
 
     private func performUpload(_ request: URLRequest, fromFile fileURL: URL,
                                progress: (@Sendable (Double) -> Void)?) async throws {
-        let delegate = progress.map { TransferProgressDelegate(handler: $0) }
-        let (data, response) = try await session.upload(for: request, fromFile: fileURL, delegate: delegate)
+        let (data, response) = try await send(request, .uploadFile(fileURL, progress: progress))
         guard let http = response as? HTTPURLResponse else {
             throw APIError.httpError(statusCode: 0, body: "")
         }
@@ -1491,8 +1570,11 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = formEncoded(params)
 
+        let epoch = sessionEpoch
         let tokenResponse: TokenResponse = try await perform(request: request)
-        accessToken = tokenResponse.accessToken
+        // After a lock or account switch this token must not replace the newer session's one.
+        // The caller still persists it: the server may have rotated the refresh token.
+        if epoch == sessionEpoch { accessToken = tokenResponse.accessToken }
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] refreshAccessToken ← new token obtained")
@@ -1515,8 +1597,9 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     /// Sends `request`, checks the HTTP status code, and decodes the JSON response body.
     ///
     /// - Throws: `APIError.httpError` on non-2xx status codes; `APIError.decodingFailed` on JSON errors.
-    private func perform<T: Decodable>(request: URLRequest, limit: Int = ResponseLimit.standard) async throws -> T {
-        let (data, response) = try await load(request, limit: limit)
+    private func perform<T: Decodable>(request: URLRequest, limit: Int = ResponseLimit.standard,
+                                       callerEndsSession: Bool = false) async throws -> T {
+        let (data, response) = try await send(request, .load(limit: limit), callerEndsSession: callerEndsSession)
 
         guard let http = response as? HTTPURLResponse else {
             throw APIError.httpError(statusCode: 0, body: "")
@@ -1574,7 +1657,7 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     /// Used for endpoints that return 200/204 with no meaningful response body
     /// (soft-delete, restore, purge). Throws `APIError.httpError` on non-2xx responses.
     private func performEmpty(request: URLRequest) async throws {
-        let (data, response) = try await load(request, limit: ResponseLimit.standard)
+        let (data, response) = try await send(request, .load(limit: ResponseLimit.standard))
 
         guard let http = response as? HTTPURLResponse else {
             throw APIError.httpError(statusCode: 0, body: "")

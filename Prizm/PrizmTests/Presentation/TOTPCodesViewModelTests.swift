@@ -161,9 +161,41 @@ final class TOTPCodesViewModelTests: XCTestCase {
     func test_copyValue_returnsCodeWithoutSpaces_orNil() async {
         useCase.failingSeeds = ["bad"]
         await sut.refreshNow(items: [login(id: "a", totp: "good"), login(id: "b", totp: "bad")])
-        XCTAssertEqual(sut.copyValue(for: "a"), "000100")
-        XCTAssertNil(sut.copyValue(for: "b"))
-        XCTAssertNil(sut.copyValue(for: "missing"))
+        let usable = await sut.currentCopyValue(for: "a")
+        let unusable = await sut.currentCopyValue(for: "b")
+        let missing = await sut.currentCopyValue(for: "missing")
+        XCTAssertEqual(usable, "000100")
+        XCTAssertNil(unusable)
+        XCTAssertNil(missing)
+        XCTAssertEqual(useCase.callCount, 2, "a code that is still valid is not generated again")
+    }
+
+    /// The screen still shows the old code right after the period changes or the Mac wakes.
+    func test_copyAfterThePeriodChanged_generatesTheCurrentCode() async {
+        await sut.refreshNow(items: [login(id: "a", totp: "good")])
+        for (time, expected) in [(3_030.0, "000101"), (3_600.0, "000120")] {
+            clock.now = Date(timeIntervalSince1970: time)
+            let value = await sut.currentCopyValue(for: "a")
+            XCTAssertEqual(value, expected)
+            guard case .code(let shown)? = sut.states["a"] else { return XCTFail("no code shown") }
+            XCTAssertEqual(shown.digits, expected, "the copied code is also the one shown")
+        }
+    }
+
+    func test_copyWhenTheCodeCannotBeGenerated_copiesNothingAndShowsUnavailable() async {
+        await sut.refreshNow(items: [login(id: "a", totp: "good")])
+        useCase.failingSeeds = ["good"]
+        clock.now = Date(timeIntervalSince1970: 3_030)
+        let value = await sut.currentCopyValue(for: "a")
+        XCTAssertNil(value)
+        XCTAssertEqual(sut.states["a"], .unavailable)
+    }
+
+    func test_copyAfterStop_copiesNothing() async {
+        await sut.refreshNow(items: [login(id: "a", totp: "good")])
+        sut.stop()
+        let value = await sut.currentCopyValue(for: "a")
+        XCTAssertNil(value)
     }
 
     /// Plan goal (T050): one refresh pass for 100 seeds takes under 50 ms, using the real

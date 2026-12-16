@@ -600,6 +600,7 @@ nonisolated enum SafariSignInMessages {
         case "missing": return "Prizm stopped: the linked \(p) login has no value for this step. Continue yourself."
         case "stalled": return "Prizm stopped: \(p) did not move on after Prizm’s step. Continue yourself."
         case "expired": return "Prizm stopped: the two-minute sign-in window ended, or Prizm was locked or switched accounts."
+        case "appBusy": return "Prizm is busy and did not answer in time. Choose the sign-in again in a moment."
         case "locked": return "Prizm stopped: Prizm is locked. Unlock it and choose the sign-in again."
         case "left": return "Prizm stopped: the sign-in moved to another website."
         case "closed": return "\(p)’s sign-in window closed. Check the site to see whether you are signed in."

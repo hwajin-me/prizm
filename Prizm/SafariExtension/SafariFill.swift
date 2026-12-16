@@ -91,8 +91,9 @@ nonisolated struct SafariFillRequest: Decodable {
 }
 
 /// `unavailable`: no listener (Prizm not running). `untrusted`: the peer's code signature
-/// failed verification (ad-hoc, different team or missing Hardened Runtime).
-nonisolated enum SafariFillError: Error { case invalid, origin, unavailable, untrusted }
+/// failed verification (ad-hoc, different team or missing Hardened Runtime). `noAnswer`: the
+/// request was sent but no reply came, so the app may have carried it out; never send it again.
+nonisolated enum SafariFillError: Error { case invalid, origin, unavailable, untrusted, noAnswer }
 
 /// Popup row. Contains no secret: card numbers are reduced to the last four digits and
 /// the cardholder name is never included.
@@ -508,60 +509,147 @@ nonisolated enum SafariSocket {
     }
 }
 
+/// How long each side of the socket waits. The app answers "appBusy" when its main thread did
+/// not begin a request in time; that request then never runs. The extension waits longer than
+/// the app ever takes, so it hears that answer instead of guessing.
+nonisolated enum SafariPatience {
+    /// The app's main thread must begin a request within this time...
+    static let start: TimeInterval = 2
+    /// ...or this, for the request that follows an "appBusy" answer on the same connection.
+    static let startAfterBusy: TimeInterval = 5
+    /// A request that began must finish within this time, or the connection closes unanswered.
+    static let finish: TimeInterval = 3
+    static let answer: TimeInterval = startAfterBusy + finish + 1
+}
+
+/// One request's place in the connection's queue. Cancelling it (the popover closed, or a newer
+/// listing started) stops it before it is sent, or ends the wait for its reply at once, so it
+/// never holds up the request the user is waiting for.
+nonisolated final class SafariRequestTicket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var fd: Int32 = -1
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            // Wakes a blocked read. `detach` runs before the descriptor is closed, so this
+            // never reaches a reused descriptor number.
+            if fd >= 0 { shutdown(fd, SHUT_RDWR) }
+        }
+    }
+    func check() throws {
+        if lock.withLock({ cancelled }) { throw CancellationError() }
+    }
+    func attach(_ descriptor: Int32) throws {
+        try lock.withLock {
+            if cancelled { throw CancellationError() }
+            fd = descriptor
+        }
+    }
+    func detach() { lock.withLock { fd = -1 } }
+}
+
 /// The extension's one connection to the app, kept open between requests (connecting and
 /// verifying both signatures cost more than a whole listing). Blocking socket I/O runs on its
 /// own serial queue, never on the cooperative pool. All state is confined to that queue.
 nonisolated final class SafariConnection: @unchecked Sendable {
+    /// An open connection. `trusted` re-checks the peer's audit token and code signature.
+    nonisolated struct Link {
+        let fd: Int32
+        var nonce: Data?
+        let trusted: () -> Bool
+    }
     static let shared = SafariConnection()
+    private static let log = Logger(subsystem: "com.prizm", category: "Safari")
     private let queue = DispatchQueue(label: "com.prizm.safari.connection", qos: .userInitiated)
-    private var fd: Int32 = -1
-    private var peer: SafariSocket.Peer?
-    private var nonce: Data?
+    private let makeLink: () throws -> Link
+    private var link: Link?
 
-    func request(_ data: Data, timeout: TimeInterval = 2) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try self.perform(data, timeout: timeout) }) }
+    /// `makeLink` is replaced only in tests; the default verifies the app's signature.
+    init(makeLink: @escaping () throws -> Link = { try SafariConnection.appLink() }) { self.makeLink = makeLink }
+
+    static func appLink() throws -> Link {
+        let opened = try SafariSocket.connect()
+        let (fd, peer) = (opened.fd, opened.peer)
+        return Link(fd: fd, nonce: opened.nonce, trusted: { SafariSocket.stillTrusted(fd, peer) })
+    }
+
+    func request(_ data: Data, timeout: TimeInterval = SafariPatience.answer) async throws -> Data {
+        let ticket = SafariRequestTicket()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { continuation.resume(with: Result { try self.perform(data, timeout: timeout, ticket: ticket) }) }
+            }
+        } onCancel: {
+            ticket.cancel()
+        }
+    }
+
+    /// Connects ahead of the first request, while the popover still looks up Safari's tab.
+    /// Sends nothing; the app closes a connection that stays unused.
+    func warm() {
+        queue.async {
+            self.dropIfClosed()
+            guard self.link == nil else { return }
+            do { self.link = try self.makeLink() } catch {
+                // Not shown here: the request that follows meets the same problem and reports it.
+                Self.log.debug("Early connection failed: \(String(describing: type(of: error)), privacy: .public)")
+            }
         }
     }
 
     /// Any failure drops the connection, so a later request never reads bytes left over from
-    /// a failed or timed-out one.
-    private func perform(_ data: Data, timeout: TimeInterval) throws -> Data {
-        let reused = fd >= 0
-        do {
-            return try exchange(data, timeout: timeout)
-        } catch {
-            drop()
-            // The app closed an idle connection (or restarted): one fresh connection, once.
-            // A grant consumed by a half-delivered request makes the retry fail closed.
-            guard reused, (error as? SafariFillError) == .invalid else { throw error }
-        }
-        do {
-            return try exchange(data, timeout: timeout)
-        } catch {
-            drop()
-            throw error
+    /// a failed or timed-out one. A request that was sent is never sent again: the app may
+    /// have carried it out (a fill uses up its grant, a save opens a sheet).
+    private func perform(_ data: Data, timeout: TimeInterval, ticket: SafariRequestTicket) throws -> Data {
+        while true {
+            try ticket.check()
+            dropIfClosed()
+            let reused = link != nil
+            var sent = false
+            do {
+                return try exchange(data, timeout: timeout, ticket: ticket, sent: &sent)
+            } catch {
+                drop()
+                try ticket.check()
+                // Only an unsent request on a kept connection gets one fresh connection; the
+                // second pass is never `reused`, so this loop ends.
+                guard !sent, reused, (error as? SafariFillError) == .invalid else { throw error }
+            }
         }
     }
 
-    private func exchange(_ data: Data, timeout: TimeInterval) throws -> Data {
-        if fd < 0 {
-            let opened = try SafariSocket.connect()
-            fd = opened.fd; peer = opened.peer; nonce = opened.nonce
-        }
-        guard let peer, SafariSocket.stillTrusted(fd, peer) else { throw SafariFillError.invalid }
+    private func exchange(_ data: Data, timeout: TimeInterval, ticket: SafariRequestTicket, sent: inout Bool) throws -> Data {
+        let current = try link ?? makeLink()
+        link = current
+        try ticket.attach(current.fd)
+        defer { ticket.detach() }
+        guard current.trusted() else { throw SafariFillError.invalid }
         let deadline = Date().addingTimeInterval(timeout)
         // Only the first request carries the nonce; it proves this connection's handshake.
-        try SafariSocket.write((nonce ?? Data()) + data, to: fd, deadline: deadline)
-        nonce = nil
-        let response = try SafariSocket.read(fd, deadline: deadline)
-        guard SafariSocket.stillTrusted(fd, peer) else { drop(); throw SafariFillError.invalid }
+        // A frame that was not written whole is never acted on by the app.
+        try SafariSocket.write((current.nonce ?? Data()) + data, to: current.fd, deadline: deadline)
+        sent = true
+        link?.nonce = nil
+        let response: Data
+        do { response = try SafariSocket.read(current.fd, deadline: deadline) } catch { throw SafariFillError.noAnswer }
+        guard current.trusted() else { throw SafariFillError.invalid }
         return response
     }
 
+    /// The app closes idle connections, and quitting closes all: noticed before sending, so a
+    /// request is not lost to a connection that ended earlier. Waiting bytes answer nothing.
+    private func dropIfClosed() {
+        guard let link else { return }
+        var byte: UInt8 = 0
+        let count = recv(link.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        if count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK) { drop() }
+    }
+
     private func drop() {
-        if fd >= 0 { close(fd) }
-        fd = -1; peer = nil; nonce = nil
+        if let link { close(link.fd) }
+        link = nil
     }
 }
 

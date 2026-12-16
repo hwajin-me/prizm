@@ -40,7 +40,7 @@ import os
     private init(root: RootViewModel, vault: VaultRepositoryImpl, saves: SafariSaveCoordinator?) {
         self.root = root; self.vault = vault; self.saves = saves
     }
-    private static let log = Logger(subsystem: "com.prizm", category: "Safari")
+    nonisolated private static let log = Logger(subsystem: "com.prizm", category: "Safari")
 
     /// Records why Safari cannot reach Prizm, for the extension's popover; nil clears it.
     /// Only a short code is stored, never a path.
@@ -125,6 +125,7 @@ import os
         let randomStatus = nonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard randomStatus == errSecSuccess, (try? SafariSocket.write(nonce, to: peer, deadline: Date().addingTimeInterval(2))) != nil else { return }
         var first = true
+        var patience = SafariPatience.start
         while true {
             // Idle connections close after a while; the extension reconnects on demand.
             let idle = Date().addingTimeInterval(first ? 2 : SafariConnectionCount.idleTimeout)
@@ -137,16 +138,29 @@ import os
             } else {
                 body = packet
             }
-            let deadline = Date().addingTimeInterval(2)
-            let done = DispatchSemaphore(value: 0)
-            let result = SafariResponseBox()
+            let pending = SafariPendingResponse()
             Task { @MainActor [weak self] in
-                if let self { result.data = await self.respond(body) }
-                done.signal()
+                // A request already answered "appBusy" must never run later.
+                guard let self, pending.claim() else { return }
+                pending.finish(await self.respond(body))
             }
-            guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success,
-                  let response = result.data, SafariSocket.stillTrusted(peer, verified),
-                  (try? SafariSocket.write(response, to: peer, deadline: deadline)) != nil else { return }
+            let response: Data
+            switch pending.wait(start: patience, finish: SafariPatience.finish) {
+            case .reply(let data):
+                response = data
+                patience = SafariPatience.start
+            case .notStarted:
+                // The main thread is busy: say so, instead of a silence that looks like a lock.
+                // The next request on this connection waits longer.
+                Self.log.info("Safari request answered as busy")
+                response = SafariSaveReply.status("appBusy")
+                patience = SafariPatience.startAfterBusy
+            case .noAnswer:
+                Self.log.error("Safari request did not finish in time")
+                return
+            }
+            guard SafariSocket.stillTrusted(peer, verified),
+                  (try? SafariSocket.write(response, to: peer, deadline: Date().addingTimeInterval(2))) != nil else { return }
         }
     }
 
@@ -247,10 +261,51 @@ nonisolated enum SafariSaveReply {
     }
 }
 
-/// The semaphore publishes the actor-prepared immutable response to the socket thread.
-/// `nonisolated`: it is created on the socket thread, outside the default main actor.
-nonisolated private final class SafariResponseBox: @unchecked Sendable {
-    nonisolated(unsafe) var data: Data?
+/// Hands one request from the socket thread to the main actor and its reply back. The main
+/// actor claims the request before touching it; the socket thread can give up only on a request
+/// nobody claimed. So each request either runs, or is reported as not run, never both.
+nonisolated final class SafariPendingResponse: @unchecked Sendable {
+    nonisolated enum Outcome: Equatable {
+        case reply(Data)
+        /// Nobody claimed it in time, and nobody can any more.
+        case notStarted
+        /// It began but did not finish in time.
+        case noAnswer
+    }
+    nonisolated private enum State { case waiting, started, abandoned, finished(Data) }
+    private let condition = NSCondition()
+    private var state = State.waiting
+
+    func claim() -> Bool {
+        condition.withLock {
+            guard case .waiting = state else { return false }
+            state = .started
+            condition.signal()
+            return true
+        }
+    }
+
+    func finish(_ data: Data) {
+        condition.withLock {
+            state = .finished(data)
+            condition.signal()
+        }
+    }
+
+    func wait(start: TimeInterval, finish: TimeInterval) -> Outcome {
+        condition.withLock {
+            let startBy = Date().addingTimeInterval(start)
+            while case .waiting = state, condition.wait(until: startBy) {}
+            if case .waiting = state {
+                state = .abandoned
+                return .notStarted
+            }
+            let finishBy = Date().addingTimeInterval(finish)
+            while case .started = state, condition.wait(until: finishBy) {}
+            if case .finished(let data) = state { return .reply(data) }
+            return .noAnswer
+        }
+    }
 }
 
 /// Bounds concurrent extension connections (Safari runs one extension process; a few are

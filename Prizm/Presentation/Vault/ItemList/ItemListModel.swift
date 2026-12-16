@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // MARK: - Item list display model
 //
@@ -117,39 +118,73 @@ nonisolated struct ItemListSection: Identifiable, Equatable {
 /// did not change, and a row costs a metadata, template and website parse: 5,000 of them per
 /// keystroke kept typing behind. A row is reused only for an equal item and organization
 /// name; everything else a row depends on (collections, field settings) resets the cache.
-nonisolated final class ItemListRowCache {
-    private var rows: [String: ItemListRow] = [:]
-    private var collections: [OrgCollection] = []
-    private var configurationRevision: Int?
+///
+/// Thread safe: large lists are built off the main actor while the main actor may start another
+/// build or lock the vault. Each build works through the `Session` that `prepare` returned, which
+/// goes dead once the cache is emptied for a lock, other permissions or other settings. A late
+/// build therefore can neither put decrypted rows back after a lock nor leave rows with
+/// outdated permissions for the next build.
+nonisolated final class ItemListRowCache: Sendable {
+    private nonisolated struct State {
+        var rows: [String: ItemListRow] = [:]
+        var collections: [OrgCollection] = []
+        var configurationRevision: Int?
+        /// Bumped whenever existing rows become invalid.
+        var epoch = 0
+    }
+    private let state = Mutex(State())
 
     init() {}
 
-    /// Call before each rebuild. Clears rows built with other collection permissions or
-    /// field settings, and rows of items long gone (more than twice the live count).
-    func prepare(collections: [OrgCollection], configurationRevision: Int, itemCount: Int) {
-        if collections != self.collections || configurationRevision != self.configurationRevision
-            || rows.count > 2 * max(itemCount, 500) {
-            rows.removeAll(keepingCapacity: true)
+    /// One build's access to the cache; see the type's comment.
+    nonisolated struct Session: Sendable {
+        fileprivate let cache: ItemListRowCache
+        fileprivate let epoch: Int
+
+        func row(for item: VaultItem, orgName: String?) -> ItemListRow? {
+            let id = item.id
+            let cached = cache.state.withLock { $0.epoch == epoch ? $0.rows[id] : nil }
+            // Compared outside the lock: equality walks the whole decrypted item.
+            guard var row = cached, row.orgName == orgName, row.item == item else { return nil }
+            row.matchSummary = nil
+            return row
         }
-        self.collections = collections
-        self.configurationRevision = configurationRevision
+
+        func store(_ row: ItemListRow) {
+            var row = row
+            row.matchSummary = nil
+            let stored = row
+            cache.state.withLock { if $0.epoch == epoch { $0.rows[stored.id] = stored } }
+        }
     }
 
-    func removeAll() { rows.removeAll() }
-
-    var count: Int { rows.count }
-
-    func row(for item: VaultItem, orgName: String?) -> ItemListRow? {
-        guard var row = rows[item.id], row.item == item, row.orgName == orgName else { return nil }
-        row.matchSummary = nil
-        return row
+    /// Call before each rebuild, on the actor that decided to rebuild. Clears rows built with
+    /// other collection permissions or field settings, and rows of items long gone (more than
+    /// twice the live count).
+    @discardableResult
+    func prepare(collections: [OrgCollection], configurationRevision: Int, itemCount: Int) -> Session {
+        let epoch = state.withLock { state in
+            if collections != state.collections || configurationRevision != state.configurationRevision {
+                state.rows.removeAll(keepingCapacity: true)
+                state.epoch += 1
+            } else if state.rows.count > 2 * max(itemCount, 500) {
+                state.rows.removeAll(keepingCapacity: true)
+            }
+            state.collections = collections
+            state.configurationRevision = configurationRevision
+            return state.epoch
+        }
+        return Session(cache: self, epoch: epoch)
     }
 
-    func store(_ row: ItemListRow) {
-        var row = row
-        row.matchSummary = nil
-        rows[row.id] = row
+    func removeAll() {
+        state.withLock {
+            $0.rows.removeAll()
+            $0.epoch += 1
+        }
     }
+
+    var count: Int { state.withLock { $0.rows.count } }
 }
 
 nonisolated enum ItemListBuilder {
@@ -161,7 +196,7 @@ nonisolated enum ItemListBuilder {
 
     /// Groups already-sorted items by first letter, keeping their order inside each group.
     static func sections(for items: [VaultItem], organizations: [Organization] = [],
-                         collections: [OrgCollection] = [], cache: ItemListRowCache? = nil) -> [ItemListSection] {
+                         collections: [OrgCollection] = [], cache: ItemListRowCache.Session? = nil) -> [ItemListSection] {
         let orgNames = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var order: [String] = []
         var groups: [String: [ItemListRow]] = [:]
@@ -232,12 +267,12 @@ nonisolated struct ItemListOptions: Equatable {
     var filter: ItemListFilter = .all
 }
 
-extension ItemListBuilder {
+nonisolated extension ItemListBuilder {
     /// While searching, results keep the search ranking in one "Results" section; the list
     /// filter still applies and each row says where it matched.
     static func resultSections(for items: [VaultItem], organizations: [Organization], filter: ItemListFilter,
                                collections: [OrgCollection] = [],
-                               matches: [String: VaultSearchMatch], cache: ItemListRowCache? = nil) -> [ItemListSection] {
+                               matches: [String: VaultSearchMatch], cache: ItemListRowCache.Session? = nil) -> [ItemListSection] {
         let kept = filter == .all ? items : items.filter(filter.includes)
         guard !kept.isEmpty else { return [] }
         let orgNames = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -253,8 +288,8 @@ extension ItemListBuilder {
 
     static let resultsTitle = "Results"
 
-    nonisolated private static func row(_ item: VaultItem, orgName: String?, collections: [OrgCollection],
-                            configuration: FieldIntegrationSettings, cache: ItemListRowCache?) -> ItemListRow {
+    private static func row(_ item: VaultItem, orgName: String?, collections: [OrgCollection],
+                            configuration: FieldIntegrationSettings, cache: ItemListRowCache.Session?) -> ItemListRow {
         if let cached = cache?.row(for: item, orgName: orgName) { return cached }
         let row = ItemListRow(item: item, orgName: orgName, collections: collections, configuration: configuration)
         cache?.store(row)
@@ -265,7 +300,7 @@ extension ItemListBuilder {
     /// repository's A to Z order (reversed for Z to A) under letter headers; date orders use
     /// Today / Yesterday / Previous 7 Days / Previous 30 Days / month headers.
     static func sections(for items: [VaultItem], organizations: [Organization], options: ItemListOptions,
-                         collections: [OrgCollection] = [], cache: ItemListRowCache? = nil,
+                         collections: [OrgCollection] = [], cache: ItemListRowCache.Session? = nil,
                          now: Date = Date(), calendar: Calendar = .current) -> [ItemListSection] {
         let kept = options.filter == .all ? items : items.filter(options.filter.includes)
         switch options.sort {
@@ -300,6 +335,68 @@ extension ItemListBuilder {
         if days >= 0 && days < 7 { return "Previous 7 Days" }
         if days >= 0 && days < 30 { return "Previous 30 Days" }
         return date.formatted(.dateTime.month(.wide).year())
+    }
+}
+
+// MARK: - Built list
+
+/// Everything one build of the list depends on.
+nonisolated struct ItemListInput: Sendable {
+    /// What a search or category load returned, with the pane it was loaded for.
+    nonisolated struct Source: Sendable {
+        var items: [VaultItem] = []
+        var matches: [String: VaultSearchMatch] = [:]
+        /// Ranked search results instead of letter or date groups.
+        var isRanked = false
+        /// The category on screen; `.allItems` during a global search, whose results always use
+        /// the regular list. Nil until something was loaded (and again after a lock).
+        var pane: SidebarSelection?
+    }
+    var source = Source()
+    var organizations: [Organization] = []
+    var collections: [OrgCollection] = []
+    var options = ItemListOptions()
+}
+
+/// The finished middle column: items, rows and lookups that belong together. Built in one go,
+/// off the main actor for large vaults, and published as one value, so no view ever sees the
+/// items of one list with the rows of another.
+nonisolated struct ItemListSnapshot: Sendable {
+    private(set) var source = ItemListInput.Source()
+    private(set) var sections: [ItemListSection] = []
+    /// Rows by ID, so menus, bulk actions and codes look rows up in O(1).
+    private(set) var rowsByID: [String: ItemListRow] = [:]
+    /// Position in `items`, filtered-out items included.
+    private(set) var indexByID: [String: Int] = [:]
+    /// IDs the search returned (before the list filter); nil without a query.
+    private(set) var searchResultIDs: Set<String>?
+
+    var items: [VaultItem] { source.items }
+    var pane: SidebarSelection? { source.pane }
+
+    /// Nothing loaded yet.
+    init() {}
+
+    init(_ input: ItemListInput, cache: ItemListRowCache.Session? = nil) {
+        source = input.source
+        sections = input.source.isRanked
+            ? ItemListBuilder.resultSections(for: input.source.items, organizations: input.organizations,
+                                             filter: input.options.filter, collections: input.collections,
+                                             matches: input.source.matches, cache: cache)
+            : ItemListBuilder.sections(for: input.source.items, organizations: input.organizations,
+                                       options: input.options, collections: input.collections, cache: cache)
+        rowsByID = Dictionary(sections.lazy.flatMap(\.rows).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        indexByID = Dictionary(input.source.items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        searchResultIDs = input.source.isRanked ? Set(input.source.items.map(\.id)) : nil
+    }
+
+    func item(id: String) -> VaultItem? { indexByID[id].map { items[$0] } }
+
+    /// Builds off the main actor. Nil when a newer build replaced this one.
+    @concurrent static func build(_ input: ItemListInput, cache: ItemListRowCache.Session) async -> ItemListSnapshot? {
+        guard !Task.isCancelled else { return nil }
+        let snapshot = ItemListSnapshot(input, cache: cache)
+        return Task.isCancelled ? nil : snapshot
     }
 }
 

@@ -8,6 +8,10 @@ private final class FakePage: SafariFrameChannel {
     var snapshotTimesOut = false
     /// Runs while a snapshot request is outstanding (the popover may close meanwhile).
     var onSnapshot: (@MainActor () -> Void)?
+    /// The first snapshots show no form yet, as on a page that renders it later.
+    var snapshotsWithoutForm = 0
+    /// Answers for the next fills; "ok" once used up.
+    var fillStatuses: [String] = []
     private(set) var snapshots = 0
     private(set) var fills: [[String: SafariJSON]] = []
     let tab = SafariTabID(rawValue: 7)
@@ -26,10 +30,10 @@ private final class FakePage: SafariFrameChannel {
             if snapshotTimesOut { throw SafariPageChannelError.timeout }
             snapshots += 1
             onSnapshot?()
-            return ["snapshot": Self.loginSnapshot(origin: info?.origin ?? "")]
+            return ["snapshot": Self.loginSnapshot(origin: info?.origin ?? "", form: snapshots > snapshotsWithoutForm)]
         case SafariPageMessage.fill:
             fills.append(payload)
-            return ["status": .string("ok")]
+            return ["status": .string(fillStatuses.isEmpty ? "ok" : fillStatuses.removeFirst())]
         default:
             throw SafariPageChannelError.malformedReply
         }
@@ -41,7 +45,7 @@ private final class FakePage: SafariFrameChannel {
         throw SafariPageChannelError.noPage
     }
 
-    static func loginSnapshot(origin: String) -> SafariJSON {
+    static func loginSnapshot(origin: String, form: Bool = true) -> SafariJSON {
         func field(_ element: Int, _ type: String, _ autocomplete: String) -> SafariJSON {
             let rect: SafariJSON = .object(["x": .number(20), "y": .number(Double(20 + element * 40)), "width": .number(200), "height": .number(24)])
             return .object(["element": .number(Double(element)), "tag": .string("input"), "type": .string(type),
@@ -52,7 +56,7 @@ private final class FakePage: SafariFrameChannel {
         }
         return .object(["document": .string("0123456789abcdef"), "sequence": .number(1), "scriptOrigin": .string(origin), "isTop": .bool(true),
                         "viewport": .object(["x": .number(0), "y": .number(0), "width": .number(1000), "height": .number(800)]),
-                        "formCount": .number(1), "fields": .array([field(0, "text", "username"), field(1, "password", "current-password")])])
+                        "formCount": .number(1), "fields": .array(form ? [field(0, "text", "username"), field(1, "password", "current-password")] : [])])
     }
 }
 
@@ -61,6 +65,12 @@ private final class FakeApp: @unchecked Sendable {
     private let lock = NSLock()
     private var log: [[String: Any]] = []
     var failure: SafariFillError?
+    /// Fails only this action.
+    var failures: [String: SafariFillError] = [:]
+    /// Statuses for the next requests of an action; "ok" once used up.
+    var statuses: [String: [String]] = [:]
+    /// Never answers; ends only when the request is cancelled.
+    var hangs = false
     var rows: [[String: Any]] = [["id": "a", "title": "Shop", "requestID": "r1"]]
 
     var actions: [String] { lock.withLock { log.compactMap { $0["action"] as? String } } }
@@ -72,12 +82,17 @@ private final class FakeApp: @unchecked Sendable {
         var client = SafariAppClient()
         client.transport = { [self] data in
             let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-            let (failure, rows, listing): (SafariFillError?, [[String: Any]], Int) = lock.withLock {
+            let action = request["action"] as? String ?? ""
+            try Task.checkCancellation()
+            let (failure, status, rows, listing): (SafariFillError?, String?, [[String: Any]], Int) = lock.withLock {
                 log.append(request)
-                if request["action"] as? String == "summaries" { listings += 1 }
-                return (self.failure, self.rows, listings)
+                if action == "summaries" { listings += 1 }
+                let status = statuses[action]?.isEmpty == false ? statuses[action]?.removeFirst() : nil
+                return (self.failure ?? failures[action], status, self.rows, listings)
             }
+            if hangs { try await Task.sleep(for: .seconds(60)) }
             if let failure { throw failure }
+            if let status { return try JSONSerialization.data(withJSONObject: ["version": 1, "status": status] as [String: Any]) }
             // Every listing hands out new one-use grants, as the app does.
             let granted = rows.map { row in row.merging(["requestID": "grant-\(listing)"]) { _, new in new } }
             let reply: [String: Any] = request["action"] as? String == "fill"
@@ -232,6 +247,128 @@ final class SafariPopoverModelTests: XCTestCase {
         await model.choose(try XCTUnwrap(model.rows.first))
         XCTAssertEqual(page.snapshots, 1)
         XCTAssertEqual(page.fills.count, 1)
+    }
+
+    // MARK: - Forms that render late
+
+    func testAFormRenderedAfterOpeningIsFilledOnceFromAFreshSnapshot() async throws {
+        page = FakePage()
+        page.snapshotsWithoutForm = 1
+        let model = makeModel()
+        await model.refresh()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(page.snapshots, 2)
+        XCTAssertEqual(page.fills.count, 1)
+        XCTAssertEqual(app.actions, ["summaries", "fill"], "The values are asked for once")
+        XCTAssertEqual(used, ["a"])
+    }
+
+    func testAPageWithoutAFormIsReadAgainOnlyOnce() async throws {
+        page = FakePage()
+        page.snapshotsWithoutForm = .max
+        let model = makeModel()
+        await model.refresh()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(page.snapshots, 2)
+        XCTAssertTrue(page.fills.isEmpty)
+        XCTAssertEqual(model.notice?.isError, true)
+        XCTAssertEqual(model.phase, .ready)
+    }
+
+    func testAPageReplacedTwiceIsNotShownAsLocked() async throws {
+        page = FakePage()
+        page.fillStatuses = ["gone", "gone"]
+        let model = makeModel()
+        await model.refresh()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(page.fills.count, 2, "Both were refused before anything was written")
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.notice?.isError, true)
+        XCTAssertTrue(used.isEmpty)
+    }
+
+    // MARK: - A busy app
+
+    func testABusyAppIsNotShownAsLocked() async {
+        app = FakeApp()
+        app.statuses = ["summaries": ["appBusy"]]
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .busy)
+        await model.refresh()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.rows.map(\.id), ["a"])
+    }
+
+    func testAListingWithoutAnAnswerIsShownAsBusy() async {
+        app = FakeApp()
+        app.failure = .noAnswer
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .busy)
+    }
+
+    func testABusyAppIsAskedAgainByItself() async throws {
+        page = FakePage()
+        app = FakeApp()
+        app.statuses = ["summaries": ["appBusy", "appBusy"]]
+        let model = SafariPopoverModel(.init(channel: page, app: app.client, defaults: AppDefaults.ephemeral(),
+                                             retryInterval: .milliseconds(10), retryLimit: .seconds(60)))
+        await model.refresh()
+        for _ in 0..<500 where model.phase != .ready { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(app.actions, ["summaries", "summaries", "summaries"])
+        model.close()
+    }
+
+    func testAFillTheBusyAppDidNotRunIsAskedOnceMore() async throws {
+        app = FakeApp()
+        app.statuses = ["fill": ["appBusy"]]
+        let model = makeModel()
+        await model.refresh()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(app.actions, ["summaries", "fill", "fill"])
+        XCTAssertEqual(page.fills.count, 1)
+        XCTAssertEqual(used, ["a"])
+    }
+
+    func testAStillBusyAppLeavesTheRowUsable() async throws {
+        app = FakeApp()
+        app.statuses = ["fill": ["appBusy", "appBusy"]]
+        let model = makeModel()
+        await model.refresh()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(app.actions, ["summaries", "fill", "fill"])
+        XCTAssertTrue(page.fills.isEmpty)
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.rows.first?.used, false)
+    }
+
+    func testAFillWithoutAnAnswerIsNeverRepeated() async throws {
+        app = FakeApp()
+        app.failures = ["fill": .noAnswer]
+        let model = makeModel()
+        await model.refresh()
+        let row = try XCTUnwrap(model.rows.first)
+        await model.choose(row)
+        await model.choose(row)
+        XCTAssertEqual(app.actions, ["summaries", "fill"])
+        XCTAssertTrue(page.fills.isEmpty)
+        XCTAssertEqual(model.phase, .ready, "Not shown as locked")
+        XCTAssertEqual(model.notice?.isError, true)
+    }
+
+    func testClosingCancelsTheListingRequest() async throws {
+        app = FakeApp()
+        app.hangs = true
+        let model = makeModel()
+        let listing = Task { await model.refresh() }
+        for _ in 0..<500 where app.actions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let closed = ContinuousClock.now
+        model.close()
+        await listing.value
+        XCTAssertLessThan(ContinuousClock.now - closed, .seconds(10), "The request ended with the popover")
+        XCTAssertEqual(model.phase, .loading)
     }
 
     func testBridgeFailureIsNamed() async {

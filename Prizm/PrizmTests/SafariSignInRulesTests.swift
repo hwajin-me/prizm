@@ -348,7 +348,7 @@ final class SafariSignInRulesTests: XCTestCase {
     func testEveryStopHasItsOwnExplanation() {
         let fallback = SafariSignInMessages.text("rejected", provider: "Google")
         for code in ["consent", "captcha", "passkey", "approval", "sms", "change", "error", "unknown", "again", "wrongAccount", "noSubmit",
-                     "stalled", "otpMissing", "expired", "locked", "left", "closed", "success", "finished", "none", "ambiguous", "signup",
+                     "stalled", "otpMissing", "expired", "locked", "appBusy", "left", "closed", "success", "finished", "none", "ambiguous", "signup",
                      "foreign", "frame", "clicked", "apple", "websiteAccess", "reprompt", "hidden", "uri", "chain", "link", "unavailable",
                      "untrusted", "missing", "noNavigation", "changed", "cancelled", "identity", "windows", "wrongSite"] {
             XCTAssertNotEqual(SafariSignInMessages.text(code, provider: "Google"), fallback, code)

@@ -128,7 +128,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// The user already chose one record in QuickType; unlocking is the only step left.
     private func completeAfterUnlock() {
         guard let record = model.requestedRecord, model.unlocked, !completed,
-              let item = model.filtered.first(where: { $0.id == record }) else { return }
+              let item = model.ranked.first(where: { $0.id == record })?.item else { return }
         fill(item)
     }
 
@@ -285,13 +285,14 @@ final class CredentialPickerModel {
     var priorityFieldNames: [String] = [LoginMatchRanking.defaultPriorityFieldName]
     var lastUsed: [String: Date] = [:]
     var listScope = CredentialListScope.all
-    func matchesPasskey(_ item: VaultItem) -> Bool {
-        guard let passkeyRP, case .login(let login) = item.content else { return false }
-        return login.passkeys.contains { key in
-            key.rpId == passkeyRP && key.credentialId.map { allowedPasskeys.isEmpty || allowedPasskeys.contains($0) } == true
+    func matchesPasskey(_ item: VaultItem) -> Bool { query.matchesPasskey(item) }
+    var search = "" {
+        didSet {
+            guard search != oldValue, unlocked else { return }
+            let pass = startRanking(items)
+            Task { await publish(pass) }
         }
     }
-    var search = ""
     var password = ""
     var error: String?
     var busy = false
@@ -299,25 +300,38 @@ final class CredentialPickerModel {
     var unlocked: Bool { expiresAt.map { $0 > Date() } ?? false }
 
     init(vault: any CredentialVault) { self.vault = vault }
-    var filtered: [VaultItem] { ranked.map(\.item) }
 
-    /// Matching logins in display order: passkeys for the relying party first, then
-    /// `LoginMatchRanking` (priority, closeness, favorite, name). Nothing is preselected, so a
-    /// sibling-subdomain login is only ever filled when the user picks it.
-    var ranked: [LoginMatchRanking.Ranked] {
-        guard unlocked else { return [] }
-        let eligible = items.filter { item in
-            guard case .login(let login) = item.content else { return false }
-            guard !oneTimeCodes || login.hasUsableOneTimeCode else { return false }
-            let eligible = passkeyRP == nil || matchesPasskey(item) || passwordsAllowed
-            return eligible && (matchesPasskey(item) || CredentialSelectionPolicy.matches(record: item.id, requestedRecord: requestedRecord, uris: login.uris, services: services))
-                && (search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
-                    || (login.username?.localizedCaseInsensitiveContains(search) ?? false))
-        }
-        let ordered = LoginMatchRanking.rank(eligible, services: services, order: order, lastUsed: lastUsed,
-                                             priorityFieldNames: priorityFieldNames)
-        return ordered.filter { matchesPasskey($0.item) } + ordered.filter { !matchesPasskey($0.item) }
+    /// Matching logins in display order, computed off the main actor once per input change.
+    /// The previous list stays visible until the newest result arrives.
+    private(set) var ranked: [LoginMatchRanking.Ranked] = []
+    @ObservationIgnored private var rankingTask: Task<[LoginMatchRanking.Ranked], Never>?
+    @ObservationIgnored private var rankingID: UInt64 = 0
+    private typealias RankingPass = (id: UInt64, task: Task<[LoginMatchRanking.Ranked], Never>)
+
+    private var query: CredentialPickerQuery {
+        CredentialPickerQuery(services: services, requestedRecord: requestedRecord, passkeyRP: passkeyRP,
+                              allowedPasskeys: allowedPasskeys, passwordsAllowed: passwordsAllowed,
+                              oneTimeCodes: oneTimeCodes, order: order, priorityFieldNames: priorityFieldNames,
+                              lastUsed: lastUsed, search: search)
     }
+
+    private func startRanking(_ items: [VaultItem]) -> RankingPass {
+        rankingTask?.cancel()
+        rankingID &+= 1
+        let query = self.query
+        let task = Task.detached(priority: .userInitiated) { query.ranked(items) }
+        rankingTask = task
+        return (rankingID, task)
+    }
+
+    /// Shows the result unless a newer pass started or the session was cleared meanwhile.
+    private func publish(_ pass: RankingPass) async {
+        let result = await pass.task.value
+        guard pass.id == rankingID else { return }
+        ranked = result
+        rankingTask = nil
+    }
+
     func unlock(biometric: Bool) async {
         guard !busy else { return }
         busy = true; error = nil
@@ -331,6 +345,14 @@ final class CredentialPickerModel {
             let result = try await (biometric ? vault.unlockWithBiometrics(scope: listScope)
                                               : vault.unlock(password: bytes, scope: listScope))
             guard attempt == generation, !Task.isCancelled else { await vault.lock(); return }
+            // Ranked before the list appears: no empty flash, and a record already chosen in
+            // QuickType can be completed as soon as this call returns.
+            await publish(startRanking(result))
+            guard attempt == generation, !Task.isCancelled else {
+                if attempt == generation { ranked = [] }
+                await vault.lock()
+                return
+            }
             items = result
             partialVault = vault.hasPartialVault
             expiresAt = Date().addingTimeInterval(CredentialSessionPolicy.timeout)
@@ -352,7 +374,8 @@ final class CredentialPickerModel {
     func clear() {
         generation += 1
         timeout?.cancel(); timeout = nil
-        items = []; expiresAt = nil; password = ""; search = ""; partialVault = false
+        rankingTask?.cancel(); rankingTask = nil; rankingID &+= 1
+        ranked = []; items = []; expiresAt = nil; password = ""; search = ""; partialVault = false
         lockBarrier.schedule { [vault] in await vault.lock() }
     }
     func oneTimeCode(record: String?, services: [String]) async -> String? {
@@ -436,7 +459,7 @@ private struct CredentialPickerView: View {
                     }
                     .searchable(text: $model.search, prompt: "Search logins")
                     .overlay {
-                        if model.filtered.isEmpty {
+                        if model.ranked.isEmpty {
                             ContentUnavailableView("No Matching Logins", systemImage: "key", description: Text("Try another search or add a login in Prizm."))
                         }
                     }

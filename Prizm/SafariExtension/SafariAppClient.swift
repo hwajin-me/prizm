@@ -10,6 +10,9 @@ nonisolated struct SafariAppClient: Sendable {
     var transport: @Sendable (Data) async throws -> Data = { data in
         try await SafariConnection.shared.request(data)
     }
+    /// Connects ahead of the first request. Does nothing unless the extension sets it, so
+    /// tests never open the real socket.
+    var warm: @Sendable () -> Void = {}
 
     /// Sends one message; the reply must be a JSON object with `version` 1.
     func request(_ payload: [String: SafariJSON]) async throws -> [String: SafariJSON] {

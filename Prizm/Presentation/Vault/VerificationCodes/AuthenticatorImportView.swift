@@ -285,6 +285,8 @@ final class AuthenticatorImportViewModel: ObservableObject {
 struct AuthenticatorImportSheet: View {
     @ObservedObject var model: AuthenticatorImportViewModel
     let items: [VaultItem]
+    /// Changes with `items`; compared instead of the whole vault on every body update.
+    let itemsRevision: Int
     let readOnly: Bool
     let canEdit: (VaultItem) -> Bool
     var onImported: () -> Void = {}
@@ -345,7 +347,7 @@ struct AuthenticatorImportSheet: View {
         .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
                minHeight: ControlMetrics.editorMinHeight)
         .onAppear { model.items = items; model.canEdit = canEdit }
-        .onChange(of: items) { _, items in model.items = items }
+        .onChange(of: itemsRevision) { _, _ in model.items = items }
         .onDisappear { model.clear(); pastedLink = "" }
         .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted, perform: drop)
     }

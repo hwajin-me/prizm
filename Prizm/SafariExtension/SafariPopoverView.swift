@@ -70,6 +70,8 @@ struct SafariPopoverView: View {
             message("Reload this page so Prizm can see its forms. Pages that were open before you allowed Prizm need one reload.", systemImage: "arrow.clockwise")
         case .locked:
             stateWithApp("Prizm is locked. Unlock it; this list refreshes by itself.", systemImage: "lock")
+        case .busy:
+            message("Prizm is busy. This list refreshes by itself.", systemImage: "hourglass")
         case .notRunning:
             stateWithApp("Prizm is not running. Open it and unlock your vault.", systemImage: "app.dashed")
         case .bridgeFailed:

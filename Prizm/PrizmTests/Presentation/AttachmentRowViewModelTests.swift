@@ -68,7 +68,7 @@ final class AttachmentRowViewModelTests: XCTestCase {
         let sut = makeSUT()
 
         sut.open()
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where !mockTempMgr.registerCalled { try await Task.sleep(for: .milliseconds(10)) }
 
         XCTAssertTrue(mockTempMgr.registerCalled)
         XCTAssertNil(sut.actionError)
@@ -425,7 +425,7 @@ final class AttachmentRowViewModelTransferTests: XCTestCase {
         sut.open()
         XCTAssertEqual(sut.activity, .opening)
         XCTAssertTrue(sut.canCancel)
-        try await Task.sleep(for: .milliseconds(200))
+        for _ in 0..<500 where opened == nil || sut.activity != nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(opened)
         XCTAssertNil(sut.activity)
         XCTAssertNil(sut.transferProgress)

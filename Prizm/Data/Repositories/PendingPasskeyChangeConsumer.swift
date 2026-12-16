@@ -132,6 +132,8 @@ actor PendingPasskeyChangeConsumer {
                 if try await queue.acknowledge(record) { result.drainedCount += 1 }
             } catch {
                 if case APIError.httpError(statusCode: 401, body: _) = error { throw SyncError.networkUnavailable }
+                // The token refresh failed or the session ended: not a verdict on this record.
+                if error is SyncError { throw error }
                 if let session = error as? SessionFailure { throw session.underlying }
                 if case PendingPasskeyChangeError.revoked = error { throw error }
                 if error is PrizmCryptoServiceError { throw error }

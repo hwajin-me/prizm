@@ -378,7 +378,7 @@ final class SafariSignInDriver {
     }
 
     nonisolated static func stopCode(_ status: String?) -> String {
-        ["locked": "locked", "expired": "expired", "used": "again", "missing": "missing"][status ?? ""] ?? "rejected"
+        ["locked": "locked", "appBusy": "appBusy", "expired": "expired", "used": "again", "missing": "missing"][status ?? ""] ?? "rejected"
     }
 
     private func press(_ element: Int, _ snapshot: SafariPageSnapshot, tab: SafariTabID, origin: String) async throws -> Bool {

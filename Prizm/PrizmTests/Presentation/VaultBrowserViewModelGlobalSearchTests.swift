@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import Prizm
 
@@ -261,7 +262,7 @@ private final class RankedSearchStub: RankedSearchVaultUseCase, @unchecked Senda
 
 extension VaultBrowserViewModelGlobalSearchTests {
 
-    private func rankedSUT(_ stub: RankedSearchStub) -> VaultBrowserViewModel {
+    private func rankedSUT(_ stub: any SearchVaultUseCase) -> VaultBrowserViewModel {
         let syncRepo = MockSyncTimestampRepository(storedDate: nil)
         return VaultBrowserViewModel(
             vault: vault, search: stub,
@@ -356,5 +357,136 @@ extension VaultBrowserViewModelGlobalSearchTests {
         sut.refreshItemSelection()
         await settle()
         XCTAssertNil(sut.itemSelection)
+    }
+}
+
+// MARK: - Large lists are built off the main actor
+
+/// An editable vault: a query matches names, an empty one returns everything.
+@MainActor
+private final class LargeVaultSearchStub: SearchVaultUseCase {
+    var items: [VaultItem]
+    init(count: Int) {
+        items = (0..<count).map { LargeVaultSearchStub.item("item-\($0)", name: "Service \($0)") }
+    }
+    static func item(_ id: String, name: String) -> VaultItem {
+        VaultItem(id: id, name: name, isFavorite: false, isDeleted: false,
+                  creationDate: Date(timeIntervalSince1970: 0), revisionDate: Date(timeIntervalSince1970: 0),
+                  content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))
+    }
+    func execute(query: String, in selection: SidebarSelection) async throws -> [VaultItem] {
+        query.isEmpty ? items : items.filter { $0.name.contains(query) }
+    }
+}
+
+extension VaultBrowserViewModelGlobalSearchTests {
+
+    private static let largeCount = VaultBrowserViewModel.backgroundListThreshold + 100
+
+    private func wait(_ message: String, until condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), message)
+    }
+
+    private func loadedLargeSUT() async -> (VaultBrowserViewModel, LargeVaultSearchStub) {
+        let stub = LargeVaultSearchStub(count: Self.largeCount)
+        let model = rankedSUT(stub)
+        await wait("the large list loads") { model.displayedItems.count == Self.largeCount }
+        return (model, stub)
+    }
+
+    func testLargeListPublishesItemsAndRowsTogetherAndNeverEmpty() async {
+        let (model, _) = await loadedLargeSUT()
+        var published: [ItemListSnapshot] = []
+        let subscription = model.$list.dropFirst().sink { published.append($0) }
+        defer { subscription.cancel() }
+
+        model.searchQuery = "Service 1"
+        model.refreshItems()
+        await wait("the search result is shown") { model.searchResultIDs != nil }
+        model.searchQuery = ""
+        model.refreshItems()
+        await wait("the whole list returns") { model.displayedItems.count == Self.largeCount }
+
+        XCTAssertFalse(published.isEmpty)
+        for list in published {
+            XCTAssertFalse(list.items.isEmpty, "the old list stays until the new one is ready")
+            XCTAssertEqual(Set(list.sections.flatMap(\.rows).map(\.id)), Set(list.items.map(\.id)))
+            XCTAssertEqual(list.rowsByID.count, list.items.count)
+            XCTAssertEqual(list.indexByID.count, list.items.count)
+        }
+    }
+
+    func testOnlyTheNewestLargeBuildIsPublished() async {
+        let (model, _) = await loadedLargeSUT()
+        var published = 0
+        let subscription = model.$list.dropFirst().sink { _ in published += 1 }
+        defer { subscription.cancel() }
+
+        model.listOptions = ItemListOptions(descending: true)
+        model.listOptions = ItemListOptions(sort: .modified)
+        model.listOptions = ItemListOptions(filter: .passkey)
+        XCTAssertEqual(model.listRowsByID.count, Self.largeCount, "the old list stays until the new one is ready")
+        await wait("the last filter wins") { model.listSections.isEmpty }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(published, 1)
+        XCTAssertEqual(model.displayedItems.count, Self.largeCount)
+    }
+
+    func testSmallListIsRebuiltAtOnce() async {
+        let model = rankedSUT(LargeVaultSearchStub(count: 3))
+        await wait("the list loads") { model.displayedItems.count == 3 }
+        model.listOptions = ItemListOptions(filter: .passkey)
+        XCTAssertTrue(model.listSections.isEmpty)
+        model.listOptions = ItemListOptions()
+        XCTAssertEqual(model.listRowsByID.count, 3)
+    }
+
+    func testLockDuringALargeBuildLeavesNothingBehind() async {
+        let (model, _) = await loadedLargeSUT()
+        model.listOptions = ItemListOptions(descending: true)
+        model.clear()
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(model.displayedItems.isEmpty)
+        XCTAssertTrue(model.listSections.isEmpty)
+        XCTAssertNil(model.list.pane)
+    }
+
+    func testFilteredOutSelectionIsDroppedAfterALargeBuild() async {
+        let (model, _) = await loadedLargeSUT()
+        model.selectedItemIDs = ["item-1"]
+        model.listOptions = ItemListOptions(filter: .passkey)
+        await wait("the filter applies") { model.listSections.isEmpty }
+        XCTAssertTrue(model.selectedItemIDs.isEmpty)
+    }
+
+    func testANewItemStaysSelectedWhileAnOlderBuildFinishes() async {
+        let (model, stub) = await loadedLargeSUT()
+        let created = LargeVaultSearchStub.item("new", name: "New")
+        model.listOptions = ItemListOptions(descending: true)
+        stub.items.append(created)
+        model.itemSelection = created
+        model.refreshItems()
+        await wait("the new item is listed") { model.listRowsByID["new"] != nil }
+        XCTAssertEqual(model.selectedItemIDs, ["new"])
+    }
+
+    func testCodesPaneIgnoresTheListFilterAndArrivesWithItsRows() async {
+        let model = rankedSUT(LargeVaultSearchStub(count: 3))
+        await wait("the list loads") { model.displayedItems.count == 3 }
+        model.listOptions = ItemListOptions(filter: .passkey)
+        model.sidebarSelection = .verificationCodes
+        XCTAssertEqual(model.list.pane, .allItems, "the column changes together with its rows")
+        await wait("the codes load") { model.list.pane == .verificationCodes }
+        XCTAssertEqual(model.listRowsByID.count, 3)
+    }
+
+    func testGlobalSearchFromTrashUsesTheRegularList() async {
+        let model = rankedSUT(LargeVaultSearchStub(count: 3))
+        model.sidebarSelection = .trash
+        await wait("Trash loads") { model.list.pane == .trash }
+        model.activateGlobalSearch()
+        await wait("global results load") { model.list.pane == .allItems }
+        XCTAssertEqual(model.sidebarSelection, .trash)
     }
 }

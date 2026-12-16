@@ -28,7 +28,10 @@ nonisolated final class MockKeychainService: KeychainService {
         return value
     }
 
+    var failsWrites = false
+
     func write(data: Data, key: String) throws {
+        if failsWrites { throw KeychainError.itemNotFound }
         store[key] = data
         writtenKeys.append(key)
     }

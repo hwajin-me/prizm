@@ -28,6 +28,9 @@ struct TOTPCodeRowView: View {
     /// The countdown ring and seconds. Shown in the detail card, hidden in the list where only
     /// the name and code matter.
     var showsCountdown: Bool = true
+    /// The code to copy, generated for the moment of the click. The digits on screen can be one
+    /// period old for up to a second after the period changes or the Mac wakes.
+    let currentCopyValue: @MainActor () async -> String?
     let onCopy: (String) -> Void
 
     @FocusState private var copyFocused: Bool
@@ -78,7 +81,7 @@ struct TOTPCodeRowView: View {
             switch state {
             case .code(let code):
                 if label == nil && !showsName { Spacer(minLength: Spacing.headerGap) }
-                copyButton(for: code)
+                copyButton
                 // Only the countdown is redrawn every second, not the name, icon and menus.
                 TimelineView(.periodic(from: Self.secondBoundary, by: 1)) { context in
                     codeView(Self.code(code, at: context.date))
@@ -93,8 +96,8 @@ struct TOTPCodeRowView: View {
             }
         }
         .contextMenu {
-            if case .code(let code) = state {
-                Button("Copy Verification Code", systemImage: "doc.on.doc") { copy(code) }
+            if case .code = state {
+                Button("Copy Verification Code", systemImage: "doc.on.doc") { copy() }
                 Button("Show in Large Type", systemImage: "textformat.size") { showsLargeType = true }
             }
         }
@@ -106,7 +109,7 @@ struct TOTPCodeRowView: View {
             optionalAnimation(.easeInOut(duration: 0.15)) { isHovered = hovering }
         }
         .onTapGesture {
-            if copiesOnTap, case .code(let code) = state { copy(code) }
+            if copiesOnTap, case .code = state { copy() }
         }
     }
 
@@ -159,9 +162,9 @@ struct TOTPCodeRowView: View {
     /// Matches the "COPY" / "COPIED" hover label used by every other field (`FieldRowView`).
     /// It stays in the accessibility tree and stays clickable while invisible (clear text), so VoiceOver and
     /// keyboard users can always reach it.
-    private func copyButton(for code: TOTPCode) -> some View {
+    private var copyButton: some View {
         Button {
-            copy(code)
+            copy()
         } label: {
             Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
                 .foregroundStyle(isHovered || copyFocused || showCopied ? Color.accentColor : Color.clear)
@@ -173,10 +176,13 @@ struct TOTPCodeRowView: View {
         .accessibilityIdentifier(AccessibilityID.VerificationCodes.copyButton(itemId))
     }
 
-    private func copy(_ code: TOTPCode) {
-        onCopy(code.copyValue)
-        optionalAnimation(.easeInOut(duration: 0.1)) { showCopied = true }
+    private func copy() {
         Task {
+            // Nil when the code can no longer be generated (the row then says "Code unavailable")
+            // or the vault locked meanwhile; nothing is copied.
+            guard let value = await currentCopyValue() else { return }
+            onCopy(value)
+            optionalAnimation(.easeInOut(duration: 0.1)) { showCopied = true }
             try? await Task.sleep(for: FeedbackTiming.inlineCopied)
             optionalAnimation(.easeInOut(duration: 0.1)) { showCopied = false }
         }
