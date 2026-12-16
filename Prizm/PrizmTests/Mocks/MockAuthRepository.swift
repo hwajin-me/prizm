@@ -76,6 +76,15 @@ final class MockAuthRepository: AuthRepository {
         return account
     }
 
+    /// When non-nil, `verifyMasterPassword` throws this error.
+    var verifyMasterPasswordError: Error?
+    private(set) var verifyMasterPasswordCallCount = 0
+
+    func verifyMasterPassword(_ password: Data) async throws {
+        verifyMasterPasswordCallCount += 1
+        if let verifyMasterPasswordError { throw verifyMasterPasswordError }
+    }
+
     func storedAccount() -> Account? { stubbedStoredAccount }
 
     /// Stub for `storedAccount()`. Defaults to nil.

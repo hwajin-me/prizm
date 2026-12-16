@@ -30,6 +30,27 @@ final class LoginViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var flowState: LoginFlowState = .login
 
+    var latestSyncResult: SyncResult? { loginUseCase.latestSyncResult }
+
+    private var loginTask: Task<Void, Never>?
+    private var generation = 0
+
+    /// Abandons a sign-in in progress because the vault locked or the user signed out.
+    ///
+    /// The login task is cancelled (its network requests stop) and its late result is ignored;
+    /// `RootViewModel` then locks any keys it loaded. The form returns to its idle state so the
+    /// next time it is shown it is not stuck on a spinner.
+    func invalidate() {
+        generation += 1
+        loginTask?.cancel()
+        loginUseCase.cancelTOTP()
+        password = ""
+        if flowState != .login { flowState = .login }
+    }
+
+    /// Waits for an abandoned sign-in to stop. The login task never waits on the caller.
+    func finishInvalidation() async { await loginTask?.value }
+
     // MARK: - Dependencies
 
     private let loginUseCase: any LoginUseCase
@@ -39,6 +60,7 @@ final class LoginViewModel: ObservableObject {
 
     init(loginUseCase: any LoginUseCase) {
         self.loginUseCase = loginUseCase
+        self.email = AppDefaults.store.string(forKey: "prizm.lastSignInEmail") ?? ""
     }
 
     // MARK: - Actions
@@ -60,7 +82,8 @@ final class LoginViewModel: ObservableObject {
             return
         }
 
-        Task {
+        let attempt = generation
+        loginTask = Task {
             do {
                 let result = try await loginUseCase.execute(
                     serverURL:      serverURL,
@@ -68,6 +91,7 @@ final class LoginViewModel: ObservableObject {
                     masterPassword: passwordData
                 )
 
+                guard attempt == generation, !Task.isCancelled else { return }
                 switch result {
                 case .success:
                     // Clear the password field so the plaintext does not linger in
@@ -87,10 +111,12 @@ final class LoginViewModel: ObservableObject {
                 }
 
             } catch let err as AuthError {
+                guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("Sign-in failed: \(err.localizedDescription, privacy: .public)")
                 errorMessage = err.errorDescription
                 flowState    = .login
             } catch {
+                guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("Sign-in failed: \(error.localizedDescription, privacy: .public)")
                 errorMessage = error.localizedDescription
                 flowState    = .login
@@ -110,18 +136,23 @@ final class LoginViewModel: ObservableObject {
         errorMessage = nil
         flowState    = .loading
 
-        Task {
+        let attempt = generation
+        loginTask = Task {
             do {
                 let _ = try await loginUseCase.completeTOTP(code: code, rememberDevice: rememberDevice)
+                guard attempt == generation, !Task.isCancelled else { return }
                 flowState = .vault
             } catch let err as AuthError {
+                guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("TOTP submission failed: \(err.localizedDescription, privacy: .public)")
                 errorMessage = err.errorDescription
                 flowState    = .totpPrompt
             } catch {
+                guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("TOTP submission failed: \(error.localizedDescription, privacy: .public)")
                 errorMessage = error.localizedDescription
-                flowState    = .totpPrompt
+                // A revoked session consumed the 2FA challenge; another code cannot finish it.
+                flowState    = (error as? SyncError) == .unauthorized ? .login : .totpPrompt
             }
         }
     }

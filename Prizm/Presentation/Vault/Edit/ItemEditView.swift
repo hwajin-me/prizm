@@ -4,12 +4,12 @@ import SwiftUI
 
 /// Modal sheet container for editing a vault item.
 ///
-/// Owns the Save and Discard toolbar buttons, the per-type edit form, and the inline
+/// Owns the Save and Cancel bottom bar, the per-type edit form, and the inline
 /// error banner shown on save failure. Sheet presentation is managed by the caller
 /// (`ItemDetailView`) which toggles `isPresented` based on `viewModel.isDismissed`.
 ///
 /// Keyboard shortcuts:
-/// - ⌘S: Save (wired via `.keyboardShortcut` on the Save button)
+/// - Return: Save through the shared BottomActionBar
 /// - ⌘E: No-op (sheet is already open; handled in ItemDetailView)
 /// - Esc: Triggers the same discard logic as the Discard button (via `.onExitCommand`)
 struct ItemEditView: View {
@@ -26,42 +26,30 @@ struct ItemEditView: View {
     @State private var showingDiscardAlert = false
     /// Whether the delete confirmation alert is currently showing.
     @State private var showingDeleteAlert = false
-    @Environment(\.colorSchemeContrast) private var contrast
+
+    @FocusState private var nameFocused: Bool
+    @Environment(\.vaultReadOnly) private var readOnly
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Error banner — shown when a save fails; dismisses on retry.
-            if let error = viewModel.saveError {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.yellow)
-                    Text(error)
-                        .font(Typography.fieldValue)
-                    Spacer()
+        VStack(spacing: Spacing.none) {
+            notices
+            Form {
+            Section("Item") {
+                HStack(spacing: Spacing.itemRowGap) {
+                    DraftItemIconControl(fields: $viewModel.draft.metadataFields,
+                                         pendingIconData: $viewModel.pendingIconData,
+                                         itemID: viewModel.draft.id, isCreating: !viewModel.isEditing,
+                                         transaction: viewModel.iconTransaction,
+                                         item: viewModel.metadataItems.first { $0.id == viewModel.draft.id },
+                                         fallbackSymbol: editorSymbol)
+                    LabeledTextInput(title: "Name", text: $viewModel.draft.name,
+                                     error: viewModel.nameValidationError)
+                        .focused($nameFocused)
                 }
-                .padding(12)
-                .background(Color.red.opacity(Opacity.errorBanner(contrast)))
-                .accessibilityIdentifier(AccessibilityID.Edit.errorBanner)
-            }
-
-            // Name field — always the first editable field regardless of item type (spec §3.1).
-            VStack(alignment: .leading, spacing: 4) {
-                TextField("Name", text: $viewModel.draft.name)
-                    .font(Typography.pageTitle)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, Spacing.pageMargin)
-                    .padding(.top, Spacing.pageTop)
-                    .padding(.bottom, 4)
-
-                // Live validation: shown immediately when Name field becomes empty (spec §3.2).
-                if let nameError = viewModel.nameValidationError {
-                    Text(nameError)
-                        .font(Typography.utility)
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, Spacing.pageMargin)
+                Toggle(isOn: $viewModel.draft.isFavorite) {
+                    Label("Favorite", systemImage: "star")
                 }
             }
-            .padding(.bottom, Spacing.pageHeaderBottom)
 
             // Collection picker — shown for org items (replaces folder picker).
             // Folder picker — shown for personal items when folders exist.
@@ -71,91 +59,56 @@ struct ItemEditView: View {
                     $0.organizationId == viewModel.draft.organizationId
                 }
                 if !orgCollections.isEmpty {
-                    // Single-collection picker for this org. For items already assigned to
-                    // multiple collections, extra collection IDs (outside this org) are
-                    // preserved on save; only the selected collection within this org changes.
-                    let orgCollectionIds = Set(orgCollections.map(\.id))
-                    DetailSectionCard("Collection") {
-                        HStack {
-                            Picker(selection: Binding(
-                                get: {
-                                    viewModel.draft.collectionIds.first { orgCollectionIds.contains($0) }
-                                },
-                                set: { newId in
-                                    // Replace only the collection IDs that belong to this org;
-                                    // preserve any IDs from other orgs (should not exist in practice
-                                    // but guards against cross-org data loss).
-                                    let otherIds = viewModel.draft.collectionIds.filter { !orgCollectionIds.contains($0) }
-                                    viewModel.draft.collectionIds = otherIds + (newId.map { [$0] } ?? [])
+                    Section("Collections") {
+                        ForEach(orgCollections) { collection in
+                            Toggle(collection.name, isOn: Binding(
+                                get: { viewModel.draft.collectionIds.contains(collection.id) },
+                                set: { selected in
+                                    viewModel.draft.collectionIds.removeAll { $0 == collection.id }
+                                    if selected { viewModel.draft.collectionIds.append(collection.id) }
                                 }
-                            )) {
-                                Text("None").tag(String?.none)
-                                ForEach(orgCollections) { col in
-                                    Text(col.name).tag(Optional(col.id))
-                                }
-                            } label: { EmptyView() }
-                            .pickerStyle(.menu)
-                            Spacer()
+                            ))
                         }
-                        .padding(.vertical, Spacing.rowVertical)
-                        .padding(.horizontal, Spacing.rowHorizontal)
                     }
                 }
             } else if !viewModel.folders.isEmpty {
-                DetailSectionCard("Folder") {
-                    HStack {
-                        Picker(selection: $viewModel.draft.folderId) {
-                            Text("None").tag(String?.none)
-                            ForEach(viewModel.folders) { folder in
-                                Text(folder.name).tag(Optional(folder.id))
-                            }
-                        } label: { EmptyView() }
-                        .pickerStyle(.menu)
-                        Spacer()
+                Section("Folder") {
+                    Picker("Folder", selection: $viewModel.draft.folderId) {
+                        Text("None").tag(String?.none)
+                        ForEach(viewModel.folders) { folder in
+                            Text(folder.name).tag(Optional(folder.id))
+                        }
                     }
-                    .padding(.vertical, Spacing.rowVertical)
-                    .padding(.horizontal, Spacing.rowHorizontal)
+                    .pickerStyle(.menu)
                 }
             }
-
-            Divider()
 
             // Per-type edit form.
             typeEditForm
+                ItemMetadataEditSection(fields: $viewModel.draft.metadataFields,
+                                        items: viewModel.metadataItems, itemID: viewModel.draft.id,
+                                        pendingIconData: $viewModel.pendingIconData, isCreating: !viewModel.isEditing)
+
 
             // Delete button — shown only when editing an existing item (not during creation).
             if viewModel.isEditing, onDelete != nil {
-                Button("Delete Item") {
-                    showingDeleteAlert = true
+                Section {
+                    Button("Move to Trash…", role: .destructive) {
+                        showingDeleteAlert = true
+                    }
+                    .accessibilityIdentifier(AccessibilityID.Edit.deleteButton)
+                    .vaultMutationControl()
                 }
-                .foregroundStyle(.red)
-                .padding(.vertical, Spacing.cardTop)
-                .padding(.horizontal, Spacing.pageMargin)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .accessibilityIdentifier(AccessibilityID.Edit.deleteButton)
             }
+            }.formStyle(.grouped)
+            // Read-only freezes the form and Save; the bar's Cancel (Discard) stays enabled.
+            .disabled(readOnly)
+            BottomActionBar(primaryTitle: viewModel.isSaving ? "Saving…" : "Save",
+                            enabled: viewModel.canSave && !readOnly, cancel: handleDiscard, perform: viewModel.save)
         }
-        .frame(minWidth: 480, minHeight: 400)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Discard") {
-                    handleDiscard()
-                }
-                .disabled(viewModel.isSaving)
-                .help("Discard changes (Esc)")
-                .accessibilityIdentifier(AccessibilityID.Edit.discardButton)
-            }
-
-            ToolbarItem(placement: .confirmationAction) {
-                Button(viewModel.isSaving ? "Saving…" : "Save") {
-                    viewModel.save()
-                }
-                .disabled(!viewModel.canSave)
-                // ⌘S triggers save while this sheet is open and the form is valid (spec §6.1).
-                .keyboardShortcut("s", modifiers: .command)
-                .accessibilityIdentifier(AccessibilityID.Edit.saveButton)
-            }
-        }
+        .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
+               minHeight: ControlMetrics.editorMinHeight, idealHeight: ControlMetrics.editorIdealHeight)
+        .task { nameFocused = true }
         // Esc key invokes the same discard logic as the Discard button (spec §8.3).
         .onExitCommand {
             handleDiscard()
@@ -183,8 +136,58 @@ struct ItemEditView: View {
             Text("\"\(viewModel.draft.name)\" will be moved to Trash.")
         }
         // Dismiss the sheet when the ViewModel signals it (save success or discard).
+        .disabled(viewModel.isSaving)
+        .environmentObject(viewModel.iconTransaction)
+        .alert("Item saved", isPresented: Binding(
+            get: { viewModel.savedNotice != nil && !viewModel.isDismissed },
+            set: { if !$0 { viewModel.acknowledgeSavedNotice() } }
+        )) {
+            Button("OK") { viewModel.acknowledgeSavedNotice() }
+        } message: { Text(viewModel.savedNotice ?? "") }
+        .onDisappear { viewModel.discard() }
         .onChange(of: viewModel.isDismissed) { _, dismissed in
             if dismissed { isPresented = false }
+        }
+    }
+
+    /// Save failures stay on screen until the next attempt; the draft is never cleared on error.
+    /// Only a revision conflict offers Sync, inside its own notice.
+    @ViewBuilder
+    private var notices: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            if let notice = viewModel.draftNotice {
+                InlineNotice(message: notice)
+            }
+            if viewModel.showsConflict {
+                HStack(spacing: Spacing.headerGap) {
+                    InlineNotice(message: "This item changed in another app or device. Sync to get the latest version; your changes here are kept until you close the editor.", isError: true)
+                    Spacer(minLength: Spacing.headerGap)
+                    if let sync = viewModel.onRequestSync {
+                        Button("Sync Vault") { sync() }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            } else if let error = viewModel.saveError {
+                InlineNotice(message: error, isError: true)
+                    .accessibilityIdentifier(AccessibilityID.Edit.errorBanner)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.pageMargin)
+        .padding(.top, viewModel.draftNotice == nil && !viewModel.showsConflict && viewModel.saveError == nil ? Spacing.none : Spacing.rowVertical)
+    }
+
+    private var editorSymbol: String {
+        if let template = ItemTemplate.parse(viewModel.draft.metadataFields.map {
+            CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
+        }) { return template.symbol }
+        // Several statements: the switch needs an explicit `return` (no implicit return here).
+        return switch viewModel.draft.content {
+        case .login: ItemType.login.sfSymbol
+        case .card: ItemType.card.sfSymbol
+        case .identity: ItemType.identity.sfSymbol
+        case .secureNote: ItemType.secureNote.sfSymbol
+        case .sshKey: ItemType.sshKey.sfSymbol
         }
     }
 
@@ -192,6 +195,10 @@ struct ItemEditView: View {
 
     @ViewBuilder
     private var typeEditForm: some View {
+        if let error = viewModel.metadataValidationError {
+            InlineNotice(message: error, isError: true)
+        }
+        if let error = viewModel.totpValidationError { InlineNotice(message: error, isError: true) }
         switch viewModel.draft.content {
         case .login(let content):
             // Use a local binding projected from the draft's associated value.
@@ -201,7 +208,7 @@ struct ItemEditView: View {
                     return c
                 },
                 set:  { newContent in viewModel.draft.content = .login(newContent) }
-            ))
+            ), name: $viewModel.draft.name, isCreating: !viewModel.isEditing)
 
         case .card(let content):
             CardEditForm(draft: Binding(

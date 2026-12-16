@@ -9,6 +9,20 @@ import Foundation
 ///
 /// Reference: Bitwarden Server API `/api/sync` response schema.
 nonisolated struct SyncResponse: Decodable {
+    /// Original wire bytes retained for ciphertext-only offline persistence.
+    var encryptedPayload: Data? = nil
+    /// Server revision when supplied; older servers may omit it.
+    var serverRevisionDate: Date? {
+        guard let encryptedPayload,
+              let json = try? JSONSerialization.jsonObject(with: encryptedPayload) as? [String: Any],
+              let profile = (json["profile"] ?? json["Profile"]) as? [String: Any],
+              let revision = (profile["revisionDate"] ?? profile["RevisionDate"]) as? String else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: revision) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: revision)
+    }
     let profile: RawProfile
     let ciphers: [RawCipher]
     /// Decoded with a default of `[]` so that Vaultwarden instances that omit the key
@@ -113,11 +127,19 @@ nonisolated struct RawCollection: Codable, Equatable {
     let id:             String
     let organizationId: String
     let name:           String  // EncString, encrypted with org key
+    /// The user may read items in this collection but not change them (Bitwarden
+    /// `CollectionDetailsResponseModel.ReadOnly`). Absent on older servers: false.
+    var readOnly:       Bool = false
+    /// Passwords of items reached only through this collection stay hidden
+    /// (`CollectionDetailsResponseModel.HidePasswords`). Absent on older servers: false.
+    var hidePasswords:  Bool = false
 
-    init(id: String, organizationId: String, name: String) {
+    init(id: String, organizationId: String, name: String, readOnly: Bool = false, hidePasswords: Bool = false) {
         self.id             = id
         self.organizationId = organizationId
         self.name           = name
+        self.readOnly       = readOnly
+        self.hidePasswords  = hidePasswords
     }
 
     init(from decoder: Decoder) throws {
@@ -125,12 +147,36 @@ nonisolated struct RawCollection: Codable, Equatable {
         id             = try (try? c.decode(String.self, forKey: .id))             ?? c.decode(String.self, forKey: .idUpper)
         organizationId = try (try? c.decode(String.self, forKey: .organizationId)) ?? c.decode(String.self, forKey: .organizationIdUpper)
         name           = try (try? c.decode(String.self, forKey: .name))           ?? c.decode(String.self, forKey: .nameUpper)
+        readOnly       = (try? c.decode(Bool.self, forKey: .readOnly))
+                      ?? (try? c.decode(Bool.self, forKey: .readOnlyUpper)) ?? false
+        hidePasswords  = (try? c.decode(Bool.self, forKey: .hidePasswords))
+                      ?? (try? c.decode(Bool.self, forKey: .hidePasswordsUpper)) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: FlexCollKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(organizationId, forKey: .organizationId)
+        try c.encode(name, forKey: .name)
+        try c.encode(readOnly, forKey: .readOnly)
+        try c.encode(hidePasswords, forKey: .hidePasswords)
     }
 
     private enum FlexCollKeys: String, CodingKey {
         case id             = "id",             idUpper             = "Id"
         case organizationId = "organizationId", organizationIdUpper = "OrganizationId"
         case name           = "name",           nameUpper           = "Name"
+        case readOnly       = "readOnly",       readOnlyUpper       = "ReadOnly"
+        case hidePasswords  = "hidePasswords",  hidePasswordsUpper  = "HidePasswords"
+    }
+}
+
+nonisolated extension OrgCollection {
+    /// The one place sync turns a wire collection into a domain collection, so permission
+    /// flags cannot be dropped by a caller that only copies the decrypted name.
+    init(_ raw: RawCollection, name: String) {
+        self.init(id: raw.id, organizationId: raw.organizationId, name: name,
+                  readOnly: raw.readOnly, hidePasswords: raw.hidePasswords)
     }
 }
 

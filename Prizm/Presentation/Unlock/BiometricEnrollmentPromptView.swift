@@ -21,34 +21,35 @@ struct BiometricEnrollmentPromptView: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: Spacing.pageMargin) {
             Image(systemName: biometrySystemImage)
-                .font(.system(size: 40))
-                .foregroundStyle(.tint)
+                .font(Typography.screenIcon)
+                .foregroundStyle(AccentStyle.text)
                 .accessibilityHidden(true)
 
             Text(heading)
-                .font(.headline)
+                .font(Typography.fieldLabelProminent)
                 .multilineTextAlignment(.center)
 
             Text(bodyText)
-                .font(.body)
+                .font(Typography.screenBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 300)
+                .frame(maxWidth: Spacing.authContentWidth)
 
-            VStack(spacing: 10) {
+            VStack(spacing: Spacing.itemRowGap) {
                 Button(enableButtonLabel) { onEnable() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: [])
 
                 Button("Not now") { onDismiss() }
+                    .keyboardShortcut(.cancelAction)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(32)
-        .frame(width: 380)
+        .padding(Spacing.authCardPadding)
+        .frame(width: Spacing.authCardWidth)
     }
 
     // MARK: - Copy

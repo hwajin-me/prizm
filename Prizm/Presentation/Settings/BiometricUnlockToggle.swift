@@ -16,27 +16,44 @@ struct BiometricUnlockToggle: View {
     // guaranteed to run on the single kept instance, not on any discarded duplicate (#67
     // follow-up: constructing the observer directly in init caused a libmalloc heap-
     // corruption crash from repeated add/remove churn around lock/unlock).
+    var settingsSync: SettingsSyncViewModel?
     @State private var viewModel: BiometricUnlockToggleViewModel
 
-    init(authRepository: any AuthRepository) {
+    init(authRepository: any AuthRepository, settingsSync: SettingsSyncViewModel? = nil) {
+        self.settingsSync = settingsSync
         _viewModel = State(initialValue: BiometricUnlockToggleViewModel(authRepository: authRepository))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             Toggle("\(viewModel.biometryName) unlock", isOn: Binding(
                 get: { viewModel.isEnabled },
-                set: { viewModel.isEnabled = $0 }
+                set: { newValue in
+                    viewModel.isEnabled = newValue
+                    Task {
+                        await viewModel.toggleBiometric(enabled: newValue)
+                        if viewModel.isEnabled == newValue {
+                            settingsSync?.edit { $0.biometricUnlockPreferred = newValue }
+                        }
+                    }
+                }
             ))
             .disabled(viewModel.isToggleDisabled)
-            .onChange(of: viewModel.isEnabled) { _, newValue in
-                Task { await viewModel.toggleBiometric(enabled: newValue) }
-            }
 
+            if let error = viewModel.errorMessage {
+                InlineNotice(message: error, isError: true)
+            }
             if viewModel.showVaultLockedHint {
                 Text("Unlock your vault to change this setting")
-                    .font(.caption)
+                    .font(Typography.utility)
                     .foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: settingsSync?.settings.biometricUnlockPreferred) { _, preferred in
+            // Remote preferences may disable locally; enabling always requires local enrollment.
+            if preferred == false, viewModel.isEnabled, !viewModel.isProcessing {
+                viewModel.isEnabled = false
+                Task { await viewModel.toggleBiometric(enabled: false) }
             }
         }
         .onAppear {

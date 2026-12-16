@@ -17,7 +17,9 @@ struct FaviconView: View {
     let domain:   String?
     let itemType: ItemType
     let loader:   FaviconLoader
-    var size:     CGFloat = 16
+    var size:     CGFloat = ControlMetrics.iconSmall
+    /// Shown instead of the type symbol when no favicon loads, so logins stay distinguishable.
+    var monogram: Monogram? = nil
 
     @State private var image: NSImage? = nil
 
@@ -28,6 +30,8 @@ struct FaviconView: View {
                     .resizable()
                     .interpolation(.medium)
                     .scaledToFit()
+            } else if let monogram {
+                MonogramTile(monogram: monogram, size: size)
             } else {
                 Image(systemName: itemType.sfSymbol)
                     .resizable()

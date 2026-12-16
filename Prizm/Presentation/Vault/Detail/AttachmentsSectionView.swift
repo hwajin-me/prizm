@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -17,6 +18,7 @@ import UniformTypeIdentifiers
 /// `onRetry`) are wired by the parent view. The defaults are no-ops so task-5 callers compile
 /// before the ViewModels from tasks 6 and 7 are wired up.
 struct AttachmentsSectionView: View {
+    @Environment(\.vaultReadOnly) private var readOnly
 
     let attachments: [Attachment]
 
@@ -33,23 +35,24 @@ struct AttachmentsSectionView: View {
     /// When nil (e.g. in task-5 callers before ViewModels are wired), row actions no-op.
     var makeRowViewModel: ((Attachment) -> AttachmentRowViewModel)? = nil
 
+    private var visibleAttachments: [Attachment] { attachments.filter { !$0.isItemIcon } }
+
     @State private var isDragTargeted = false
 
     var body: some View {
-        DetailSectionCard("Attachments") {
-            VStack(alignment: .leading, spacing: 0) {
-                if attachments.isEmpty {
+        NativeDetailSection("Attachments") {
+            Group {
+                if visibleAttachments.isEmpty {
                     emptyState
                 } else {
                     attachmentRows
                 }
-
-                Divider()
                 addButton
             }
         }
         .overlay(dragBorder)
         .onDrop(of: [.fileURL], isTargeted: $isDragTargeted) { providers in
+            guard !readOnly else { return false }
             extractURLs(from: providers)
             return true
         }
@@ -67,13 +70,11 @@ struct AttachmentsSectionView: View {
             Spacer()
         }
         .padding(.vertical, Spacing.rowVertical)
-        .padding(.horizontal, Spacing.rowHorizontal)
     }
 
     @ViewBuilder
     private var attachmentRows: some View {
-        ForEach(attachments) { attachment in
-            if attachment.id != attachments.first?.id { Divider() }
+        ForEach(visibleAttachments) { attachment in
             if let factory = makeRowViewModel {
                 AttachmentRowViewWithViewModel(attachment: attachment, factory: factory)
             } else {
@@ -87,7 +88,7 @@ struct AttachmentsSectionView: View {
         Button {
             onAddTapped()
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: Spacing.readOnlyField) {
                 if isPicking {
                     ProgressView()
                         .controlSize(.small)
@@ -103,15 +104,15 @@ struct AttachmentsSectionView: View {
         .foregroundStyle(isPicking ? Color.secondary : Color.accentColor)
         .disabled(isPicking)
         .padding(.vertical, Spacing.rowVertical)
-        .padding(.horizontal, Spacing.rowHorizontal)
         .accessibilityLabel("Add Attachment")
         .accessibilityIdentifier(AccessibilityID.Attachment.addButton)
+        .vaultMutationControl()
     }
 
     @ViewBuilder
     private var dragBorder: some View {
-        RoundedRectangle(cornerRadius: 10)
-            .stroke(Color.accentColor, lineWidth: 2)
+        RoundedRectangle(cornerRadius: ControlMetrics.cardCornerRadius)
+            .stroke(Color.accentColor, lineWidth: ControlMetrics.dropOutlineWidth)
             .opacity(isDragTargeted ? 1 : 0)
             .animation(AccessibilityInfo.prefersReducedMotion ? nil : .easeInOut(duration: 0.15), value: isDragTargeted)
     }
@@ -147,23 +148,41 @@ private struct AttachmentRowViewWithViewModel: View {
         AttachmentRowView(
             attachment:   viewModel.attachment,
             onOpen:       { viewModel.open() },
+            onPreview:    { viewModel.preview() },
             onSaveToDisk: { viewModel.saveToDisk() },
             onDelete:     { showDeleteAlert = true },
             onRetry:      { viewModel.retryUpload() }
         )
         .alert("Delete Attachment", isPresented: $showDeleteAlert) {
             Button("Delete", role: .destructive) { viewModel.delete() }
+                .vaultMutationControl()
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(verbatim: "\u{201C}" + viewModel.attachment.fileName + "\u{201D} will be permanently deleted.")
         }
-        .overlay(alignment: .bottom) {
-            if let error = viewModel.actionError ?? viewModel.retryError {
-                Text(error)
-                    .font(Typography.utility)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, Spacing.rowHorizontal)
-                    .transition(.opacity)
+        .disabled(viewModel.isLoading)
+        // Quick Look shows a temporary plaintext copy; ending the preview deletes it.
+        .quickLookPreview(Binding(get: { viewModel.previewURL }, set: { if $0 == nil { viewModel.endPreview() } }))
+        .safeAreaInset(edge: .bottom) {
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                if let activity = viewModel.activity {
+                    HStack(spacing: Spacing.headerGap) {
+                        if let progress = viewModel.transferProgress {
+                            ProgressView(value: min(max(progress, 0), 1)) { Text(activity.label) }
+                        } else {
+                            ProgressView { Text(activity.label) }
+                        }
+                        if viewModel.canCancel {
+                            Button("Cancel") { viewModel.cancelTransfer() }
+                                .accessibilityLabel("Cancel \(activity.label)")
+                        }
+                    }
+                } else if viewModel.isLoading {
+                    ProgressView("Working on attachment…")
+                }
+                if let error = viewModel.actionError ?? viewModel.retryError {
+                    InlineNotice(message: error, isError: true)
+                }
             }
         }
     }

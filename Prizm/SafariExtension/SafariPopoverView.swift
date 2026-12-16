@@ -1,0 +1,265 @@
+import SwiftUI
+
+/// The Safari toolbar popover. Keyboard: type to search, ↓ moves into the list, ↑/↓ choose,
+/// Return fills, Escape closes (or cancels a question).
+struct SafariPopoverView: View {
+    @Bindable var model: SafariPopoverModel
+    @State private var selection: String?
+    @FocusState private var focus: Focus?
+
+    private enum Focus: Hashable { case search, list }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            header
+            Divider()
+            content
+        }
+        .padding(Spacing.rowHorizontal)
+        .frame(width: ControlMetrics.compactSheetWidth)
+        .onChange(of: model.rows) { _, _ in selection = model.preselected }
+        // Each opening starts loading: re-read Settings > Appearance from the app then.
+        .sharedInterfaceAppearance(reloadingOn: model.phase == .loading)
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(spacing: Spacing.headerGap) {
+            Image(systemName: "key.viewfinder")
+                .font(Typography.sectionHeader)
+                .foregroundStyle(AccentStyle.text)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                Text("Prizm").font(Typography.listTitle.weight(.semibold))
+                if let origin = model.origin {
+                    Text(origin).font(Typography.listSubtitle).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer()
+            if model.isPrivate {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(.secondary)
+                    .help("Private window: Prizm’s extension writes nothing about this page.")
+                    .accessibilityLabel("Private window")
+            }
+            Button { model.perform { await $0.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("r", modifiers: .command)
+                .help("Refresh")
+                .accessibilityLabel("Refresh")
+        }
+    }
+
+    // MARK: - Content
+
+    @ViewBuilder private var content: some View {
+        switch model.phase {
+        case .loading:
+            skeleton
+        case .notWebPage:
+            message("Open a web page to fill from Prizm.", systemImage: "globe")
+        case .noAccess:
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                message("Safari hasn’t given Prizm access to this website.", systemImage: "lock.shield")
+                Text("In Safari Settings > Extensions, select Prizm Safari AutoFill and allow this website (or all websites). Prizm reads a page only when you use it from this button. Pages that were already open need a reload afterwards.")
+                    .font(Typography.utility).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Open Extension Settings") { model.openExtensionSettings() }
+            }
+        case .needsReload:
+            message("Reload this page so Prizm can see its forms. Pages that were open before you allowed Prizm need one reload.", systemImage: "arrow.clockwise")
+        case .locked:
+            stateWithApp("Prizm is locked. Unlock it; this list refreshes by itself.", systemImage: "lock")
+        case .notRunning:
+            stateWithApp("Prizm is not running. Open it and unlock your vault.", systemImage: "app.dashed")
+        case .bridgeFailed:
+            stateWithApp("Prizm couldn’t open its connection for Safari the last time it started. Quit and reopen Prizm; if this keeps happening, restart your Mac.", systemImage: "exclamationmark.triangle")
+        case .untrusted:
+            message("Prizm could not be verified. Install Prizm and its Safari extension from the same signed build.", systemImage: "exclamationmark.shield", isError: true)
+        case .ready:
+            ready
+        }
+        if model.offersLoginActions && model.phase == .locked { loginActions }
+    }
+
+    private var ready: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            Picker("Fill", selection: kindSelection) {
+                ForEach([SafariFillKind.login, .otp, .card, .identity]) { Text($0.title).tag($0) }
+                Divider()
+                ForEach(SafariFillKind.documents) { Text($0.title).tag($0) }
+            }
+            if !model.rows.isEmpty {
+                TextField("Search", text: $model.search)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focus, equals: .search)
+                    .onKeyPress(.downArrow) {
+                        selection = model.visibleRows.first?.id
+                        focus = .list
+                        return .handled
+                    }
+                    .accessibilityLabel("Search items")
+            }
+            if let prompt = model.prompt { promptPanel(prompt) }
+            if !model.rows.isEmpty { list }
+            if let notice = model.notice { message(notice.text, systemImage: notice.isError ? "exclamationmark.triangle" : "info.circle", isError: notice.isError) }
+            if let hint = model.hint {
+                Text(hint).font(Typography.utility).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let signIn = model.signInNotice {
+                Text(signIn).font(Typography.utility).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Sign-in status: " + signIn)
+            }
+            if model.offersLoginActions { loginActions }
+        }
+        .onAppear { focus = model.rows.isEmpty ? nil : .search }
+    }
+
+    /// Only a choice made here is remembered: the model's own guess from the page must not
+    /// overwrite the user's last kind or trigger a second listing.
+    private var kindSelection: Binding<SafariFillKind> {
+        Binding(get: { model.kind }, set: { kind in
+            guard kind != model.kind else { return }
+            model.kind = kind
+            model.perform { await $0.kindChanged() }
+        })
+    }
+
+    private var selectedRow: SafariPopoverModel.Row? {
+        selection.flatMap { id in model.visibleRows.first { $0.id == id } }
+    }
+
+    private func activate(_ row: SafariPopoverModel.Row) {
+        guard !row.used, !model.busy else { return }
+        model.perform { await $0.choose(row) }
+    }
+
+    /// Shown at once while the page is read and the app lists: the shape of the last list,
+    /// so the popover never waits empty and nothing jumps when rows arrive.
+    private var skeleton: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            ForEach(0..<model.placeholderCount, id: \.self) { _ in
+                HStack(spacing: Spacing.itemRowGap) {
+                    Image(systemName: icon).frame(width: Spacing.itemRowIconSize).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                        Text(verbatim: "Placeholder item name").font(Typography.listTitle)
+                        Text(verbatim: "placeholder@example.com").font(Typography.listSubtitle)
+                    }
+                }
+            }
+        }
+        .redacted(reason: .placeholder)
+        .padding(.vertical, Spacing.compact)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading")
+    }
+
+    private var list: some View {
+        List(model.visibleRows, selection: $selection) { row in
+            rowView(row)
+                .tag(row.id)
+                .contentShape(Rectangle())
+                .onTapGesture { activate(row) }
+                .foregroundStyle(row.used ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+        }
+        .listStyle(.inset)
+        .frame(minHeight: ControlMetrics.listRowMinHeight, maxHeight: ControlMetrics.quickAccessListHeight)
+        .focused($focus, equals: .list)
+        .onKeyPress(.return) {
+            guard let row = selectedRow else { return .ignored }
+            activate(row)
+            return .handled
+        }
+        .accessibilityLabel("Matching items")
+    }
+
+    private func rowView(_ row: SafariPopoverModel.Row) -> some View {
+        HStack(alignment: .top, spacing: Spacing.itemRowGap) {
+            Image(systemName: icon)
+                .frame(width: Spacing.itemRowIconSize)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                HStack(spacing: Spacing.small) {
+                    Text(row.title).font(Typography.listTitle).lineLimit(1)
+                    if row.favorite {
+                        Image(systemName: "star.fill").foregroundStyle(.yellow).font(Typography.listSubtitle)
+                            .accessibilityLabel("Favorite")
+                    }
+                }
+                if let detail = row.signIn ?? row.subtitle {
+                    Text(detail).font(Typography.listSubtitle).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if let host = row.savedHost {
+                    Text("Saved for \(host)").font(Typography.listSubtitle).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if let note = row.automaticNote {
+                    Text(note).font(Typography.utility).fixedSize(horizontal: false, vertical: true)
+                }
+                if let badge = row.badge {
+                    Text(badge).font(Typography.utility).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, Spacing.compact)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(row.used ? "Already used. Choose Refresh for a new list." : "Fills this item into the page.")
+    }
+
+    private var icon: String {
+        switch model.kind {
+        case .login: "person.crop.circle"
+        case .otp: "number"
+        case .card: "creditcard"
+        case .identity: "person.text.rectangle"
+        default: "doc.text"
+        }
+    }
+
+    private var loginActions: some View {
+        HStack(spacing: Spacing.headerGap) {
+            Button("Save Login…") { model.perform { await $0.saveLogin() } }
+                .help("Reads the username and password you typed on this page and opens Prizm’s Save Login window.")
+            Button("Generate Password") { model.perform { await $0.generatePassword() } }
+                .help("Fills a new password from Prizm’s generator into this sign-up form, then offers to save it.")
+        }
+        .disabled(model.busy)
+    }
+
+    private func promptPanel(_ prompt: SafariPopoverModel.Prompt) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            Text(prompt.message).font(Typography.bannerText).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                ForEach(Array(prompt.choices.enumerated()), id: \.offset) { index, label in
+                    Button(label) { model.answer(index == prompt.choices.count - 1 ? nil : index) }
+                        .keyboardShortcut(shortcut(index, of: prompt.choices.count))
+                }
+            }
+        }
+        .padding(Spacing.rowHorizontal)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: ControlMetrics.monogramCornerRadius))
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+    }
+
+    /// The first choice is the default action, the last one cancels (see `Prompt.choices`).
+    private func shortcut(_ index: Int, of count: Int) -> KeyboardShortcut? {
+        if index == count - 1 { return .cancelAction }
+        return index == 0 ? .defaultAction : nil
+    }
+
+    private func stateWithApp(_ text: String, systemImage: String) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            message(text, systemImage: systemImage)
+            Button("Open Prizm") { model.openPrizm() }.keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func message(_ text: String, systemImage: String, isError: Bool = false) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(Typography.bannerText)
+            .foregroundStyle(isError ? Color.red : Color.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(text)
+    }
+}

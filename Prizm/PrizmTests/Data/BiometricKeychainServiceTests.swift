@@ -15,7 +15,7 @@ final class BiometricKeychainServiceTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        sut = BiometricKeychainServiceImpl(useDataProtectionKeychain: false)
+        sut = BiometricKeychainServiceImpl(useDataProtectionKeychain: false, client: ConsolidatedSecItemFake())
         try? sut.deleteBiometric(key: testKey)
     }
 

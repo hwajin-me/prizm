@@ -34,10 +34,12 @@ struct AboutViewModel {
             appName: Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Prizm",
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
             tagline: "Your secrets. Your server. Our user interface.",
-            gitHubURL: URL(string: "https://github.com/b0x42/prizm")!,
+            gitHubURL: URL(string: "https://github.com/hwajin-me/prizm")!,
             acknowledgements: [
+                "Based on Prizm by Benjamin (github.com/b0x42) — © 2026, see LICENSE",
                 "Vaultwarden & Bitwarden — server API and vault format",
                 "Argon2Swift — Argon2id key derivation (RFC 9106)",
+                "Public Suffix List — publicsuffix.org, Mozilla Public License 2.0",
             ]
         )
     }

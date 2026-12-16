@@ -5,7 +5,7 @@ import Foundation
 ///
 /// Uses an in-memory dictionary instead of the real macOS Keychain.
 /// Records which keys were deleted so tests can assert on `signOut` cleanup.
-final class MockKeychainService: KeychainService {
+nonisolated final class MockKeychainService: KeychainService {
 
     // MARK: - In-memory store
 

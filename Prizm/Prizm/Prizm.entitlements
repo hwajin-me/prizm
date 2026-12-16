@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>com.apple.security.application-groups</key>
+	<array><string>group.us.myong.prizm</string></array>
+	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
+	<!-- Required in the host app, besides the extension, to send and receive credentials
+	     with other password apps (ASCredentialImportManager / ASCredentialExportManager). -->
+	<key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+	<true/>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 	<key>com.apple.security.network.client</key>
@@ -14,7 +22,7 @@
 	     $(AppIdentifierPrefix) is resolved at build time to TEAMID. from LocalConfig.xcconfig. -->
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)com.prizm</string>
+		<string>$(AppIdentifierPrefix)us.myong.prizm</string>
 	</array>
 </dict>
 </plist>

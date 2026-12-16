@@ -12,6 +12,12 @@ final class SyncUseCaseImpl: SyncUseCase {
         self.sync = sync
     }
 
+    func discardPendingPasskeyChange(_ id: UUID) async throws {
+        try await sync.discardPendingPasskeyChange(id)
+    }
+
+    func restoreSnapshot() async throws -> SyncResult? { try await sync.restoreSnapshot() }
+
     func execute(progress: @Sendable @escaping (String) -> Void) async throws -> SyncResult {
         try await sync.sync(progress: progress)
     }

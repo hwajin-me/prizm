@@ -1,0 +1,241 @@
+import AppKit
+import Combine
+import Network
+import os
+
+/// Owns background work independently of the existence of a SwiftUI window.
+@MainActor
+final class AppLifetimeController: ObservableObject {
+    @Published var importNotice: String?
+    var openMainWindow: (() -> Void)?
+    private var configured = false
+
+    /// Runs `setup` once. The App's scene body is evaluated many times; handler wiring
+    /// that needs the scene environment (`openWindow`) belongs in here.
+    func configureOnce(_ setup: () -> Void) {
+        guard !configured else { return }
+        configured = true
+        setup()
+    }
+    private let container: AppContainer
+    private weak var root: RootViewModel?
+    private var subscriptions = Set<AnyCancellable>()
+    private var timer: AnyCancellable?
+    private var unlockedAt = Date()
+    private var nextSync = Date.distantFuture
+    private var syncTask: Task<Void, Never>?
+    private let monitor = NWPathMonitor()
+    private var online = false
+    private var failures = 0
+    private var pending = PendingImportToken()
+    private var expiry: Task<Void, Never>?
+    private var hotKey: QuickAccessHotKey?
+    private var updateTimer: AnyCancellable?
+    private var firstUpdateCheck: Task<Void, Never>?
+    private let logger = Logger(subsystem: "com.prizm", category: "AppLifetime")
+
+    init(container: AppContainer, root: RootViewModel) {
+        self.container = container; self.root = root
+        guard !AppContainer.isRunningTests else { return }
+        monitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let returned = connected && !self.online
+                self.online = connected
+                if returned, self.root?.isVaultUnlocked == true,
+                   self.root?.vaultBrowserVM.accessMode == .offlineReadOnly {
+                    self.nextSync = .now
+                    self.tick(.now)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.prizm.connectivity"))
+        root.$screen.map { screen in
+            switch screen { case .vault, .syncing: return true; default: return false }
+        }.removeDuplicates().sink { [weak self] unlocked in
+            self?.setUnlocked(unlocked)
+        }.store(in: &subscriptions)
+        root.$screen.sink { [weak self] screen in
+            if case .vault = screen { self?.resumeImport() }
+        }.store(in: &subscriptions)
+        container.settingsSyncViewModel.$settings.map(\.syncInterval).removeDuplicates()
+            .sink { [weak self] interval in self?.scheduleSync(interval) }.store(in: &subscriptions)
+        startQuickAccessShortcut()
+        startUpdateChecks()
+        startFieldIntegrations()
+        publishSharedPreferences()
+    }
+
+    // MARK: - Custom field integrations
+
+    /// The settings layer is the only writer of `FieldIntegrations.current`. A change is
+    /// applied once (duplicates are dropped), announced, and the vault list re-reads items
+    /// so rows, search and related items use the new names.
+    private func startFieldIntegrations() {
+        container.settingsSyncViewModel.$settings
+            .map(\.fieldIntegrations)
+            .removeDuplicates()
+            .sink { [weak self] integrations in
+                guard FieldIntegrations.update(integrations) else { return }
+                NotificationCenter.default.post(name: FieldIntegrations.didChangeNotification, object: nil)
+                guard let browser = self?.root?.vaultBrowserVM, self?.root?.isVaultUnlocked == true else { return }
+                browser.refreshItems()
+                browser.refreshCounts()
+            }
+            .store(in: &subscriptions)
+    }
+
+    /// The extensions cannot read synced settings; they read these two choices from the
+    /// shared App Group defaults (`SharedPreferences`).
+    private func publishSharedPreferences() {
+        container.settingsSyncViewModel.$settings
+            .map { SharedChoices(loginOrder: $0.loginOrder, fieldIntegrations: $0.fieldIntegrations) }
+            .removeDuplicates()
+            .sink { [weak self] choices in
+                do {
+                    try SharedPreferences.publish(loginOrder: choices.loginOrder, fieldIntegrations: choices.fieldIntegrations)
+                } catch {
+                    self?.logger.error("Sharing AutoFill preferences failed: \(error.localizedDescription, privacy: .public)")
+                }
+                // Runs after `startFieldIntegrations` applied the same change; a no-op when ranks are unaffected.
+                guard let refresh = self?.container.refreshAutoFillRanks else { return }
+                Task { await refresh() }
+            }
+            .store(in: &subscriptions)
+    }
+
+    // MARK: - Quick Access shortcut
+
+    private func startQuickAccessShortcut() {
+        let hotKey = QuickAccessHotKey(status: container.quickAccessStatus)
+        hotKey.onPress = { [weak self] in self?.showQuickAccess() }
+        self.hotKey = hotKey
+        container.settingsSyncViewModel.$settings
+            .map { QuickAccessRegistration(enabled: $0.quickAccessShortcutEnabled, shortcut: $0.quickAccessShortcut) }
+            .combineLatest(container.quickAccessStatus.$isRecording)
+            .sink { [weak self] registration, recording in
+                self?.hotKey?.update(enabled: registration.enabled, shortcut: registration.shortcut, paused: recording)
+            }
+            .store(in: &subscriptions)
+    }
+
+    /// Unlocked: the menu bar Quick Access panel. Locked, or with the menu bar icon hidden:
+    /// the main window, which shows the unlock screen and never vault content while locked.
+    func showQuickAccess() {
+        guard let root else { return }
+        if root.isVaultUnlocked, !container.settingsSyncViewModel.settings.hideMenuBarIcon,
+           QuickAccessHotKey.openMenuBarPanel() { return }
+        AppVisibilityController.showMainWindow(open: openMainWindow)
+    }
+
+    // MARK: - Update checks
+
+    /// Hourly look at a once-a-day schedule: `checkIfDue` compares wall-clock dates, so a
+    /// Mac that slept through the due time checks soon after waking.
+    private func startUpdateChecks() {
+        container.softwareUpdate.removeLeftovers()
+        updateTimer = Timer.publish(every: 60 * 60, tolerance: 5 * 60, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.checkForUpdatesIfDue() }
+        firstUpdateCheck = Task { [weak self] in
+            // Let launch and unlock finish before the first network request.
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            self?.checkForUpdatesIfDue()
+        }
+    }
+
+    private func checkForUpdatesIfDue() {
+        container.softwareUpdate.checkIfDue(enabled: container.settingsSyncViewModel.settings.automaticUpdateChecks)
+    }
+
+    deinit { monitor.cancel() }
+
+    private func setUnlocked(_ unlocked: Bool) {
+        timer?.cancel(); timer = nil
+        if !unlocked { syncTask?.cancel(); return }
+        unlockedAt = Date()
+        scheduleSync(container.settingsSyncViewModel.settings.syncInterval)
+        timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+            .sink { [weak self] now in self?.tick(now) }
+    }
+
+    private func resumeImport() {
+        guard root?.vaultBrowserVM.accessMode == .online, root?.vaultBrowserVM.isReadOnly == false else { return }
+        if pending.hasToken {
+            expiry?.cancel()
+            if let token = pending.take(now: Date()) { container.credentialExchange.receive(token: token) }
+            else { importNotice = "The credential import expired. Start the transfer again in Apple Passwords." }
+        }
+    }
+
+    func receive(token: UUID) {
+        openMainWindow?()
+        if let root, case .vault = root.screen, root.vaultBrowserVM.accessMode == .online, !root.vaultBrowserVM.isReadOnly { container.credentialExchange.receive(token: token); return }
+        // Import capabilities are short lived and must never be persisted to disk.
+        pending.store(token, now: Date())
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            guard let self, self.pending.hasToken else { return }
+            _ = self.pending.take(now: Date())
+            self.importNotice = "The credential import expired. Start the transfer again in Apple Passwords."
+        }
+    }
+
+    private func scheduleSync(_ interval: Double) {
+        nextSync = interval > 0 ? Date().addingTimeInterval(interval * Double.random(in: 0.9...1.1)) : .distantFuture
+    }
+
+    private func tick(_ now: Date) {
+        guard let root, root.isVaultUnlocked else { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
+        if AppVisibilityPolicy.shouldLock(timeout: container.settingsSyncViewModel.settings.lockTimeout,
+                                        idle: idle, unlockedFor: now.timeIntervalSince(unlockedAt)) {
+            timer?.cancel(); timer = nil
+            syncTask?.cancel()
+            root.lockVault(); return
+        }
+        let browser = root.vaultBrowserVM
+        guard online, now >= nextSync, syncTask == nil, !browser.isSyncing else { return }
+        scheduleSync(container.settingsSyncViewModel.settings.syncInterval)
+        syncTask = Task { [weak self, weak browser] in
+            defer { self?.syncTask = nil }
+            let succeeded = await browser?.syncNow() ?? false
+            guard let self, !Task.isCancelled, self.root?.isVaultUnlocked == true else { return }
+            let interval = self.container.settingsSyncViewModel.settings.syncInterval
+            guard interval > 0 else { self.nextSync = .distantFuture; return }
+            // Offline and failed syncs back off; reconnection (path monitor) retries at once.
+            if !succeeded {
+                self.failures = min(self.failures + 1, 6)
+                let delay = min(3600, max(60, interval) * pow(2, Double(self.failures)))
+                self.nextSync = Date().addingTimeInterval(delay * Double.random(in: 0.9...1.1))
+            } else {
+                self.failures = 0
+                self.resumeImport()
+                await self.container.credentialExchange.appleSync?.refresh()
+            }
+        }
+    }
+}
+
+private nonisolated struct SharedChoices: Equatable {
+    let loginOrder: LoginOrder
+    let fieldIntegrations: FieldIntegrationSettings
+}
+
+private nonisolated struct QuickAccessRegistration: Equatable {
+    let enabled: Bool
+    let shortcut: HotKeyShortcut
+}
+
+/// Single-use, memory-only capability; replacing it also replaces its deadline.
+nonisolated struct PendingImportToken {
+    private var value: (UUID, Date)?
+    var hasToken: Bool { value != nil }
+    mutating func store(_ token: UUID, now: Date) { value = (token, now.addingTimeInterval(300)) }
+    mutating func take(now: Date) -> UUID? {
+        defer { value = nil }
+        guard let (token, deadline) = value, now < deadline else { return nil }
+        return token
+    }
+}

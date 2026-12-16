@@ -14,6 +14,7 @@ struct VerificationCodeCard: View {
     let onCopy: (String) -> Void
 
     @StateObject private var codes: TOTPCodesViewModel
+    @Environment(\.secretGate) private var gate
 
     init(item: VaultItem, makeViewModel: @escaping () -> TOTPCodesViewModel, onCopy: @escaping (String) -> Void) {
         self.item = item
@@ -22,22 +23,32 @@ struct VerificationCodeCard: View {
     }
 
     var body: some View {
-        DetailSectionCard("Codes") {
+        NativeDetailSection("Codes") {
             Group {
-                if let state = codes.states[item.id] {
+                if gate.hiddenReason != nil {
+                    // The collection hides passwords and codes: none is ever generated here.
+                    FieldRowView(label: "Code", value: MaskedFieldState.maskedPlaceholder, itemId: item.id,
+                                 isMasked: true)
+                } else if gate.isLocked {
+                    // No code is generated until the master password is verified.
+                    FieldRowView(label: "Code", value: MaskedFieldState.maskedPlaceholder, itemId: item.id,
+                                 isSecret: true)
+                } else if let state = codes.states[item.id] {
                     TOTPCodeRowView(itemId: item.id, name: item.name, state: state,
                                     label: "Code", copiesOnTap: true, onCopy: onCopy)
                 } else {
                     ProgressView().controlSize(.small)
                 }
             }
-            .padding(.vertical, 16) // same as FieldRowView
-            .padding(.horizontal, Spacing.rowHorizontal)
         }
-        .task(id: item) { codes.start(items: [item]) }
+        .task(id: "\(item.id)-\(item.revisionDate.timeIntervalSince1970)-\(generatesCodes)") {
+            codes.setVisible(AppVisibility.isAnyWindowVisible && generatesCodes, items: [item])
+        }
         .onDisappear { codes.stop() }
         .onAppVisibilityChange { visible in
-            if visible { codes.start(items: [item]) } else { codes.stop() }
+            codes.setVisible(visible && generatesCodes, items: [item])
         }
     }
+
+    private var generatesCodes: Bool { !gate.isLocked && gate.hiddenReason == nil }
 }

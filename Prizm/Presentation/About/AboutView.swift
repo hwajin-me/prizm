@@ -13,97 +13,97 @@ struct AboutView: View {
     @State private var viewModel = AboutViewModel.forCurrentApp()
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: Spacing.none) {
             // App icon + name + version
             headerSection
 
             Divider()
-                .padding(.vertical, 16)
+                .padding(.vertical, Spacing.footerPadding)
 
             // Tagline
             Text(viewModel.tagline)
-                .font(.body)
+                .font(Typography.screenBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, Spacing.authCardGap)
 
-            Spacer().frame(height: 20)
+            Spacer().frame(height: Spacing.pageMargin)
 
             // GitHub link
             Link(destination: viewModel.gitHubURL) {
                 Label("View on GitHub", systemImage: "arrow.up.right.square")
-                    .font(.callout)
+                    .font(Typography.fieldLabel)
             }
-            .buttonStyle(.link)
+            .accentLinkButton()
 
-            Spacer().frame(height: 24)
+            Spacer().frame(height: Spacing.authCardGap)
 
             // Built with
             builtWithSection
 
-            Spacer().frame(height: 16)
+            Spacer().frame(height: Spacing.footerPadding)
 
             // Acknowledgements
             acknowledgementsSection
 
-            Spacer().frame(height: 24)
+            Spacer().frame(height: Spacing.authCardGap)
         }
-        .frame(width: 380)
-        .padding(.top, 32)
-        .padding(.bottom, 24)
+        .frame(width: Spacing.authContentWidth)
+        .padding(.top, Spacing.authCardPadding)
+        .padding(.bottom, Spacing.authCardGap)
     }
 
     // MARK: - Sections
 
     private var headerSection: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: Spacing.headerGap) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
-                .frame(width: 80, height: 80)
+                .frame(width: Spacing.unlockIconSize, height: Spacing.unlockIconSize)
 
             Text(viewModel.appName)
-                .font(.title.bold())
+                .font(Typography.screenHeading)
 
             Text("Version \(viewModel.version)")
-                .font(.subheadline)
+                .font(Typography.fieldLabel)
                 .foregroundStyle(.secondary)
         }
     }
 
     private var builtWithSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Spacing.readOnlyField) {
             Text("Built with")
-                .font(.caption.bold())
+                .font(Typography.utility.bold())
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, Spacing.authCardGap)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
                 Text("Swift 6.2 + SwiftUI")
                 Text("Open source — all crypto is publicly auditable")
                     .foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .padding(.horizontal, 24)
+            .font(Typography.utility)
+            .padding(.horizontal, Spacing.authCardGap)
         }
     }
 
     private var acknowledgementsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Spacing.readOnlyField) {
             Text("Acknowledgements")
-                .font(.caption.bold())
+                .font(Typography.utility.bold())
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, Spacing.authCardGap)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
                 ForEach(viewModel.acknowledgements, id: \.self) { entry in
                     Text(entry)
                 }
             }
-            .font(.caption)
+            .font(Typography.utility)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, Spacing.authCardGap)
         }
     }
 }

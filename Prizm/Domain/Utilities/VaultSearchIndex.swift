@@ -1,0 +1,707 @@
+import Foundation
+
+/// Full-text index over the non-secret contents of the decrypted vault.
+///
+/// Security goal: search must never become a way to read or confirm a secret. The index holds
+/// only what the item list and detail view already show without a reveal (names, usernames,
+/// websites, notes, visible custom fields, …). Passwords, hidden fields, full card numbers,
+/// CVCs, identity numbers, TOTP seeds, private keys and password history are never copied
+/// into it; they are matched only by `VaultConcealedSearch`, on demand and transiently.
+/// Passkey details are indexed only where `canViewPassword(in:)` allows showing them, and the
+/// body of a re-prompt secure note (its secret, as in the item list) is not indexed.
+///
+/// Lifetime: a value type owned by the vault store, rebuilt after every vault change and
+/// emptied on lock and sign-out together with the decrypted items. Nothing here is logged.
+///
+/// Cost: `rebuild` re-folds only items whose fingerprint changed, so a single edit costs one
+/// item, not the vault. A query is a memmem scan per term over one buffer per item.
+nonisolated struct VaultSearchIndex: Sendable {
+
+    typealias Needle = VaultSearchQuery.Needle
+
+    /// A folded name with its initial-consonant projection.
+    nonisolated struct Name: Sendable {
+        let bytes: [UInt8]
+        let initials: [UInt8]?
+
+        init(_ text: String) {
+            bytes = SearchFolding.foldedBytes(text)
+            initials = SearchFolding.initialConsonantProjection(bytes)
+        }
+
+        func matches(_ needle: Needle) -> Bool {
+            VaultSearchIndex.firstMatch(needle, in: bytes, initials: initials) != nil
+        }
+    }
+
+    nonisolated struct Hit: Equatable, Sendable {
+        let tier: Int
+        let field: VaultSearchField
+    }
+
+    /// One item's searchable text: every field folded and joined in tier order (name first,
+    /// then username/email/host, then the rest), so the first occurrence is the best match.
+    nonisolated struct Entry: Sendable {
+        let fingerprint: Int
+        let name: Name
+        let text: [UInt8]
+        let initials: [UInt8]?
+        let starts: [Int]
+        let fields: [VaultSearchField]
+        /// Separator-free numbers of the same fields, plus national/international phone forms.
+        let digits: [UInt8]
+        let digitStarts: [Int]
+        let digitFields: [VaultSearchField]
+        let typeKey: String
+        let folderId: String?
+        let organizationId: String?
+        let collectionIds: [String]
+        let signInTargetId: String?
+        let isFavorite: Bool
+        let isShared: Bool
+        let hasOneTimeCode: Bool
+        let hasPasskey: Bool
+        let hasAttachment: Bool
+    }
+
+    private(set) var entries: [String: Entry] = [:]
+    private var folderNames: [String: Name] = [:]
+    private var collectionNames: [String: Name] = [:]
+    private var organizationNames: [String: Name] = [:]
+    private var collections: [OrgCollection] = []
+    /// Items that some item names as its "Sign in with" target; only their names are
+    /// checked per term.
+    /// Items that some item names as its "Sign in with" target (ID → number of items naming
+    /// it); only their names are checked per term.
+    private var signInReferences: [String: Int] = [:]
+    /// `FieldIntegrations.revision` the entries were built with. Renaming or switching off a
+    /// custom-field feature changes what is content, so every entry is folded again.
+    private var integrationsRevision: Int?
+
+    init() {}
+
+    var count: Int { entries.count }
+
+    /// Replaces the indexed vault. Returns how many items had to be folded again; unchanged
+    /// items keep their entry.
+    @discardableResult
+    mutating func rebuild(items: [VaultItem], folders: [Folder], collections: [OrgCollection],
+                          organizations: [Organization]) -> Int {
+        folderNames = Dictionary(folders.map { ($0.id, Name($0.name)) }, uniquingKeysWith: { first, _ in first })
+        collectionNames = Dictionary(collections.map { ($0.id, Name($0.name)) }, uniquingKeysWith: { first, _ in first })
+        organizationNames = Dictionary(organizations.map { ($0.id, Name($0.name)) }, uniquingKeysWith: { first, _ in first })
+        self.collections = collections
+        // Read the shared setting once for the whole pass (it takes a lock).
+        let revision = FieldIntegrations.revision
+        let configuration = FieldIntegrations.current
+        if integrationsRevision != revision { entries = [:] }
+        integrationsRevision = revision
+        var next: [String: Entry] = [:]
+        next.reserveCapacity(items.count)
+        var refolded = 0
+        for item in items {
+            let canView = item.canViewPassword(in: collections)
+            let fingerprint = Self.fingerprint(item, canView: canView)
+            if let existing = entries[item.id], existing.fingerprint == fingerprint {
+                next[item.id] = existing
+            } else {
+                next[item.id] = Self.entry(for: item, canView: canView, fingerprint: fingerprint,
+                                           configuration: configuration)
+                refolded += 1
+            }
+        }
+        entries = next
+        signInReferences = [:]
+        for case let target? in next.values.lazy.map(\.signInTargetId) { signInReferences[target, default: 0] += 1 }
+        return refolded
+    }
+
+    /// Re-indexes one added or edited item (folders, collections and organizations unchanged
+    /// since `rebuild`). Returns false when a full `rebuild` is needed instead, because the
+    /// field-integration settings changed and every entry is stale.
+    @discardableResult
+    mutating func update(_ item: VaultItem) -> Bool {
+        guard integrationsRevision == FieldIntegrations.revision else { return false }
+        let canView = item.canViewPassword(in: collections)
+        let fingerprint = Self.fingerprint(item, canView: canView)
+        let previous = entries[item.id]
+        guard previous?.fingerprint != fingerprint else { return true }
+        let entry = Self.entry(for: item, canView: canView, fingerprint: fingerprint)
+        entries[item.id] = entry
+        moveSignInReference(from: previous?.signInTargetId, to: entry.signInTargetId)
+        return true
+    }
+
+    /// Drops one item that left the vault.
+    mutating func remove(id: String) {
+        guard let previous = entries.removeValue(forKey: id) else { return }
+        moveSignInReference(from: previous.signInTargetId, to: nil)
+    }
+
+    private mutating func moveSignInReference(from old: String?, to new: String?) {
+        guard old != new else { return }
+        if let old, let count = signInReferences[old] {
+            signInReferences[old] = count > 1 ? count - 1 : nil
+        }
+        if let new { signInReferences[new, default: 0] += 1 }
+    }
+
+    /// Lock and sign-out: drops every indexed value.
+    mutating func removeAll() {
+        self = VaultSearchIndex()
+    }
+
+    /// The folded text indexed for an item. Tests use it to prove that no secret is indexed;
+    /// it must never be logged.
+    func indexedText(for id: String) -> String? {
+        entries[id].map { String(decoding: $0.text + [0x20] + $0.digits, as: UTF8.self) }
+    }
+
+    // MARK: - Search
+
+    /// Ranks `candidates` (already scoped and sorted by name by the caller) against `query`.
+    /// `concealedMatches` says which terms (and number-run parts) of each item matched a
+    /// concealed value, from `VaultConcealedSearch`. Ties keep the candidates' order.
+    /// Throws `CancellationError` when the calling task is cancelled.
+    func search(_ query: VaultSearchQuery, in candidates: [VaultItem],
+                concealedMatches: [String: VaultConcealedSearch.Match] = [:]) throws -> VaultSearchResults {
+        guard !query.isEmpty else { return VaultSearchResults(items: candidates) }
+        let resolved = query.terms.map { resolve($0) }
+        var scored: [(worst: Int, total: Int, position: Int)] = []
+        var matches: [String: VaultSearchMatch] = [:]
+        for (position, item) in candidates.enumerated() {
+            if position & 255 == 0 { try Task.checkCancellation() }
+            let entry = entries[item.id]
+                ?? Self.entry(for: item, canView: item.canViewPassword(in: collections), fingerprint: 0)
+            guard passes(query.filters, entry) else { continue }
+            let concealed = concealedMatches[item.id]
+            var worst = 0
+            var total = 0
+            var reported: VaultSearchField? = .name
+            var matched = true
+            for (index, term) in query.terms.enumerated() {
+                guard case let (tier, field)? = Self.evaluate(term, index: index, in: entry, resolved: resolved[index],
+                                                        concealed: concealed) else {
+                    matched = false
+                    break
+                }
+                total += tier
+                if tier > worst {
+                    worst = tier
+                    reported = field
+                }
+            }
+            guard matched else { continue }
+            scored.append((worst, total, position))
+            matches[item.id] = VaultSearchMatch(field: reported, inHiddenField: worst == 4)
+        }
+        scored.sort { ($0.worst, $0.total, $0.position) < ($1.worst, $1.total, $1.position) }
+        return VaultSearchResults(items: scored.map { candidates[$0.position] }, matches: matches)
+    }
+
+    /// IDs whose folder, collection, organization or linked sign-in item matches a term.
+    nonisolated private struct Resolved {
+        let folders: Set<String>
+        let collections: Set<String>
+        let organizations: Set<String>
+        let signInTargets: Set<String>
+    }
+
+    private func resolve(_ term: VaultSearchQuery.Term) -> Resolved {
+        func ids(_ names: [String: Name]) -> Set<String> {
+            Set(names.lazy.filter { $0.value.matches(term.text) }.map(\.key))
+        }
+        let targets = Set(signInReferences.keys.filter { entries[$0]?.name.matches(term.text) ?? false })
+        return Resolved(folders: ids(folderNames), collections: ids(collectionNames),
+                        organizations: ids(organizationNames), signInTargets: targets)
+    }
+
+    /// Best place a term matched: tier and non-secret field, or tier 4 and nil for a concealed value.
+    private static func evaluate(_ term: VaultSearchQuery.Term, index: Int, in entry: Entry, resolved: Resolved,
+                                 concealed: VaultConcealedSearch.Match?) -> (tier: Int, field: VaultSearchField?)? {
+        if let hit = entry.bestHit(for: term.text, digits: term.digits) { return (hit.tier, hit.field) }
+        if let id = entry.folderId, resolved.folders.contains(id) { return (3, .folder) }
+        if entry.collectionIds.contains(where: { resolved.collections.contains($0) }) { return (3, .collection) }
+        if let id = entry.organizationId, resolved.organizations.contains(id) { return (3, .organization) }
+        if let id = entry.signInTargetId, resolved.signInTargets.contains(id) { return (3, .signInWith) }
+        // A number run that is not one number may still be several words that each match,
+        // visibly or in a concealed value ("2026 987": username 2026, hidden PIN 987).
+        if !term.parts.isEmpty, let parts = partsMatch(term.parts, in: entry, concealed: concealed?.parts[index] ?? 0) {
+            return parts
+        }
+        if let concealed, concealed.terms & (UInt64(1) << UInt64(index)) != 0 { return (4, nil) }
+        return nil
+    }
+
+    private static func partsMatch(_ parts: [Needle], in entry: Entry,
+                                   concealed: UInt64) -> (tier: Int, field: VaultSearchField?)? {
+        var worst: (tier: Int, field: VaultSearchField?)?
+        for (index, part) in parts.enumerated() {
+            let found: (tier: Int, field: VaultSearchField?)
+            if let hit = entry.bestHit(for: part, digits: []) {
+                found = (hit.tier, hit.field)
+            } else if concealed & (UInt64(1) << UInt64(index)) != 0 {
+                found = (4, nil)
+            } else {
+                return nil
+            }
+            if worst.map({ found.tier > $0.tier }) ?? true { worst = found }
+        }
+        return worst
+    }
+
+    private func passes(_ filters: [VaultSearchQuery.Filter], _ entry: Entry) -> Bool {
+        for filter in filters {
+            let passed: Bool
+            switch filter {
+            case .type(let needle):
+                passed = (Self.typeAliases[entry.typeKey] ?? []).contains { SearchFolding.contains(needle.bytes, in: $0) }
+            case .folder(let needle):
+                passed = entry.folderId.flatMap { folderNames[$0] }?.matches(needle) ?? false
+            case .url(let needle):
+                passed = entry.firstMatch(needle, where: \.isWebsite) != nil
+            case .user(let needle):
+                passed = entry.firstMatch(needle, where: \.isUser) != nil
+            case .has(.oneTimeCode): passed = entry.hasOneTimeCode
+            case .has(.passkey): passed = entry.hasPasskey
+            case .has(.attachment): passed = entry.hasAttachment
+            case .flag(.favorite): passed = entry.isFavorite
+            case .flag(.shared): passed = entry.isShared
+            }
+            guard passed else { return false }
+        }
+        return true
+    }
+
+    /// First occurrence of a needle. A needle with initial consonants (ㄱㅁ) is searched in the
+    /// projection, then its full syllables are checked against the folded text at that offset.
+    static func firstMatch(_ needle: Needle, in text: [UInt8], initials: [UInt8]?, from start: Int = 0) -> Int? {
+        guard let projected = needle.initials else { return SearchFolding.find(needle.bytes, in: text, from: start) }
+        let haystack = initials ?? text
+        var from = start
+        while let hit = SearchFolding.find(projected, in: haystack, from: from) {
+            if needle.syllables.allSatisfy({ text[(hit + $0.lowerBound)..<(hit + $0.upperBound)].elementsEqual(needle.bytes[$0]) }) {
+                return hit
+            }
+            from = hit + 1
+        }
+        return nil
+    }
+
+    /// Index of the segment that contains `offset` (segments are sorted by start).
+    static func segment(at offset: Int, in starts: [Int]) -> Int {
+        var low = 0
+        var high = starts.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if starts[mid] <= offset { low = mid } else { high = mid - 1 }
+        }
+        return low
+    }
+}
+
+nonisolated extension VaultSearchIndex.Entry {
+    func hit(at offset: Int) -> VaultSearchIndex.Hit {
+        let index = VaultSearchIndex.segment(at: offset, in: starts)
+        let field = fields[index]
+        return VaultSearchIndex.Hit(tier: field == .name && offset == 0 ? 0 : field.tier, field: field)
+    }
+
+    func bestHit(for needle: VaultSearchQuery.Needle, digits forms: [[UInt8]]) -> VaultSearchIndex.Hit? {
+        var best = VaultSearchIndex.firstMatch(needle, in: text, initials: initials).map(hit(at:))
+        for form in forms {
+            guard let offset = SearchFolding.find(form, in: digits) else { continue }
+            let field = digitFields[VaultSearchIndex.segment(at: offset, in: digitStarts)]
+            if best.map({ field.tier < $0.tier }) ?? true { best = VaultSearchIndex.Hit(tier: field.tier, field: field) }
+        }
+        return best
+    }
+
+    /// First occurrence inside a field that satisfies `accept` (for `url:` and `user:`).
+    func firstMatch(_ needle: VaultSearchQuery.Needle, where accept: (VaultSearchField) -> Bool) -> Int? {
+        var from = 0
+        while let offset = VaultSearchIndex.firstMatch(needle, in: text, initials: initials, from: from) {
+            if accept(fields[VaultSearchIndex.segment(at: offset, in: starts)]) { return offset }
+            from = offset + 1
+        }
+        return nil
+    }
+}
+
+// MARK: - Building entries
+
+nonisolated extension VaultSearchIndex {
+
+    /// Changes whenever anything indexed changes. Content edits always reach us with a new
+    /// server `revisionDate` (Bitwarden bumps it on every cipher write), so long notes are
+    /// represented by their length rather than hashed in full on every rebuild; local-only
+    /// changes (favorite, folder, trash, attachments, collections, permissions) are hashed.
+    /// Concealed values are never hashed.
+    static func fingerprint(_ item: VaultItem, canView: Bool) -> Int {
+        var hasher = Hasher()
+        hasher.combine(item.id)
+        hasher.combine(item.name)
+        hasher.combine(item.revisionDate)
+        hasher.combine(item.creationDate)
+        hasher.combine(item.isFavorite)
+        hasher.combine(item.isDeleted)
+        hasher.combine(item.folderId)
+        hasher.combine(item.organizationId)
+        hasher.combine(item.collectionIds)
+        hasher.combine(item.reprompt)
+        hasher.combine(canView)
+        hasher.combine(item.attachments.map(\.fileName))
+        for field in item.metadataFields {
+            hasher.combine(field.name)
+            hasher.combine(field.type.rawValue)
+            hasher.combine(field.linkedId?.rawValue)
+            if !VaultConcealedSearch.isConcealed(field) { hasher.combine(field.value) }
+        }
+        switch item.content {
+        case .login(let login):
+            hasher.combine(login.username)
+            hasher.combine(login.uris.map(\.uri))
+            hasher.combine(login.notes?.utf8.count)
+            hasher.combine(item.hasTOTPSeed)
+            for passkey in login.passkeys {
+                hasher.combine(passkey.rpId)
+                hasher.combine(passkey.userName)
+            }
+        case .card(let card):
+            hasher.combine(card.cardholderName)
+            hasher.combine(card.brand)
+            hasher.combine(card.number.map { String($0.suffix(4)) })
+            hasher.combine(card.expMonth)
+            hasher.combine(card.expYear)
+            hasher.combine(card.notes?.utf8.count)
+        case .identity(let identity):
+            for value in [identity.title, identity.firstName, identity.middleName, identity.lastName,
+                          identity.address1, identity.address2, identity.address3, identity.city,
+                          identity.state, identity.postalCode, identity.country, identity.company,
+                          identity.email, identity.phone, identity.username] {
+                hasher.combine(value)
+            }
+            hasher.combine(identity.notes?.utf8.count)
+        case .secureNote(let note):
+            hasher.combine(note.notes?.utf8.count)
+        case .sshKey(let key):
+            hasher.combine(key.publicKey)
+            hasher.combine(key.keyFingerprint)
+            hasher.combine(key.notes?.utf8.count)
+        }
+        return hasher.finalize()
+    }
+
+    static func entry(for item: VaultItem, canView: Bool, fingerprint: Int,
+                      configuration: FieldIntegrationSettings = FieldIntegrations.current) -> Entry {
+        var sources: [(field: VaultSearchField, value: String)] = [(.name, item.name)]
+        var phones: [(field: VaultSearchField, value: String)] = []
+        func add(_ field: VaultSearchField, _ value: String?) {
+            guard let value, !value.isEmpty else { return }
+            sources.append((field, value))
+        }
+        var typeKey: String
+        var hasPasskey = false
+        var notes: String?
+        switch item.content {
+        case .login(let login):
+            typeKey = ItemType.login.rawValue
+            add(.username, login.username)
+            for uri in login.uris { add(.websiteHost, host(of: uri.uri)) }
+            for uri in login.uris { add(.website, uri.uri) }
+            notes = login.notes
+            hasPasskey = !login.passkeys.isEmpty
+            if canView {
+                for passkey in login.passkeys {
+                    add(.passkeySite, passkey.rpId)
+                    add(.passkeyUser, passkey.userName)
+                }
+            }
+        case .card(let card):
+            typeKey = ItemType.card.rawValue
+            add(.cardholderName, card.cardholderName)
+            add(.cardBrand, card.brand)
+            // Only the last four digits, which the list already shows ("•••• 4242").
+            if let number = card.number, number.count >= 4 { add(.cardNumberEnding, String(number.suffix(4))) }
+            add(.cardExpiry, expiry(month: card.expMonth, year: card.expYear))
+            notes = card.notes
+        case .identity(let identity):
+            typeKey = ItemType.identity.rawValue
+            add(.username, identity.username)
+            add(.email, identity.email)
+            add(.identity("Title"), identity.title)
+            add(.identity("Full Name"), [identity.firstName, identity.middleName, identity.lastName]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " "))
+            add(.identity("Address"), [identity.address1, identity.address2, identity.address3]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " "))
+            add(.identity("City"), identity.city)
+            add(.identity("State"), identity.state)
+            add(.identity("Postal Code"), identity.postalCode)
+            add(.identity("Country"), identity.country)
+            add(.identity("Company"), identity.company)
+            add(.phone, identity.phone)
+            if let phone = identity.phone, !phone.isEmpty { phones.append((.phone, phone)) }
+            notes = identity.notes
+        case .secureNote(let note):
+            typeKey = ItemType.secureNote.rawValue
+            // A re-prompt note's body is its secret (the list shows no preview either).
+            // The body is a secure note's payload, as the password is a login's.
+            notes = canView ? note.notes : nil
+        case .sshKey(let key):
+            typeKey = ItemType.sshKey.rawValue
+            add(.sshFingerprint, key.keyFingerprint)
+            add(.sshComment, sshComment(of: key.publicKey))
+            notes = key.notes
+        }
+        let template = item.template(configuration: configuration)
+        if let template { typeKey = template.rawValue }
+        // Every detail view keeps notes behind master-password re-prompt (they often hold
+        // recovery codes), so a re-prompt item's notes are never searchable.
+        if item.reprompt == 0 { add(.notes, notes) }
+
+        let fields = item.metadataFields
+        let metadata = ItemMetadata(fields: fields, configuration: configuration)
+        // Feature fields (under configured or default names) are not content while the feature
+        // is on; switched off, they are ordinary custom fields and searchable like any other.
+        let markerNames = Set(configuration.readNames(.itemType))
+        for field in ItemMetadata.unreservedFields(fields, configuration: configuration)
+            where !markerNames.contains(field.name) {
+            let label = template.flatMap { template in
+                template.fields.first { template.prefix + $0.key == field.name }?.label
+            } ?? field.name
+            add(.customField(label), label)
+            // Concealed values (`isConcealed`) stay out; booleans and linked fields carry no text.
+            if field.type == .text && !VaultConcealedSearch.isConcealed(field) {
+                add(.customField(label), field.value)
+                if let value = field.value, value.trimmingCharacters(in: .whitespaces).hasPrefix("+") {
+                    phones.append((.customField(label), value))
+                }
+            }
+        }
+        let signInTargetId = metadata.signInItemID
+        if signInTargetId == nil, let provider = metadata.signInWith { add(.signInWith, provider) }
+
+        let attachments = item.attachments.filter { !$0.isItemIcon }
+        for attachment in attachments { add(.attachment, attachment.fileName) }
+        add(.itemType, (typeAliases[typeKey] ?? []).map { String(decoding: $0, as: UTF8.self) }.joined(separator: ", "))
+        let flags = Flags(isFavorite: item.isFavorite, isShared: item.organizationId != nil,
+                          hasOneTimeCode: item.hasTOTPSeed, hasPasskey: hasPasskey,
+                          hasAttachment: !attachments.isEmpty, isReprompt: item.reprompt != 0)
+        add(.label, labels(flags))
+        add(.created, dateText(item.creationDate))
+        add(.modified, dateText(item.revisionDate))
+
+        // Tier order makes the first occurrence the best one; the sort is stable.
+        let ordered = sources.enumerated().sorted { ($0.element.field.tier, $0.offset) < ($1.element.field.tier, $1.offset) }
+        var text: [UInt8] = []
+        var starts: [Int] = []
+        var segmentFields: [VaultSearchField] = []
+        var digits: [UInt8] = []
+        var digitStarts: [Int] = []
+        var digitFields: [VaultSearchField] = []
+        func appendDigits(_ run: [UInt8], _ field: VaultSearchField) {
+            guard !run.isEmpty else { return }
+            if !digits.isEmpty { digits.append(SearchFolding.fieldSeparator) }
+            digitStarts.append(digits.count)
+            digitFields.append(field)
+            digits += run
+        }
+        for (_, source) in ordered {
+            let folded = SearchFolding.foldedBytes(source.value)
+            guard !folded.isEmpty else { continue }
+            if !text.isEmpty { text.append(SearchFolding.fieldSeparator) }
+            starts.append(text.count)
+            segmentFields.append(source.field)
+            text += folded
+            // Dates are not numbers people search for without their separators.
+            if source.field != .created && source.field != .modified {
+                appendDigits(SearchFolding.digitRuns(folded), source.field)
+            }
+        }
+        for phone in phones {
+            guard let number = PhoneNumber(parsing: phone.value), let code = number.callingCode else { continue }
+            appendDigits(Array(number.nationalWithTrunk.utf8), phone.field)
+            appendDigits(Array((code + number.national).utf8), phone.field)
+        }
+        return Entry(fingerprint: fingerprint, name: Name(item.name), text: text,
+                     initials: SearchFolding.initialConsonantProjection(text), starts: starts, fields: segmentFields,
+                     digits: digits, digitStarts: digitStarts, digitFields: digitFields, typeKey: typeKey,
+                     folderId: item.folderId, organizationId: item.organizationId, collectionIds: item.collectionIds,
+                     signInTargetId: signInTargetId, isFavorite: flags.isFavorite, isShared: flags.isShared,
+                     hasOneTimeCode: flags.hasOneTimeCode, hasPasskey: flags.hasPasskey, hasAttachment: flags.hasAttachment)
+    }
+
+    nonisolated private struct Flags {
+        let isFavorite: Bool
+        let isShared: Bool
+        let hasOneTimeCode: Bool
+        let hasPasskey: Bool
+        let hasAttachment: Bool
+        let isReprompt: Bool
+    }
+
+    /// Words a person might type for an item's badges, in English, Korean and Japanese.
+    private static func labels(_ flags: Flags) -> String {
+        var words: [String] = []
+        if flags.isFavorite { words.append("favorite, favourite, 즐겨찾기, お気に入り") }
+        if flags.isShared { words.append("shared, 공유, 共有") }
+        if flags.hasPasskey { words.append("passkey, 패스키, パスキー") }
+        if flags.hasOneTimeCode { words.append("one-time code, otp, totp, 2fa, 일회용 코드, 인증 코드, ワンタイムパスワード, 認証コード") }
+        if flags.hasAttachment { words.append("attachment, 첨부 파일, 添付ファイル") }
+        if flags.isReprompt { words.append("master password re-prompt, 마스터 비밀번호 재확인, マスターパスワード再入力") }
+        return words.joined(separator: ", ")
+    }
+
+    /// Type names (English, Korean, Japanese and the raw keys typed after `type:`), keyed by
+    /// `ItemType.rawValue` or `ItemTemplate.rawValue`; a template also answers to its cipher type.
+    static let typeAliases: [String: [[UInt8]]] = {
+        let base: [ItemType: [String]] = [
+            .login: ["Login", "로그인", "ログイン"],
+            .card: ["Card", "Credit Card", "카드", "신용카드", "カード", "クレジットカード"],
+            .identity: ["Identity", "신원", "身元", "アイデンティティ"],
+            .secureNote: ["Secure Note", "Note", "보안 메모", "메모", "セキュアメモ", "メモ"],
+            .sshKey: ["SSH Key", "SSH 키", "SSH鍵", "SSHキー"],
+        ]
+        let templates: [ItemTemplate: [String]] = [
+            .person: ["인물", "人物"],
+            .bankAccount: ["은행 계좌", "銀行口座"],
+            .router: ["Wi-Fi", "라우터", "와이파이", "ルーター"],
+            .apiCredential: ["API 자격 증명", "API認証情報"],
+            .passport: ["여권", "パスポート"],
+            .softwareLicense: ["소프트웨어 라이선스", "ソフトウェアライセンス"],
+            .idCard: ["ID Card", "신분증", "身分証明書"],
+            .driversLicense: ["Driver's License", "운전면허증", "運転免許証"],
+            .jpMyNumberCard: ["マイナンバーカード", "My Number"],
+            .jpResidenceCard: ["在留カード", "Residence Card"],
+            .jpDriversLicense: ["運転免許証"],
+            .krDriversLicense: ["운전면허증"],
+            .krResidentRegistrationCard: ["주민등록증", "Resident Registration Card"],
+        ]
+        func folded(_ names: [String]) -> [[UInt8]] { names.map(SearchFolding.foldedBytes) }
+        var table: [String: [[UInt8]]] = [:]
+        for type in ItemType.allCases {
+            table[type.rawValue] = folded([type.rawValue, type.displayName] + (base[type] ?? []))
+        }
+        for template in ItemTemplate.allCases {
+            let cipher: ItemType = template.isIdentity ? .identity : .secureNote
+            table[template.rawValue] = folded([template.rawValue, template.title] + (templates[template] ?? []))
+                + (table[cipher.rawValue] ?? [])
+        }
+        return table
+    }()
+
+    static func host(of uri: String) -> String? {
+        let trimmed = uri.trimmingCharacters(in: .whitespaces)
+        if let host = URL(string: trimmed)?.host, !host.isEmpty { return host }
+        guard !trimmed.contains("://"), let host = URL(string: "https://" + trimmed)?.host, !host.isEmpty else { return nil }
+        return host
+    }
+
+    /// OpenSSH public key format "type base64 comment" (RFC 4253 §6.6 blob; comment is free text).
+    static func sshComment(of publicKey: String?) -> String? {
+        guard let parts = publicKey?.split(whereSeparator: \.isWhitespace), parts.count > 2 else { return nil }
+        return parts.dropFirst(2).joined(separator: " ")
+    }
+
+    /// "03/27 03/2027 2027-03" so the expiry matches however it is written.
+    static func expiry(month: String?, year: String?) -> String? {
+        let month = month?.trimmingCharacters(in: .whitespaces) ?? ""
+        let year = year?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !month.isEmpty || !year.isEmpty else { return nil }
+        let mm = month.count == 1 ? "0" + month : month
+        let yyyy = year.count == 2 ? "20" + year : year
+        let yy = String(yyyy.suffix(2))
+        guard !mm.isEmpty, !yyyy.isEmpty else { return [month, year].filter { !$0.isEmpty }.joined(separator: " ") }
+        return "\(mm)/\(yy) \(mm)/\(yyyy) \(yyyy)-\(mm)"
+    }
+
+    /// ISO date plus the user's medium style, e.g. "2026-12-16 Dec 16, 2026".
+    static func dateText(_ date: Date) -> String {
+        date.formatted(.iso8601.year().month().day()) + " " + date.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+// MARK: - Concealed values
+
+/// On-demand match of concealed values for the "Include passwords and hidden fields" option.
+///
+/// Security goal: let the owner find an item by a secret they already know without keeping
+/// secrets in a search structure. Values are folded one item at a time on the calling task
+/// (the vault store's actor, never the main actor), compared, and released; only a per-item
+/// bit mask of matching terms leaves this function, never a value or field name.
+/// Items behind master-password re-prompt, and items whose passwords the organization hides
+/// (`canViewPassword(in:)`), are skipped entirely: a match would disclose their content.
+/// Not done: zeroing the transient Swift strings (they are ordinary heap strings, like the
+/// decrypted items they were read from).
+nonisolated enum VaultConcealedSearch {
+    /// Which terms of one item matched a concealed value. Only bits leave the scan.
+    nonisolated struct Match: Equatable, Sendable {
+        /// Bit n: term n matched as a whole.
+        var terms: UInt64 = 0
+        /// Term index → bit n: part n of that number run matched on its own, so it can AND
+        /// with parts that matched visible fields.
+        var parts: [Int: UInt64] = [:]
+
+        var isEmpty: Bool { terms == 0 && parts.isEmpty }
+    }
+
+    /// Concealed matches per item ID. Throws `CancellationError` when the calling task is
+    /// cancelled (checked every 32 items).
+    static func matches(_ query: VaultSearchQuery, in items: [VaultItem],
+                        collections: [OrgCollection]) throws -> [String: Match] {
+        guard !query.terms.isEmpty else { return [:] }
+        var result: [String: Match] = [:]
+        for (position, item) in items.enumerated() {
+            if position & 31 == 0 { try Task.checkCancellation() }
+            guard item.reprompt == 0, item.canViewPassword(in: collections) else { continue }
+            let values = concealedValues(of: item)
+            guard !values.isEmpty else { continue }
+            let folded = values.map { value -> (text: [UInt8], initials: [UInt8]?, digits: [UInt8]) in
+                let bytes = SearchFolding.foldedBytes(value)
+                return (bytes, SearchFolding.initialConsonantProjection(bytes), SearchFolding.digitRuns(bytes))
+            }
+            func found(_ needle: VaultSearchQuery.Needle, _ forms: [[UInt8]]) -> Bool {
+                folded.contains { value in
+                    VaultSearchIndex.firstMatch(needle, in: value.text, initials: value.initials) != nil
+                        || forms.contains { SearchFolding.contains($0, in: value.digits) }
+                }
+            }
+            var match = Match()
+            for (index, term) in query.terms.enumerated() {
+                if found(term.text, term.digits) { match.terms |= UInt64(1) << UInt64(index) }
+                var parts: UInt64 = 0
+                for (part, needle) in term.parts.enumerated() where found(needle, []) {
+                    parts |= UInt64(1) << UInt64(part)
+                }
+                if parts != 0 { match.parts[index] = parts }
+            }
+            if !match.isEmpty { result[item.id] = match }
+        }
+        return result
+    }
+
+    /// Custom fields whose values are concealed: hidden fields, and national or document
+    /// numbers stored by templates (some clients store those as text fields).
+    static func isConcealed(_ field: CustomField) -> Bool {
+        field.type == .hidden || ItemTemplate.isNationalNumberField(field.name)
+    }
+
+    /// Everything the detail view keeps masked until a reveal.
+    static func concealedValues(of item: VaultItem) -> [String] {
+        var values = item.metadataFields.filter(isConcealed).compactMap(\.value)
+        switch item.content {
+        case .login(let login):
+            values += [login.password, login.totp].compactMap { $0 }
+            values += login.passwordHistory.map(\.password)
+        case .card(let card):
+            values += [card.number, card.code].compactMap { $0 }
+        case .identity(let identity):
+            values += [identity.ssn, identity.passportNumber, identity.licenseNumber].compactMap { $0 }
+        case .secureNote:
+            break
+        case .sshKey(let key):
+            values += [key.privateKey].compactMap { $0 }
+        }
+        return values.filter { !$0.isEmpty }
+    }
+}

@@ -1,11 +1,5 @@
-//
-//  PrizmApp.swift
-//  Prizm
-//
-//  Created by Benjamin on 15.03.26.
-//
-
 import AppKit
+import AuthenticationServices
 import Combine
 import SwiftUI
 import os.log
@@ -13,48 +7,103 @@ import os.log
 @main
 struct PrizmApp: App {
 
+    @NSApplicationDelegateAdaptor(AppVisibilityController.self) private var appDelegate
     @StateObject private var container: AppContainer
     @StateObject private var rootVM:    RootViewModel
+    @StateObject private var menuGenerator = PasswordGeneratorViewModel(provider: CryptographicRandomnessProvider(), reloadBeforeGenerate: true)
+    @StateObject private var lifetime: AppLifetimeController
     @State       private var optionKeyMonitor = OptionKeyMonitor()
 
     // Used by the About menu item to open the custom About window scene.
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     init() {
         let c = AppContainer()
         _container = StateObject(wrappedValue: c)
-        _rootVM    = StateObject(wrappedValue: RootViewModel(container: c))
-        NSApplication.shared.activate()
+        let root = RootViewModel(container: c)
+        _rootVM = StateObject(wrappedValue: root)
+        SafariAppBridge.start(root: root, vault: c.vaultStore, saves: c.safariSaves)
+        _lifetime = StateObject(wrappedValue: AppLifetimeController(container: c, root: root))
+        c.credentialExchange.onImportCompleted = { [weak browser = root.vaultBrowserVM] in
+            browser?.refreshItems()
+            browser?.refreshCounts()
+        }
     }
 
     var body: some Scene {
-        WindowGroup {
+        let _ = lifetime.configureOnce { configureReopen() }
+        WindowGroup(id: "main") {
             rootView
-                .frame(minWidth: 480, minHeight: 360)
+                .prizmWindowChrome()
+                .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
+                .onReceive(NotificationCenter.default.publisher(for: AppVisibilityController.openNotification)) { _ in
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .modifier(CredentialExchangePresentation(viewModel: container.credentialExchange))
+                .modifier(SafariSavePresentation(saves: container.safariSaves))
+                .modifier(SecurityPromptPresentation(prompts: container.securityPrompts))
+                .onContinueUserActivity(ASCredentialExchangeActivity) { activity in
+                    let raw = activity.userInfo?[ASCredentialImportToken]
+                    if let token = raw as? UUID {
+                        lifetime.receive(token: token)
+                    } else if let text = raw as? String, let token = UUID(uuidString: text) {
+                        lifetime.receive(token: token)
+                    } else {
+                        container.credentialExchange.invalidActivity()
+                    }
+                }
+                .alert("Credential Import Expired", isPresented: Binding(get: { lifetime.importNotice != nil }, set: { if !$0 { lifetime.importNotice = nil } })) {
+                    Button("OK") { lifetime.importNotice = nil }
+                } message: { Text(lifetime.importNotice ?? "") }
+                .safeAreaInset(edge: .top) { SettingsChangeNotice(viewModel: container.settingsSyncViewModel) }
+                .frame(minWidth: ControlMetrics.mainWindowMinWidth, minHeight: ControlMetrics.mainWindowMinHeight)
+                .task { AppVisibilityController.apply(container.settingsSyncViewModel.settings) }
+                .onReceive(container.settingsSyncViewModel.$settings) { AppVisibilityController.apply($0) }
                 .environment(optionKeyMonitor)
+                .environment(\.oneTimeCodeQRDetector, VisionQRCodeDetector())
+                .environment(\.randomnessProvider, CryptographicRandomnessProvider())
+                .environment(\.loginLinkOpener, LoginLinkOpener())
+                .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
         }
-        .windowStyle(.titleBar)
+        .defaultLaunchBehavior(appDelegate.isLoginLaunch ? .suppressed : .presented)
+        .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1100, height: 700)
         .commands {
             // Replace the default "About Prizm" panel with our custom SwiftUI window.
             CommandGroup(replacing: .appInfo) {
                 Button("About Prizm") {
                     openWindow(id: "about")
                 }
+                Button("Check for Updates…") {
+                    container.settingsNavigation.pane = .updates
+                    openSettings()
+                    NSApp.activate(ignoringOtherApps: true)
+                    container.softwareUpdate.checkNow()
+                }
             }
 
-            CommandGroup(replacing: .newItem) {
-                Button("New Window") {
-                    NSApp.sendAction(#selector(NSDocumentController.newDocument(_:)), to: nil, from: nil)
-                }
-                .keyboardShortcut("n", modifiers: [.command, .option])
+            // ⌘Q keeps Prizm running in the background (auto-lock, sync, Quick Access);
+            // ⌥⌘Q ends it. See AppVisibilityController for why termination is never delayed.
+            CommandGroup(replacing: .appTermination) {
+                Button("Close Prizm Windows") { appDelegate.closeToBackground() }
+                    .keyboardShortcut("q", modifiers: .command)
+                Button("Quit Prizm Completely") { appDelegate.quitCompletely() }
+                    .keyboardShortcut("q", modifiers: [.command, .option])
             }
+
+            // Prizm has one main window ("Open Prizm" shows it), so the default
+            // "New Window" item is removed; it had no document type to create.
+            CommandGroup(replacing: .newItem) { }
 
             CommandGroup(after: .appInfo) {
+                Button("Open Prizm") { AppVisibilityController.showMainWindow(open: { openWindow(id: "main") }) }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Sign Out…") {
                     rootVM.confirmSignOut()
                 }
-                .keyboardShortcut("q", modifiers: [.command, .shift])
                 .disabled(!rootVM.isSignedIn)
 
                 Button("Lock Vault") {
@@ -64,50 +113,13 @@ struct PrizmApp: App {
                 .disabled(!rootVM.isVaultUnlocked)
             }
 
-            // "Item" menu — sits in the standard macOS menu bar next to Edit/View/Window.
-            // Edit opens the edit sheet for the selected vault item (⌘E).
-            // Save persists in-flight edits (⌘S).
-            // Buttons are disabled by `rootVM` Combine subscriptions that track
-            // item selection and edit-sheet state.
-            CommandMenu("Item") {
-                Button("Edit") {
-                    rootVM.vaultBrowserVM.triggerEdit()
-                }
-                .disabled(!rootVM.menuBarCanEdit)
-                .keyboardShortcut("e", modifiers: .command)
-
-                Button("Save") {
-                    rootVM.vaultBrowserVM.triggerSave()
-                }
-                .disabled(!rootVM.menuBarCanSave)
-                .keyboardShortcut("s", modifiers: .command)
-
-                Divider()
-
-                Button("Copy Username") {
-                    rootVM.copySelectedField(.username)
-                }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(!rootVM.selectedFieldAvailable(.username))
-
-                Button("Copy Password") {
-                    rootVM.copySelectedField(.password)
-                }
-                .keyboardShortcut("c", modifiers: [.command, .option])
-                .disabled(!rootVM.selectedFieldAvailable(.password))
-
-                Button("Copy Code") {
-                    rootVM.copySelectedField(.totp)
-                }
-                .keyboardShortcut("c", modifiers: [.command, .control])
-                .disabled(!rootVM.selectedFieldAvailable(.totp))
-
-                Button("Copy Website") {
-                    rootVM.copySelectedField(.website)
-                }
-                .keyboardShortcut("c", modifiers: [.command, .option, .shift])
-                .disabled(!rootVM.selectedFieldAvailable(.website))
+            VaultCommands()
+            InterfaceSizeCommands(settings: container.settingsSyncViewModel)
+            CommandGroup(after: .newItem) {
+                Button("Import & Export…") { container.credentialExchange.open(.hub) }
+                    .disabled(!rootVM.isVaultUnlocked || rootVM.vaultBrowserVM.isReadOnly)
             }
+
         }
 
         // Custom About window — opened via Prizm → About Prizm.
@@ -117,30 +129,67 @@ struct PrizmApp: App {
         // free resize since the content is a fixed-layout info panel.
         Window("About Prizm", id: "about") {
             AboutView()
+                .prizmWindowChrome()
         }
         .windowStyle(.hiddenTitleBar)
+
         .windowResizability(.contentSize)
 
         // Settings window — opened via ⌘, (macOS convention) or the gear toolbar button.
         // The Settings scene does not inherit the WindowGroup environment, so we pass
         // the container explicitly via .environmentObject().
+        MenuBarExtra("Prizm", systemImage: rootVM.isVaultUnlocked ? "lock.open" : "lock", isInserted: Binding(
+            get: { !container.settingsSyncViewModel.settings.hideMenuBarIcon },
+            set: { container.settingsSyncViewModel.menuBarIconInsertionChanged($0) }
+        )) {
+            MenuBarContent(root: rootVM, search: container.searchVaultUseCase,
+                           generator: menuGenerator, generateCode: container.generateTOTPCodeUseCase,
+                           faviconLoader: container.faviconLoader,
+                           quitCompletely: { appDelegate.quitCompletely() })
+        }.menuBarExtraStyle(.window)
+
         Settings {
-            SettingsView(authRepository: container.authRepository)
+            SettingsView(authRepository: container.authRepository,
+                         settingsSync: container.settingsSyncViewModel,
+                         credentialExchange: container.credentialExchange,
+                         exchangeEnabled: rootVM.isVaultUnlocked && !rootVM.vaultBrowserVM.isReadOnly,
+                         softwareUpdate: container.softwareUpdate,
+                         quickAccessStatus: container.quickAccessStatus,
+                         navigation: container.settingsNavigation,
+                         itemHistory: container.itemHistory)
+                .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
+                .prizmWindowChrome()
+        }
+        .windowStyle(.hiddenTitleBar)
+    }
+
+    private func configureReopen() {
+        rootVM.vaultBrowserVM.syncAction = { try await container.syncUseCase.execute(progress: { _ in }) }
+        rootVM.vaultBrowserVM.discardSyncIssueAction = { try await container.syncUseCase.discardPendingPasskeyChange($0) }
+        lifetime.openMainWindow = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        container.safariSaves.openMainWindow = {
+            AppVisibilityController.showMainWindow(open: { openWindow(id: "main") })
+        }
+        appDelegate.settingsProvider = { container.settingsSyncViewModel.settings }
+        appDelegate.hasUnsavedEdit = { rootVM.vaultBrowserVM.editSheetOpen }
+        appDelegate.openMainWindow = {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
     @ViewBuilder
     private var rootView: some View {
         switch rootVM.screen {
-        case .login:
-            LoginView(viewModel: rootVM.loginVM)
-
-        case .loading:
-            ProgressView("Signing in…")
-                .frame(minWidth: 480, minHeight: 360)
-
-        case .totpPrompt:
-            TOTPPromptView(viewModel: rootVM.loginVM)
+        case .starting:
+            ProgressView("Loading…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .login, .loading, .totpPrompt:
+            if rootVM.awaitingTOTP {
+                TOTPPromptView(viewModel: rootVM.loginVM)
+            } else {
+                LoginView(viewModel: rootVM.loginVM)
+            }
 
         case .unlock:
             if let unlockVM = rootVM.unlockVM {
@@ -149,6 +198,7 @@ struct PrizmApp: App {
 
         case .syncing(let message):
             SyncProgressView(message: message)
+                .toolbarVisibility(.hidden, for: .windowToolbar)
 
         case .vault:
             VaultBrowserView(
@@ -167,7 +217,7 @@ struct PrizmApp: App {
                     }
                     return vm
                 },
-                makeCreateViewModel: { [vaultBrowserVM = rootVM.vaultBrowserVM] type, contextId in
+                makeCreateViewModel: { [vaultBrowserVM = rootVM.vaultBrowserVM] type, template, contextId in
                     // contextId is either a folderId (personal item) or collectionId (org item),
                     // determined by whether the current sidebar selection is a collection.
                     let cols = vaultBrowserVM.collections
@@ -175,12 +225,12 @@ struct PrizmApp: App {
                     let vm: ItemEditViewModel
                     if isCollection {
                         vm = container.makeItemCreateViewModel(
-                            for: type, collectionId: contextId,
+                            for: type, template: template, collectionId: contextId,
                             folders: vaultBrowserVM.folders, organizations: vaultBrowserVM.organizations, collections: cols
                         )
                     } else {
                         vm = container.makeItemCreateViewModel(
-                            for: type, folderId: contextId,
+                            for: type, template: template, folderId: contextId,
                             folders: vaultBrowserVM.folders, organizations: vaultBrowserVM.organizations, collections: cols
                         )
                     }
@@ -189,6 +239,7 @@ struct PrizmApp: App {
                     }
                     return vm
                 },
+                loadMetadataIcon: { url in await container.metadataIconLoader.load(url) },
                 makeAddAttachmentViewModel: { cipherId in
                     container.makeAddAttachmentViewModel(for: cipherId)
                 },
@@ -198,9 +249,25 @@ struct PrizmApp: App {
                 makeAttachmentRowViewModel: { cipherId, attachment in
                     container.makeAttachmentRowViewModel(cipherId: cipherId, attachment: attachment)
                 },
-                makeCodesViewModel: { container.makeTOTPCodesViewModel() }
+                makeCodesViewModel: { container.makeTOTPCodesViewModel() },
+                securityCheck: container.makeSecurityCheckDependencies(),
+                itemHistory: container.itemHistory,
+                makeAuthenticatorImport: {
+                    AuthenticatorImportViewModel(create: container.createVaultItemUseCase,
+                                                 edit: container.editVaultItemUseCase)
+                }
             )
+
         }
+    }
+}
+
+/// Shows the confirmation sheet for a login sent by the Safari extension.
+private struct SafariSavePresentation: ViewModifier {
+    @Bindable var saves: SafariSaveCoordinator
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $saves.presented) { SafariSaveLoginView(model: $0) }
     }
 }
 
@@ -209,10 +276,14 @@ struct PrizmApp: App {
 /// Dependencies required by `RootViewModel` — extracted for testability.
 @MainActor
 protocol RootViewModelDependencies: AnyObject {
+    func loadInitialAccount() async -> Account?
+    func clearSessionImages() async
+    /// Reloads the Apple Passwords sync status; does nothing when the sync was never used.
+    func refreshAppleSync() async
+    /// Forgets every Apple Passwords sync link (sign-out).
+    func clearAppleSync() async throws
     var authRepo: any AuthRepository { get }
     var vaultRepo: any VaultRepository { get }
-    /// Generates the current TOTP code for the "Copy Code" command.
-    var generateTOTPCode: any GenerateTOTPCodeUseCase { get }
     /// The per-cipher attachment key cache. Cleared on vault lock alongside the vault store.
     var vaultKeyCache: VaultKeyCache { get }
     /// The per-organisation symmetric key cache. Cleared on vault lock alongside the vault store.
@@ -225,10 +296,24 @@ protocol RootViewModelDependencies: AnyObject {
     func makeSyncTimestampDependencies(for email: String) -> (repository: any SyncTimestampRepository, useCase: any GetLastSyncDateUseCase)
 }
 
+extension RootViewModelDependencies {
+    func refreshAppleSync() async {}
+    func clearAppleSync() async throws {}
+    func loadInitialAccount() async -> Account? { authRepo.storedAccount() }
+    func clearSessionImages() async {}
+}
+
 extension AppContainer: RootViewModelDependencies {
+    func loadInitialAccount() async -> Account? { await loadLaunchAccount(from: keychain) }
+    func clearSessionImages() async {
+        await faviconLoader.clearCache()
+        URLCache.shared.removeAllCachedResponses()
+        credentialExchange.locked()
+    }
+    func refreshAppleSync() async { await credentialExchange.appleSync?.refresh() }
+    func clearAppleSync() async throws { try await appleSyncStore.clearAll() }
     var authRepo: any AuthRepository { authRepository }
     var vaultRepo: any VaultRepository { vaultStore }
-    var generateTOTPCode: any GenerateTOTPCodeUseCase { generateTOTPCodeUseCase }
 }
 
 /// Top-level state machine that decides which screen to show.
@@ -240,6 +325,7 @@ extension AppContainer: RootViewModelDependencies {
 final class RootViewModel: ObservableObject {
 
     enum Screen {
+        case starting
         case login
         case loading
         case totpPrompt
@@ -248,18 +334,14 @@ final class RootViewModel: ObservableObject {
         case vault
     }
 
-    @Published var screen: Screen
-
-    // MARK: - "Item" menu state
-
-    /// Whether the Edit command should be enabled: an item is selected and the edit sheet is closed.
-    @Published private(set) var menuBarCanEdit: Bool = false
-
-    /// Whether the Save command should be enabled: the edit sheet is currently open.
-    @Published private(set) var menuBarCanSave: Bool = false
-
-    /// The login content of the currently selected item, or nil. Drives copy command disabled state.
-    @Published private(set) var selectedLogin: LoginContent?
+    @Published private(set) var awaitingTOTP = false
+    private var isStarting = false
+    private var shutdownTask: Task<Void, Never>?
+    private var shutdownGeneration: UInt64 = 0
+    private var safariLocksInProgress = 0
+    private(set) var safariBlocked = false
+    private(set) var safariEpoch: UInt64 = 0
+    @Published var screen: Screen { didSet { safariEpoch &+= 1; if case .vault = screen, safariLocksInProgress == 0 { safariBlocked = false } } }
 
     private let logger = Logger(subsystem: "com.prizm", category: "RootViewModel")
 
@@ -276,19 +358,33 @@ final class RootViewModel: ObservableObject {
     nonisolated(unsafe) private var sleepObserver: NSObjectProtocol?
     nonisolated(unsafe) private var screensaverObserver: NSObjectProtocol?
     nonisolated(unsafe) private var screenLockObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var sessionResignObserver: NSObjectProtocol?
 
-    init(container: any RootViewModelDependencies) {
+    init(container: any RootViewModelDependencies, restoreSession: Bool? = nil) {
         self.container      = container
         self.loginVM        = container.makeLoginViewModel()
         self.vaultBrowserVM = container.makeVaultBrowserViewModel()
 
-        // Check for stored session at launch.
-        if let account = container.authRepo.storedAccount() {
-            self.screen   = .unlock
-            self.unlockVM = container.makeUnlockViewModel(account: account)
-        } else {
-            self.screen   = .login
-            self.unlockVM = nil
+        let shouldRestore = restoreSession ?? !AppContainer.isRunningTests
+        self.screen = shouldRestore ? .starting : .login
+        self.unlockVM = nil
+        self.isStarting = shouldRestore
+        if isStarting {
+            Task { [weak self] in
+                let account = await container.loadInitialAccount()
+                guard let self, self.isStarting else { return }
+                self.isStarting = false
+                if let account {
+                    self.unlockVM = container.makeUnlockViewModel(account: account)
+                    self.screen = .unlock
+                } else {
+                    self.screen = .login
+                    if KeychainServiceImpl.securityUpdateRequired {
+                        // Prompts are suppressed, so explain the denial instead of asking later.
+                        self.loginVM.errorMessage = "macOS denied Prizm access to its saved sign-in data, usually after an update with a different signature. Sign in again. If that fails, open Keychain Access, delete the items named “com.prizm”, and retry."
+                    }
+                }
+            }
         }
 
         subscribeToFlowStates()
@@ -320,13 +416,16 @@ final class RootViewModel: ObservableObject {
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         if let screensaverObserver { DistributedNotificationCenter.default().removeObserver(screensaverObserver) }
         if let screenLockObserver { DistributedNotificationCenter.default().removeObserver(screenLockObserver) }
+        if let sessionResignObserver { NSWorkspace.shared.notificationCenter.removeObserver(sessionResignObserver) }
     }
 
     // MARK: - Combine subscriptions
 
     private func subscribeToFlowStates() {
+        vaultBrowserVM.onSessionRevoked = { [weak self] in self?.signOut() }
         // Login flow — observe for the lifetime of the app (loginVM is never replaced).
         loginVM.$flowState
+            .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in self?.handleLoginFlow(state) }
             .store(in: &cancellables)
@@ -334,33 +433,23 @@ final class RootViewModel: ObservableObject {
         // Unlock flow — re-subscribe whenever unlockVM is assigned.
         $unlockVM
             .compactMap { $0 }
-            .flatMap { $0.$flowState }
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in self?.handleUnlockFlow(state) }
-            .store(in: &cancellables)
-
-        // canEdit: item selected AND edit sheet not yet open.
-        // canSave: edit sheet is open.
-        // Both are derived by watching editSheetOpen and itemSelection independently.
-        // `for await` on @Published.values avoids Combine callbacks (CLAUDE.md async/await rule).
-        Task { [weak self, vaultBrowserVM] in
-            for await open in vaultBrowserVM.$editSheetOpen.values {
-                guard let self else { break }
-                self.menuBarCanSave = open
-                self.menuBarCanEdit = vaultBrowserVM.itemSelection != nil && !open
-            }
-        }
-        Task { [weak self, vaultBrowserVM] in
-            for await selection in vaultBrowserVM.$itemSelection.values {
-                guard let self else { break }
-                self.menuBarCanEdit = selection != nil && !vaultBrowserVM.editSheetOpen
-                if case .login(let login) = selection?.content {
-                    self.selectedLogin = login
-                } else {
-                    self.selectedLogin = nil
+            .map { [weak self] vm in
+                let email = vm.email
+                vm.onSyncResult = { [weak self, weak vm] result in
+                    guard let self, let vm, self.unlockVM === vm, self.safariLocksInProgress == 0 else { return }
+                    let deps = self.container.makeSyncTimestampDependencies(for: email)
+                    self.vaultBrowserVM.updateSyncTimestamp(repository: deps.repository, useCase: deps.useCase)
+                    self.vaultBrowserVM.recordSyncResult(result)
                 }
+                return vm.$flowState.map { [weak vm] state in (vm, state) }
             }
-        }
+            .switchToLatest()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] vm, state in
+                guard let self, let vm, self.unlockVM === vm else { return }
+                self.handleUnlockFlow(state)
+            }
+            .store(in: &cancellables)
 
         // Auto-lock on Mac sleep.
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -379,6 +468,14 @@ final class RootViewModel: ObservableObject {
         // Auto-lock on screen lock (⌃⌘Q / Lock Screen menu).
         screenLockObserver = DistributedNotificationCenter.default().addObserver(
             forName: .init("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.lockVault() } }
+
+        // Auto-lock on fast user switching: another user's session takes the console while
+        // this app keeps running in the background.
+        sessionResignObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.lockVault() } }
@@ -418,18 +515,41 @@ final class RootViewModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             MainActor.assumeIsolated {
-                self.vaultBrowserVM.handleSyncCompleted(syncedAt: Date())
+                self.vaultBrowserVM.refreshItems()
+                self.vaultBrowserVM.refreshCounts()
+                self.vaultBrowserVM.refreshFolders()
+                self.vaultBrowserVM.refreshOrganizations()
+                self.finishPendingIconCleanup()
+                Task { [weak self] in await self?.container.refreshAppleSync() }
             }
         }
     }
 
+    /// Deletes icon uploads that a lock interrupted before they were attached to a saved item.
+    private func finishPendingIconCleanup() {
+        guard let userID = container.authRepo.storedAccount()?.userId else { return }
+        PendingIconCleanup.shared.activate(account: userID)
+        // Offline, the delete cannot be sent; keep the entries for the next unlock.
+        guard !vaultBrowserVM.isReadOnly else { return }
+        let vault = container.vaultRepo
+        Task { _ = await PendingIconCleanup.shared.run(account: userID) { try? await vault.itemDetail(id: $0) } }
+    }
+
     func handleLoginFlow(_ state: LoginFlowState) {
+        guard !isStarting, safariLocksInProgress == 0 else { return }
         switch state {
-        case .login:       screen = .login
+        case .login:       awaitingTOTP = false; screen = .login
         case .loading:     screen = .loading
-        case .totpPrompt:  screen = .totpPrompt
+        case .totpPrompt:  awaitingTOTP = true; screen = .totpPrompt
         case .syncing(let msg): screen = .syncing(message: msg)
-        case .vault:       transitionToVault(caller: "handleLoginFlow")
+        case .vault:
+            if let email = container.authRepo.storedAccount()?.email {
+                let deps = container.makeSyncTimestampDependencies(for: email)
+                vaultBrowserVM.updateSyncTimestamp(repository: deps.repository, useCase: deps.useCase)
+            }
+            if let result = loginVM.latestSyncResult { vaultBrowserVM.recordSyncResult(result) }
+            else { vaultBrowserVM.markOfflineReadOnly() }
+            transitionToVault(caller: "handleLoginFlow")
         }
         logger.info("Screen transition → \(String(describing: state))")
     }
@@ -456,16 +576,53 @@ final class RootViewModel: ObservableObject {
 
     /// Clears all session data and returns to the login screen.
     func signOut() {
-        Task {
+        isStarting = false
+        let previousUnlock = unlockVM
+        previousUnlock?.invalidate()
+        loginVM.invalidate()
+        vaultBrowserVM.clear()
+        SecretClipboard.shared.clear()
+        PendingIconCleanup.shared.clearForSignOut()
+        // Neutral state while shutting down: `.loading` would render the sign-in form.
+        awaitingTOTP = false
+        screen = .starting
+        safariLocksInProgress += 1; safariBlocked = true; safariEpoch &+= 1
+        shutdownGeneration &+= 1
+        let generation = shutdownGeneration
+        let previousShutdown = shutdownTask
+        shutdownTask = Task {
+            defer { safariLocksInProgress -= 1 }
+            await previousShutdown?.value
+            await loginVM.finishInvalidation()
+            await vaultBrowserVM.finishCancelledSync()
+            await container.authRepo.lockVault()
+            await previousUnlock?.finishInvalidation()
+            var signOutError: Error?
             do {
                 try await container.authRepo.signOut()
             } catch {
+                // Keys are locked and stores cleared regardless; the user must learn that
+                // credentials may remain (e.g. a keychain item could not be deleted).
+                signOutError = error
                 logger.error("Sign-out error: \(error.localizedDescription, privacy: .public)")
             }
+            do {
+                try await container.clearAppleSync()
+            } catch {
+                signOutError = signOutError ?? error
+                logger.error("Clearing Apple Passwords sync links failed: \(error.localizedDescription, privacy: .public)")
+            }
+            // Also withdraws a scheduled reminder, as no account is left.
+            await container.refreshAppleSync()
             await container.vaultRepo.clearVault()
+            await container.clearSessionImages()
             await container.vaultKeyCache.clear()
+            await container.orgKeyCache.clear()
+            guard generation == shutdownGeneration else { return }
             unlockVM = nil
+            awaitingTOTP = false
             screen   = .login
+            if let signOutError { loginVM.errorMessage = signOutError.localizedDescription }
             logger.info("Sign out completed")
         }
     }
@@ -473,20 +630,48 @@ final class RootViewModel: ObservableObject {
     // MARK: - Lock
 
     /// Zeros in-memory key material, clears the vault cache, and transitions to the unlock screen.
-    /// No-op if the vault is not currently unlocked.
-    func lockVault() {
-        guard isVaultUnlocked else { return }
-        Task {
+    /// Rebuilds the unlock model even when a lock arrives on the unlock screen.
+    ///
+    /// Also runs during sign-in (`.loading`, `.totpPrompt`): the login task is cancelled and
+    /// any keys it loaded are locked. During launch nothing is unlocked yet, and the launch
+    /// restore task owns the first screen, so a lock then is a no-op.
+    /// - Parameter reason: Shown on the rebuilt unlock screen, e.g. why the session ended.
+    func lockVault(reason: String? = nil) {
+        if isStarting { return }
+        if case .login = screen, safariLocksInProgress == 0 { return }
+        let previousUnlock = unlockVM
+        previousUnlock?.invalidate()
+        loginVM.invalidate()
+        vaultBrowserVM.clear()
+        SecretClipboard.shared.clear()
+        // Neutral state while shutting down: `.loading` would render the sign-in form.
+        awaitingTOTP = false
+        screen = .starting
+        safariLocksInProgress += 1; safariBlocked = true; safariEpoch &+= 1
+        shutdownGeneration &+= 1
+        let generation = shutdownGeneration
+        let previousShutdown = shutdownTask
+        shutdownTask = Task {
+            defer { safariLocksInProgress -= 1 }
+            await previousShutdown?.value
+            await loginVM.finishInvalidation()
+            await vaultBrowserVM.finishCancelledSync()
             await container.authRepo.lockVault()
+            await previousUnlock?.finishInvalidation()
             await container.vaultRepo.clearVault()
             // Clear all key caches in the same lock path as the vault store.
             // Key material must not outlive the vault session (Constitution §III).
+            await container.clearSessionImages()
             await container.vaultKeyCache.clear()
             await container.orgKeyCache.clear()
+            guard generation == shutdownGeneration else { return }
             if let account = container.authRepo.storedAccount() {
-                unlockVM = container.makeUnlockViewModel(account: account)
+                let model = container.makeUnlockViewModel(account: account)
+                model.errorMessage = reason
+                unlockVM = model
                 screen = .unlock
             } else {
+                unlockVM = nil
                 screen = .login
             }
             logger.info("Vault locked")
@@ -502,64 +687,55 @@ final class RootViewModel: ObservableObject {
     }
 
     func handleUnlockFlow(_ state: UnlockFlowState) {
+        guard safariLocksInProgress == 0 else { return }
         switch state {
-        case .unlock:       screen = .unlock
+        case .unlock:
+            // Leaving an open vault (restored cache, then the account changed) must clear
+            // every decrypted store, not just switch screens.
+            switch screen {
+            case .vault, .syncing:
+                lockVault(reason: unlockVM?.errorMessage)
+                return
+            default:
+                screen = .unlock
+            }
         case .loading:      screen = .unlock   // stay on unlock screen with spinner
         case .syncing(let msg): screen = .syncing(message: msg)
         case .vault:        transitionToVault(caller: "handleUnlockFlow")
         case .login:
-            // "Sign in with a different account" — reset to login.
-            unlockVM = nil
-            screen   = .login
+            // Also clear decrypted stores when a background refresh revokes the session.
+            signOut()
         }
         logger.info("Screen transition → \(String(describing: state))")
     }
 
-    // MARK: - Copy field from selected item
+}
 
-    enum CopyableField {
-        case username, password, totp, website
-    }
+/// Shows sign-in and sync security decisions (weaker password protection, changed
+/// organization key) as standard alerts on the main window.
+private struct SecurityPromptPresentation: ViewModifier {
+    @ObservedObject var prompts: SecurityPrompts
 
-    func copySelectedField(_ field: CopyableField) {
-        // Copy Code copies the *generated* code, never the stored seed (FR-016, FR-017).
-        if field == .totp {
-            Task { await copySelectedCode() }
-            return
-        }
-        guard let value = selectedFieldValue(field) else { return }
-        vaultBrowserVM.copy(value)
-    }
-
-    func selectedFieldAvailable(_ field: CopyableField) -> Bool {
-        if field == .totp {
-            guard let seed = selectedLogin?.totp else { return false }
-            return (try? TOTPSeedParser.parse(seed)) != nil
-        }
-        return selectedFieldValue(field) != nil
-    }
-
-    /// Generates the current code for the selected Login and puts it on the clipboard through the
-    /// shared path, so the 30-second auto-clear applies. Does nothing for an unusable seed.
-    func copySelectedCode() async {
-        guard let seed = selectedLogin?.totp, selectedFieldAvailable(.totp) else { return }
-        do {
-            let code = try await container.generateTOTPCode.execute(seed: seed, at: Date())
-            vaultBrowserVM.copy(code.copyValue)
-        } catch {
-            // Never log the seed or the error payload (Constitution §III, §V).
-            logger.error("Copy Code skipped: the stored seed is not usable")
-        }
-    }
-
-    private func selectedFieldValue(_ field: CopyableField) -> String? {
-        guard let login = selectedLogin else { return nil }
-
-        switch field {
-        case .username: return login.username
-        case .password: return login.password
-        case .website:  return login.uris.first?.uri
-        case .totp:     return nil   // handled by copySelectedCode(); the seed is never copied
-        }
+    func body(content: Content) -> some View {
+        content
+            .alert(prompts.pending?.title ?? "", isPresented: Binding(
+                get: { prompts.pending != nil },
+                // Only the buttons answer: SwiftUI may reset this binding before running
+                // a button's action, which must not turn "Trust" into "Cancel".
+                set: { _ in }
+            ), presenting: prompts.pending) { request in
+                Button(request.confirmTitle, role: .destructive) { prompts.answer(true) }
+                Button("Cancel", role: .cancel) { prompts.answer(false) }
+            } message: { request in
+                Text(request.message)
+            }
+            .alert("Security Notice", isPresented: Binding(
+                get: { prompts.warning != nil && prompts.pending == nil },
+                set: { if !$0 { prompts.warning = nil } }
+            )) {
+                Button("OK") { prompts.warning = nil }
+            } message: {
+                Text(prompts.warning ?? "")
+            }
     }
 }

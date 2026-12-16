@@ -1,0 +1,151 @@
+import SwiftUI
+
+/// The Updates pane: version, manual and daily checks, and the download hand-off.
+struct SoftwareUpdatePane: View {
+    @ObservedObject var viewModel: SoftwareUpdateViewModel
+    var settingsSync: SettingsSyncViewModel?
+    @Environment(\.openURL) private var openURL
+
+    private var isBusy: Bool {
+        switch viewModel.state {
+        case .checking, .downloading: true
+        default: viewModel.isSaving
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Installed version", value: viewModel.currentVersion.description)
+                if let lastChecked = viewModel.lastChecked {
+                    LabeledContent("Last checked") { Text(lastChecked, format: .relative(presentation: .named)) }
+                }
+                if let settingsSync { AutomaticUpdateToggle(viewModel: settingsSync) }
+                Button("Check Now") { viewModel.checkNow() }
+                    .disabled(isBusy)
+            } header: {
+                Text("Software Update")
+            } footer: {
+                Text("Prizm asks GitHub for the latest published release. No account, vault or device information is sent.")
+            }
+            if viewModel.showsHomebrewCommand { homebrewSection }
+            stateSection
+        }
+        .formStyle(.grouped)
+    }
+
+    /// The `brew` way. Shown for Homebrew installs, and also when the sandbox could not tell.
+    private var homebrewSection: some View {
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.headerGap) {
+                Text(verbatim: SoftwareUpdatePolicy.homebrewUpgradeCommand)
+                    .font(Typography.fieldValue.monospaced())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Homebrew update command")
+                    .accessibilityValue(SoftwareUpdatePolicy.homebrewUpgradeCommand)
+                Spacer(minLength: Spacing.headerGap)
+                Button(viewModel.copiedHomebrewCommand ? "Copied" : "Copy") { viewModel.copyHomebrewCommand() }
+                    .accessibilityLabel("Copy the Homebrew update command")
+            }
+        } header: {
+            Text(viewModel.installationSource == .homebrew ? "Installed with Homebrew" : "Installed with Homebrew?")
+        } footer: {
+            Text(viewModel.installationSource == .homebrew
+                 ? "Run this in Terminal to update, so Homebrew keeps track of the installed version. Quit Prizm first. The download below also works."
+                 : "If you installed Prizm with Homebrew, run this in Terminal instead of downloading below. Otherwise use the download.")
+        }
+    }
+
+    @ViewBuilder private var stateSection: some View {
+        switch viewModel.state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            Section { ProgressView("Checking for updates…").controlSize(.small) }
+        case .upToDate:
+            Section {
+                Label("Prizm \(viewModel.currentVersion.description) is the latest version.", systemImage: "checkmark.circle")
+            }
+        case .noReleasePublished:
+            Section { Text("No release has been published yet.") }
+        case .available(let update):
+            Section {
+                releaseNotes(update)
+                if viewModel.canDownload {
+                    Button("Download and Verify") { viewModel.download() }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    InlineNotice(message: UpdateError.unsignedBuild.localizedDescription, isError: false)
+                }
+                releasePageButton(update)
+            } header: {
+                Text("Prizm \(update.version.description) is available")
+            }
+        case .downloading(let update):
+            Section {
+                ProgressView("Downloading and verifying Prizm \(update.version.description)…").controlSize(.small)
+                Button("Cancel", role: .cancel) { viewModel.cancel() }
+            }
+        case .ready(let update, _):
+            Section {
+                Label("Prizm \(update.version.description) was downloaded and its developer signature verified.",
+                      systemImage: "checkmark.seal")
+                Button("Save New Version…") { viewModel.saveAndReveal() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(viewModel.isSaving)
+                if viewModel.isSaving { ProgressView("Saving and verifying…").controlSize(.small) }
+                if let saveError = viewModel.saveError { InlineNotice(message: saveError, isError: true) }
+            } footer: {
+                Text("Prizm doesn’t replace itself while it’s running. Choose a folder such as Downloads; Prizm then shows the new copy next to the installed one in Finder. Choosing an older copy that isn’t running replaces it, and it is put back if anything fails.")
+            }
+        case .saved(let location):
+            Section {
+                Label("The new version is saved.", systemImage: "arrow.down.app")
+                Text(Self.installSteps)
+                Button("Show in Finder") { viewModel.reveal?(location) }
+            } header: {
+                Text("Finish Installing")
+            }
+        case .failed(let message):
+            Section { InlineNotice(message: message, isError: true) }
+        }
+    }
+
+    static let installSteps = """
+        1. Choose Quit Prizm Completely (⌥⌘Q).
+        2. Drag the new Prizm into the Applications folder and choose Replace.
+        3. Open Prizm from the Applications folder and confirm that you want to open it.
+        """
+
+    @ViewBuilder private func releaseNotes(_ update: AvailableUpdate) -> some View {
+        if !update.notes.isEmpty {
+            // Release notes are untrusted text: shown verbatim, never as Markdown or links.
+            ScrollView {
+                Text(verbatim: update.notes)
+                    .font(Typography.fieldValue)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: SettingsMetrics.releaseNotesHeight)
+            .accessibilityLabel("Release notes")
+        }
+    }
+
+    @ViewBuilder private func releasePageButton(_ update: AvailableUpdate) -> some View {
+        if let page = update.releasePage, SoftwareUpdatePolicy.isTrustedDownloadURL(page) {
+            Button("Open Release Page") { openURL(page) }
+        }
+    }
+}
+
+private struct AutomaticUpdateToggle: View {
+    @ObservedObject var viewModel: SettingsSyncViewModel
+
+    var body: some View {
+        Toggle("Check for updates automatically once a day", isOn: Binding(
+            get: { viewModel.settings.automaticUpdateChecks },
+            set: { enabled in viewModel.edit { $0.automaticUpdateChecks = enabled } }
+        ))
+    }
+}

@@ -17,7 +17,7 @@ struct AttachmentConfirmSheet: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Spacing.none) {
 
             // Header
             Text("Add Attachment")
@@ -29,7 +29,7 @@ struct AttachmentConfirmSheet: View {
             Divider()
 
             // File details
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 LabeledContent("File name", value: viewModel.fileName)
                     .font(Typography.fieldValue)
 
@@ -46,44 +46,42 @@ struct AttachmentConfirmSheet: View {
 
             // Advisory (large file warning)
             if let advisory = viewModel.sizeAdvisory {
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(advisory)
-                        .font(Typography.fieldLabel)
-                        .foregroundStyle(.secondary)
-                }
+                InlineNotice(message: advisory)
                 .padding(.horizontal, Spacing.pageMargin)
                 .padding(.bottom, Spacing.rowVertical)
             }
 
             // Upload error
             if let error = viewModel.uploadError {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.yellow)
-                        .accessibilityHidden(true)
-                    Text(error)
-                        .font(Typography.fieldValue)
-                }
+                InlineNotice(message: error, isError: true)
                 .padding(.horizontal, Spacing.pageMargin)
                 .padding(.vertical, Spacing.rowVertical)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(Opacity.errorBanner(contrast)))
+
             }
 
-            // Progress indicator during upload
+            // Progress during encryption (indeterminate) and upload (determinate)
             if viewModel.isUploading {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Uploading…")
-                        .font(Typography.fieldValue)
-                        .foregroundStyle(.secondary)
+                Group {
+                    if let progress = viewModel.uploadProgress {
+                        ProgressView(value: progress) {
+                            Text("Uploading…").font(Typography.progressLabel)
+                        } currentValueLabel: {
+                            Text(progress, format: .percent.precision(.fractionLength(0)))
+                                .font(Typography.utility)
+                        }
+                    } else {
+                        HStack(spacing: Spacing.headerGap) {
+                            ProgressView().controlSize(.small)
+                            Text("Encrypting…")
+                                .font(Typography.progressLabel)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 .padding(.horizontal, Spacing.pageMargin)
                 .padding(.bottom, Spacing.rowVertical)
+                .accessibilityElement(children: .combine)
             }
 
             Divider()
@@ -95,19 +93,22 @@ struct AttachmentConfirmSheet: View {
                     viewModel.cancel()
                 }
                 .keyboardShortcut(.cancelAction)
+                .accessibilityHint(viewModel.isUploading ? "Stops the upload. Nothing is added to the item." : "")
 
                 Spacer()
 
-                Button("Confirm") {
+                Button(viewModel.uploadError == nil ? "Upload" : "Try Again") {
                     viewModel.confirm()
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(viewModel.isUploading)
+                .vaultMutationControl()
             }
             .padding(.horizontal, Spacing.pageMargin)
             .padding(.vertical, Spacing.rowVertical * 1.5)
         }
-        .frame(minWidth: 400, idealWidth: 440)
+        .frame(minWidth: ControlMetrics.sheetMinWidth, idealWidth: ControlMetrics.sheetIdealWidth)
+        .interactiveDismissDisabled(viewModel.isUploading)
         .onChange(of: viewModel.isDismissed) { _, dismissed in
             if dismissed { dismiss() }
         }

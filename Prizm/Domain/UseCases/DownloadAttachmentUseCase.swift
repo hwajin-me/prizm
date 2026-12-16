@@ -20,4 +20,28 @@ protocol DownloadAttachmentUseCase: AnyObject {
     /// - Throws: `AttachmentError.downloadFailed` after one retry on HTTP 403.
     /// - Throws: `VaultError.vaultLocked` if the vault is locked.
     func execute(cipherId: String, attachment: Attachment) async throws -> Data
+
+    /// As `execute(cipherId:attachment:)`, reporting the downloaded fraction. Cancelling the
+    /// calling task cancels the transfer.
+    func execute(cipherId: String, attachment: Attachment, progress: TransferProgress?) async throws -> Data
+
+    /// Downloads into a private plaintext file (`DecryptedFile`) that the caller must move
+    /// or shred. Used for Open, Quick Look and Save so large files never sit in memory.
+    func executeToFile(cipherId: String, attachment: Attachment,
+                       progress: TransferProgress?) async throws -> DecryptedFile
+}
+
+extension DownloadAttachmentUseCase {
+    func execute(cipherId: String, attachment: Attachment, progress: TransferProgress?) async throws -> Data {
+        let data = try await execute(cipherId: cipherId, attachment: attachment)
+        progress?(1)
+        return data
+    }
+
+    func executeToFile(cipherId: String, attachment: Attachment,
+                       progress: TransferProgress?) async throws -> DecryptedFile {
+        var data = try await execute(cipherId: cipherId, attachment: attachment, progress: progress)
+        defer { data.wipe() }
+        return try await DecryptedFileWriter.write(data, scratch: .standard)
+    }
 }

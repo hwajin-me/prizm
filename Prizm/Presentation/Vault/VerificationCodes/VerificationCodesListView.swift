@@ -14,6 +14,12 @@ struct VerificationCodesListView: View {
     let faviconLoader: FaviconLoader
     var searchQuery: String? = nil
     let onCopy: (String) -> Void
+    /// Codes empty state: start a new login, whose editor can scan a setup QR code.
+    var onCreateLogin: (() -> Void)?
+    /// Opens the Google Authenticator import; nil when read-only or not wired.
+    var onImport: (() -> Void)?
+    /// Collections decide which codes may be shown ("hide passwords" covers codes too).
+    var collections: [OrgCollection] = []
 
     @StateObject private var codes: TOTPCodesViewModel
 
@@ -23,8 +29,14 @@ struct VerificationCodesListView: View {
         faviconLoader: FaviconLoader,
         searchQuery: String? = nil,
         makeViewModel: @escaping () -> TOTPCodesViewModel,
+        onCreateLogin: (() -> Void)? = nil,
+        onImport: (() -> Void)? = nil,
+        collections: [OrgCollection] = [],
         onCopy: @escaping (String) -> Void
     ) {
+        self.onCreateLogin = onCreateLogin
+        self.onImport = onImport
+        self.collections = collections
         self.items = items
         self._selection = selection
         self.faviconLoader = faviconLoader
@@ -35,78 +47,136 @@ struct VerificationCodesListView: View {
 
     /// Alphabetical letter sections, like the regular item list. `items` is already sorted by
     /// name, so grouping keeps the order inside each section.
-    private var sections: [(letter: String, items: [VaultItem])] {
-        let grouped = Dictionary(grouping: items) { item in
-            let first = item.name.first.map { String($0).uppercased() } ?? "#"
-            return first.first?.isLetter == true ? first : "#"
-        }
-        return grouped.sorted { lhs, rhs in
-            if lhs.key == "#" { return false }
-            if rhs.key == "#" { return true }
-            return lhs.key < rhs.key
-        }.map { (letter: $0.key, items: $0.value) }
+    @State private var sections: [ItemListSection] = []
+    /// Rows currently on screen. Only these get codes, so a large vault does not compute codes
+    /// for thousands of rows nobody can see.
+    @State private var visibleIDs: Set<String> = []
+    /// Items whose collection hides passwords; computed with the sections, not per body.
+    @State private var hiddenIDs: Set<String> = []
+
+    /// Re-prompt items never get a code in the list; the detail pane verifies first. Items in a
+    /// collection that hides passwords never get one at all.
+    private var trackedItems: [VaultItem] {
+        items.filter { visibleIDs.contains($0.id) && $0.reprompt == 0 && !hiddenIDs.contains($0.id) }
     }
 
     var body: some View {
+        content
+            .onChange(of: items, initial: true) { _, _ in rebuild() }
+            .onChange(of: collections) { _, _ in rebuild() }
+            .onChange(of: searchQuery) { _, _ in rebuild() }
+    }
+
+    private func rebuild() {
+        // While searching, `items` arrive ranked by the vault search; keep that order.
+        sections = searchQuery == nil
+            ? ItemListBuilder.sections(for: items, collections: collections)
+            : ItemListBuilder.resultSections(for: items, organizations: [], filter: .all,
+                                             collections: collections, matches: [:])
+        hiddenIDs = Set(sections.flatMap(\.rows).filter { !$0.permissions.viewSecrets }.map(\.id))
+    }
+
+    private var content: some View {
         Group {
             if items.isEmpty {
-                ContentUnavailableView(
-                    "No codes",
-                    systemImage: "clock",
-                    description: Text(searchQuery == nil
-                        ? "None of your items has a code."
+                ContentUnavailableView {
+                    Label(searchQuery == nil ? "No Codes" : "No Results",
+                          systemImage: searchQuery == nil ? "clock" : "magnifyingglass")
+                } description: {
+                    Text(searchQuery == nil
+                        ? "Logins with a one-time code setup key appear here. Scan a setup QR code in a login's editor."
                         : "No codes match your search.")
-                )
+                } actions: {
+                    if searchQuery == nil, let onCreateLogin {
+                        Button("New Login…", action: onCreateLogin)
+                    }
+                    if searchQuery == nil, let onImport {
+                        Button("Import from Google Authenticator…", action: onImport)
+                    }
+                }
                 .accessibilityIdentifier(AccessibilityID.VerificationCodes.emptyState)
             } else {
                 // Clicking a row opens the item in the detail pane (countdown included); the hover
-                // COPY label on the row copies the code.
+                // copy button on the row copies the code.
                 List(selection: $selection) {
-                    ForEach(sections, id: \.letter) { section in
-                        Section(header: Text(section.letter)) {
-                            ForEach(section.items, id: \.id) { item in
-                                row(for: item).tag(item)
+                    ForEach(sections) { section in
+                        Section {
+                            ForEach(section.rows) { row in
+                                self.row(for: row)
+                                    .tag(row.item)
+                                    .listRowSeparator(.hidden)
+                                    .onAppear { visibleIDs.insert(row.id) }
+                                    .onDisappear { visibleIDs.remove(row.id) }
                             }
+                        } header: {
+                            Text(section.letter).accessibilityAddTraits(.isHeader)
                         }
+                        .listSectionSeparator(.hidden)
                     }
                 }
+                .listStyle(.inset)
+                .environment(\.defaultMinListRowHeight, ControlMetrics.listRowMinHeight)
+                .scrollEdgeEffectStyle(.soft, for: .top)
                 .accessibilityIdentifier(AccessibilityID.VerificationCodes.list)
             }
         }
-        .task(id: items) { codes.start(items: items) }
+        .task(id: trackedItems) {
+            // Scrolling changes the visible set many times a second; settle first.
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            codes.setVisible(AppVisibility.isAnyWindowVisible, items: trackedItems)
+        }
+        .toolbar {
+            if let onImport {
+                ToolbarItem {
+                    Button("Import from Google Authenticator…", systemImage: "square.and.arrow.down", action: onImport)
+                        .help("Import accounts from a Google Authenticator export")
+                }
+            }
+        }
         .onDisappear { codes.stop() }
         .onAppVisibilityChange { visible in
-            if visible { codes.start(items: items) } else { codes.stop() }
+            if visible { codes.start(items: trackedItems) } else { codes.stop() }
         }
     }
 
     @ViewBuilder
-    private func row(for item: VaultItem) -> some View {
-        HStack(spacing: 10) {
-            FaviconView(domain: primaryDomain(for: item), itemType: .login, loader: faviconLoader, size: 26)
-            if let state = codes.states[item.id] {
-                TOTPCodeRowView(itemId: item.id, name: item.name, state: state, showsName: true,
-                                subtitle: username(for: item), showsCountdown: false, onCopy: onCopy)
+    private func row(for row: ItemListRow) -> some View {
+        HStack(spacing: Spacing.itemRowGap) {
+            VaultItemIcon(row: row, faviconLoader: faviconLoader)
+            if !row.permissions.viewSecrets {
+                nameStack(row)
+                Spacer(minLength: Spacing.headerGap)
+                Label(ItemPermissions.hiddenSecretsReason, systemImage: "eye.slash")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help(ItemPermissions.hiddenSecretsReason)
+                    .accessibilityLabel("Code hidden: \(ItemPermissions.hiddenSecretsReason.lowercased())")
+            } else if row.item.reprompt != 0 {
+                nameStack(row)
+                Spacer(minLength: Spacing.headerGap)
+                Label("Verify to show", systemImage: "lock")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help("Select the item and verify your master password to see its code")
+                    .accessibilityLabel("Code hidden until you verify your master password")
+            } else if let state = codes.states[row.id] {
+                TOTPCodeRowView(itemId: row.id, name: row.name, state: state, showsName: true,
+                                subtitle: row.subtitle, copiesOnTap: false, showsCountdown: true, onCopy: onCopy)
             } else {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.name).font(.headline).lineLimit(1)
-                    if let username = username(for: item), !username.isEmpty {
-                        Text(username).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer()
+                nameStack(row)
+                Spacer(minLength: Spacing.headerGap)
+                ProgressView().controlSize(.small).accessibilityLabel("Loading code")
             }
         }
-        .padding(.vertical, 8) // same as the regular item list rows
+        .padding(.vertical, Spacing.small)
     }
 
-    private func username(for item: VaultItem) -> String? {
-        guard case .login(let l) = item.content else { return nil }
-        return l.username
-    }
-
-    private func primaryDomain(for item: VaultItem) -> String? {
-        guard case .login(let l) = item.content, let first = l.uris.first else { return nil }
-        return URL(string: first.uri)?.host
+    private func nameStack(_ row: ItemListRow) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+            Text(row.name).font(Typography.listTitle).lineLimit(1)
+            if let subtitle = row.subtitle, !subtitle.isEmpty {
+                Text(subtitle).font(Typography.listSubtitle).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
     }
 }

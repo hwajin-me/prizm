@@ -6,7 +6,7 @@ import SwiftUI
 /// Shared by `LoginView` and `UnlockView`.
 struct VerticalLabeledContentStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             configuration.label
                 .font(Typography.fieldLabelProminent)
                 .foregroundStyle(.secondary)

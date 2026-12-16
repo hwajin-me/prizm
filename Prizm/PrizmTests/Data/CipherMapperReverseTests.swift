@@ -22,6 +22,65 @@ final class CipherMapperReverseTests: XCTestCase {
         )
     }
 
+    func testAbsentLoginFieldsAreNeverEncrypted() throws {
+        for username in [String?.none, ""] {
+            for password in [String?.none, ""] {
+                let item = makeItem(content: .login(LoginContent(username: username, password: password,
+                    uris: [LoginURI(uri: "", matchType: nil)], totp: nil, notes: nil, customFields: [])))
+                let raw = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: keys)
+                XCTAssertNil(raw.login?.username)
+                XCTAssertNil(raw.login?.password)
+                XCTAssertTrue(raw.login?.uris?.isEmpty ?? true)
+                let decoded = try sut.map(raw: raw, keys: keys).item
+                guard case .login(let login) = decoded.content else { return XCTFail("Expected login") }
+                XCTAssertNil(login.username)
+                XCTAssertNil(login.password)
+                XCTAssertTrue(login.uris.isEmpty)
+            }
+        }
+    }
+
+    func testPasswordChangeRetainsHistoryAndRevision() throws {
+        let item = makeItem(content: .login(LoginContent(username: nil, password: "old", uris: [], totp: nil, notes: nil, customFields: [])))
+        let initial = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: keys)
+        let mapped = try sut.map(raw: initial, keys: keys).item
+        var draft = DraftVaultItem(mapped)
+        guard case .login(var login) = draft.content else { return XCTFail("Expected login") }
+        login.password = "new"
+        draft.content = .login(login)
+        let result = try sut.toRawCipher(draft, encryptedWith: keys)
+        XCTAssertEqual(result.passwordHistory?.first?.password, initial.login?.password)
+        XCTAssertNotNil(result.passwordHistory?.first?.lastUsedDate)
+        XCTAssertNotNil(result.login?.passwordRevisionDate)
+    }
+
+    func testUnchangedSSHKeyPreservesEncryptedFingerprint() throws {
+        let item = makeItem(content: .sshKey(SSHKeyContent(privateKey: "private", publicKey: "ssh-ed25519 YWJj", keyFingerprint: nil, notes: nil, customFields: [])))
+        let initial = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: keys)
+        let mapped = try sut.map(raw: initial, keys: keys).item
+        var draft = DraftVaultItem(mapped)
+        draft.isFavorite.toggle()
+        let result = try sut.toRawCipher(draft, encryptedWith: keys)
+        XCTAssertEqual(result.sshKey?.keyFingerprint, initial.sshKey?.keyFingerprint)
+    }
+
+    func testUntouchedUnrepresentableCustomFieldsSurvive() throws {
+        let item = makeItem(content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))
+        let raw = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: keys)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(raw)) as? [String: Any])
+        let name = try EncString.encrypt(data: Data("field".utf8), keys: keys).toString()
+        object["fields"] = [["type": 99, "name": name, "linkedId": 9999], ["type": 0]]
+        object["revisionDate"] = "2026-12-16T00:00:00.1234567Z"
+        let original = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: object))
+        let mapped = try sut.map(raw: original, keys: keys).item
+        let result = try sut.toRawCipher(DraftVaultItem(mapped), encryptedWith: keys)
+        XCTAssertEqual(result.revisionDate, original.revisionDate)
+        XCTAssertEqual(result.fields?.count, 2)
+        XCTAssertEqual(result.fields?.first?.type, 99)
+        XCTAssertEqual(result.fields?.first?.linkedId, 9999)
+        XCTAssertNil(result.fields?.last?.name)
+    }
+
     // MARK: - Helpers
 
     private func roundTrip(_ item: VaultItem) throws -> VaultItem {
@@ -42,7 +101,163 @@ final class CipherMapperReverseTests: XCTestCase {
         )
     }
 
+    // Server-owned encrypted fields must survive even when the editor cannot interpret them.
+    func test_editPreservesServerFieldsAcrossAllCipherTypes() throws {
+        let contents: [ItemContent] = [
+            .login(LoginContent(username: nil, password: nil,
+                                uris: [LoginURI(uri: "https://example.com", matchType: nil)],
+                                totp: nil, notes: nil, customFields: [])),
+            .secureNote(SecureNoteContent(notes: "note", customFields: [])),
+            .card(CardContent(cardholderName: nil, brand: nil, number: nil,
+                              expMonth: nil, expYear: nil, code: nil, notes: nil, customFields: [])),
+            .identity(IdentityContent(title: nil, firstName: nil, middleName: nil, lastName: nil,
+                                      address1: nil, address2: nil, address3: nil, city: nil, state: nil,
+                                      postalCode: nil, country: nil, company: nil, email: nil, phone: nil,
+                                      ssn: nil, username: nil, passportNumber: nil, licenseNumber: nil,
+                                      notes: nil, customFields: [])),
+            .sshKey(SSHKeyContent(privateKey: nil, publicKey: nil, keyFingerprint: nil,
+                                  notes: nil, customFields: []))
+        ]
+        let itemKeys = CryptoKeys(encryptionKey: Data(repeating: 0x11, count: 32),
+                                  macKey: Data(repeating: 0x22, count: 32))
+        for content in contents {
+            let initial = try sut.toRawCipher(DraftVaultItem(makeItem(content: content)), encryptedWith: itemKeys)
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(initial)) as? [String: Any])
+            json["reprompt"] = 1
+            json["passwordHistory"] = [["password": "opaque-history", "lastUsedDate": "2025-01-02T03:04:05Z"]]
+            // A distinct item key proves edited fields still use the key which protects passkeys/history.
+            json["key"] = try EncString.encrypt(data: itemKeys.toData(), keys: keys).toString()
+            if var login = json["login"] as? [String: Any] {
+                var credential: [String: Any] = [:]
+                for field in ["credentialId", "keyType", "keyAlgorithm", "keyCurve", "keyValue",
+                              "userHandle", "counter", "rpName", "userDisplayName", "discoverable"] {
+                    credential[field] = "opaque-" + field
+                }
+                credential["rpId"] = try EncString.encrypt(data: Data("example.com".utf8), keys: itemKeys).toString()
+                credential["userName"] = try EncString.encrypt(data: Data("alice".utf8), keys: itemKeys).toString()
+                credential["creationDate"] = "2025-01-02T03:04:05Z"
+                var secondCredential = credential
+                secondCredential.removeValue(forKey: "userName")
+                secondCredential["keyValue"] = "opaque-second-private-key"
+                secondCredential["creationDate"] = "2025-01-02T03:04:05.123Z"
+                login["fido2Credentials"] = [credential, secondCredential]
+                login["passwordRevisionDate"] = "2025-01-02T03:04:05.123Z"
+                login["autofillOnPageLoad"] = false
+                var uris = try XCTUnwrap(login["uris"] as? [[String: Any]])
+                uris[0]["uriChecksum"] = "opaque-checksum"
+                login["uris"] = uris
+                json["login"] = login
+            }
+            let raw = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: json))
+            let mapped = try sut.map(raw: raw, keys: keys).item
+            if case .login(let login) = mapped.content {
+                let summary = try XCTUnwrap(login.passkeys.first)
+                XCTAssertEqual(login.passkeys.count, 2)
+                XCTAssertEqual(summary.rpId, "example.com")
+                XCTAssertEqual(summary.userName, "alice")
+                XCTAssertNil(login.passkeys[1].userName)
+                XCTAssertEqual(login.passkeys[1].creationDate?.timeIntervalSince1970,
+                               1_735_787_045.123)
+                XCTAssertEqual(summary.creationDate, ISO8601DateFormatter().date(from: "2025-01-02T03:04:05Z"))
+            }
+            // Repository projections copy content (e.g. after changing attachments or trash state).
+            let projected = VaultItem(id: mapped.id, name: mapped.name, isFavorite: mapped.isFavorite,
+                                      isDeleted: mapped.isDeleted, creationDate: mapped.creationDate,
+                                      revisionDate: mapped.revisionDate, content: mapped.content,
+                                      reprompt: mapped.reprompt)
+            var draft = DraftVaultItem(projected)
+            draft.name = "Edited name"
+            // Use another mapper instance: preservation must travel with the edit, not a mapper cache.
+            let projectedDraft = DraftVaultItem(VaultItem(draft))
+            let encoded = try CipherMapper().toRawCipher(projectedDraft, encryptedWith: keys)
+            let output = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(encoded)) as? [String: Any])
+            for field in ["key", "reprompt", "passwordHistory"] {
+                XCTAssertEqual(output[field] as? NSObject, json[field] as? NSObject, field)
+            }
+            if let originalLogin = json["login"] as? [String: Any] {
+                let outputLogin = try XCTUnwrap(output["login"] as? [String: Any])
+                for field in ["fido2Credentials", "passwordRevisionDate", "autofillOnPageLoad"] {
+                    XCTAssertEqual(outputLogin[field] as? NSObject, originalLogin[field] as? NSObject, field)
+                }
+                let uris = try XCTUnwrap(outputLogin["uris"] as? [[String: Any]])
+                XCTAssertEqual(uris[0]["uriChecksum"] as? String, "opaque-checksum")
+            }
+            XCTAssertEqual(try sut.map(raw: encoded, keys: keys).item.name, "Edited name")
+        }
+    }
+
+    func test_uriChecksumsFollowReorderingAndClearWhenURIChanges() throws {
+        let item = makeItem(content: .login(LoginContent(
+            username: nil, password: nil,
+            uris: [LoginURI(uri: "https://one.example", matchType: nil),
+                   LoginURI(uri: "https://two.example", matchType: nil)],
+            totp: nil, notes: nil, customFields: [])))
+        let initial = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: keys)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(initial)) as? [String: Any])
+        var login = try XCTUnwrap(json["login"] as? [String: Any])
+        var uris = try XCTUnwrap(login["uris"] as? [[String: Any]])
+        uris[0]["uriChecksum"] = "checksum-one"
+        uris[1]["uriChecksum"] = "checksum-two"
+        login["uris"] = uris
+        json["login"] = login
+        let raw = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: json))
+        var draft = DraftVaultItem(try sut.map(raw: raw, keys: keys).item)
+        guard case .login(var edited) = draft.content else { return XCTFail("Expected login") }
+        edited.uris.swapAt(0, 1)
+        edited.uris[1].uri = "https://changed.example"
+        draft.content = .login(edited)
+        let output = try sut.toRawCipher(DraftVaultItem(VaultItem(draft)), encryptedWith: keys)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(output)) as? [String: Any])
+        let outputLogin = try XCTUnwrap(encoded["login"] as? [String: Any])
+        let outputURIs = try XCTUnwrap(outputLogin["uris"] as? [[String: Any]])
+        XCTAssertEqual(outputURIs[0]["uriChecksum"] as? String, "checksum-two")
+        XCTAssertEqual(outputURIs[0]["uri"] as? String, uris[1]["uri"] as? String)
+        XCTAssertNil(outputURIs[1]["uriChecksum"])
+    }
+
+    func test_secureNotePreservesServerSubtype() throws {
+        let initial = try sut.toRawCipher(DraftVaultItem(makeItem(content:
+            .secureNote(SecureNoteContent(notes: "note", customFields: [])))), encryptedWith: keys)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(initial)) as? [String: Any])
+        json["secureNote"] = ["type": 1]
+        let raw = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: json))
+        let draft = DraftVaultItem(try sut.map(raw: raw, keys: keys).item)
+        XCTAssertEqual(try sut.toRawCipher(draft, encryptedWith: keys).secureNote?.type, 1)
+    }
+
+    func test_preservedCipherCannotBeMovedToAnotherKeyContext() throws {
+        let initial = try sut.toRawCipher(DraftVaultItem(makeItem(content:
+            .secureNote(SecureNoteContent(notes: "note", customFields: [])))), encryptedWith: keys)
+        var draft = DraftVaultItem(try sut.map(raw: initial, keys: keys).item)
+        draft.organizationId = "another-organization"
+        XCTAssertThrowsError(try sut.toRawCipher(draft, encryptedWith: keys)) { error in
+            XCTAssertEqual(error as? CipherMapperError, .preservedCipherMismatch)
+        }
+    }
+
+    func test_rejectsInvalidWrappedCipherKeyLength() throws {
+        let initial = try sut.toRawCipher(DraftVaultItem(makeItem(content:
+            .secureNote(SecureNoteContent(notes: "note", customFields: [])))), encryptedWith: keys)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(initial)) as? [String: Any])
+        json["key"] = try EncString.encrypt(data: Data(repeating: 1, count: 32), keys: keys).toString()
+        let raw = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertThrowsError(try sut.map(raw: raw, keys: keys)) { error in
+            XCTAssertEqual(error as? CipherMapperError, .fieldDecryptionFailed("key"))
+        }
+    }
+
     // MARK: - Login round-trip
+
+    func testLoginTrimsURIAndOmitsEmptyTOTP() throws {
+        let item = makeItem(content: .login(LoginContent(username: nil, password: nil,
+            uris: [LoginURI(uri: "  https://example.com\n", matchType: nil)],
+            totp: "", notes: nil, customFields: [])))
+        let raw = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: keys)
+        XCTAssertNil(raw.login?.totp)
+        let result = try sut.map(raw: raw, keys: keys)
+        guard case .login(let login) = result.item.content else { return XCTFail("Expected login") }
+        XCTAssertEqual(login.uris.first?.uri, "https://example.com")
+    }
 
     func test_reverseMapper_loginRoundTrip() throws {
         let original = makeItem(content: .login(LoginContent(
@@ -184,7 +399,7 @@ final class CipherMapperReverseTests: XCTestCase {
     func test_reverseMapper_sshKeyRoundTrip() throws {
         let original = makeItem(content: .sshKey(SSHKeyContent(
             privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nABC\n-----END OPENSSH PRIVATE KEY-----",
-            publicKey: "ssh-ed25519 AAAA... user@host",
+            publicKey: "ssh-ed25519 YWJj user@host",
             keyFingerprint: "SHA256:abc123",
             notes: "Work laptop",
             customFields: []
@@ -198,9 +413,7 @@ final class CipherMapperReverseTests: XCTestCase {
         XCTAssertEqual(res.privateKey, orig.privateKey)
         XCTAssertEqual(res.publicKey, orig.publicKey)
         XCTAssertEqual(res.notes, orig.notes)
-        // keyFingerprint is not sent to the API; the forward-mapped result will have nil.
-        // This is expected — the server returns the authoritative fingerprint post-save.
-        XCTAssertNil(res.keyFingerprint)
+        XCTAssertEqual(res.keyFingerprint, "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0")
     }
 
     // MARK: - Name and favorite preserved

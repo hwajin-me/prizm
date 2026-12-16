@@ -87,9 +87,11 @@ final class MasterKeyVectorTests: XCTestCase {
         for (name, kdf) in cases {
             do {
                 _ = try await sut.makeMasterKey(password: password, email: email, kdf: kdf)
-                XCTFail("\(name): expected kdfFailed")
+                XCTFail("\(name): expected kdfFailed or kdfTooWeak")
             } catch PrizmCryptoServiceError.kdfFailed {
-                // expected
+                // expected: above the ceiling
+            } catch PrizmCryptoServiceError.kdfTooWeak {
+                // expected: below Bitwarden's minimum (KdfPolicy)
             } catch {
                 XCTFail("\(name): unexpected error \(error)")
             }

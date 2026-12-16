@@ -176,7 +176,8 @@ final class AttachmentCryptoTests: XCTestCase {
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
             0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
         ])
-        let nistMacKey = CryptoKeys(encryptionKey: key, macKey: Data(repeating: 0x00, count: 32))
+        // An AES-only key (no MAC part): type 0 is accepted only for such keys.
+        let nistMacKey = CryptoKeys(encryptionKey: key, macKey: Data())
         // Decrypt with Type-0 (no MAC) to validate AES-256-CBC correctness
         let encType0 = try EncString(string: "0.\(nistIV.base64EncodedString())|\(pkcs7Ciphertext.base64EncodedString())")
         let decrypted = try encType0.decrypt(keys: nistMacKey)

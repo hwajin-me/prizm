@@ -21,26 +21,29 @@ jobs:
       - name: Select Xcode
         run: sudo xcode-select --switch $(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer
 
-      - name: Install xcpretty
-        run: gem install xcpretty --no-document
+      - name: Check scripts
+        run: |
+          for f in Scripts/*.sh; do bash -n "$f"; done
+          ruby -c Casks/prizm.rb
+          node --check Prizm/SafariExtension/Resources/prizm-page.js
 
       - name: Create CI signing config
         run: cp Prizm/LocalConfig.xcconfig.template Prizm/LocalConfig.xcconfig
 
       - name: Build (no signing)
         run: |
-          xcodebuild \
+          xcodebuild -quiet \
             -project "Prizm/Prizm.xcodeproj" \
             -scheme "Prizm" \
             -configuration Debug \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build | xcpretty || exit ${PIPESTATUS[0]}
+            build
 
       - name: Test (no signing)
         run: |
-          xcodebuild test \
+          xcodebuild -quiet test \
             -project "Prizm/Prizm.xcodeproj" \
             -scheme "Prizm" \
             -destination "platform=macOS" \
@@ -48,4 +51,4 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            | xcpretty || exit ${PIPESTATUS[0]}
+           

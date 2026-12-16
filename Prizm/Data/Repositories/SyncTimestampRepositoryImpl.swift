@@ -37,14 +37,24 @@ actor SyncTimestampRepositoryImpl: SyncTimestampRepository {
         return f
     }()
 
+    nonisolated private static let keyPrefix = "com.prizm.lastSyncDate."
+
+    /// Removes the timestamps of every account. The keys contain the account email, which must
+    /// not stay on this Mac after signing out.
+    nonisolated static func clearAll(in defaults: UserDefaults = AppDefaults.store) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(keyPrefix) {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     /// - Parameters:
     ///   - email: The account email used to scope the UserDefaults key. Lowercased before use
     ///     to match the Bitwarden server's email normalisation convention, so different
     ///     casings of the same address map to a single key.
     ///   - defaults: The `UserDefaults` suite to write to. Defaults to `.standard`.
     ///     Pass a test-suite instance in unit tests to avoid polluting real defaults.
-    init(email: String, defaults: UserDefaults = .standard) {
-        self.key      = "com.prizm.lastSyncDate.\(email.lowercased())"
+    init(email: String, defaults: UserDefaults = AppDefaults.store) {
+        self.key      = Self.keyPrefix + email.lowercased()
         self.defaults = defaults
     }
 

@@ -1,0 +1,230 @@
+import Foundation
+
+/// Extension sessions are independent from the application's unlocked vault.
+enum CredentialSessionPolicy {
+    static let timeout: TimeInterval = 60
+}
+
+/// Which logins an extension unlock decrypts for its list. The provider only ever shows logins
+/// matching the request, so with 5,000 items only the URIs are decrypted for every login and
+/// everything else (name, username, passkeys, one-time-code key) only for the candidates.
+nonisolated struct CredentialListScope: Sendable, Equatable {
+    /// Request addresses; a login is a candidate when one of its URIs matches one of them.
+    var services: [String] = []
+    /// Logins holding a passkey for this relying party are candidates too.
+    var passkeyRelyingParty: String? = nil
+    /// Decrypt one-time-code keys (only the code picker needs them).
+    var oneTimeCodes = false
+    /// Every login: required for passkey registration, whose exclusion list must be complete.
+    var includesAll = false
+
+    static let all = CredentialListScope(includesAll: true)
+}
+
+/// The picker accesses only an offline unlock use case, never a network repository.
+protocol CredentialVault {
+    func unlock(password: Data, scope: CredentialListScope) async throws -> [VaultItem]
+    func unlockWithBiometrics(scope: CredentialListScope) async throws -> [VaultItem]
+    var hasPartialVault: Bool { get }
+    func credential(record: String) async throws -> LoginContent
+    func lock() async
+}
+
+extension CredentialVault {
+    func unlock(password: Data) async throws -> [VaultItem] { try await unlock(password: password, scope: .all) }
+    func unlockWithBiometrics() async throws -> [VaultItem] { try await unlockWithBiometrics(scope: .all) }
+}
+
+extension LoginURI {
+    /// Use only with an application identifier supplied by the operating system.
+    nonisolated func matches(applicationIdentifier: String) -> Bool {
+        guard matchType != .never, LoginLink.classify(uri) == .mobileApp,
+              let separator = uri.range(of: "://"), !applicationIdentifier.isEmpty else { return false }
+        return String(uri[separator.upperBound...]) == applicationIdentifier
+    }
+
+    /// Match parsed hosts rather than suffixes, preventing example.com.evil.test
+    /// from receiving example.com credentials.
+    nonisolated func matches(service: String, suffixes: PublicSuffixList = .shared) -> Bool {
+        match(service: service, suffixes: suffixes) != nil
+    }
+
+    /// How this saved URI matches a requested service, or nil when it does not.
+    ///
+    /// - Security goal: credentials reach only the site they were saved for, under the URI's
+    ///   own rule. "Base domain" (Bitwarden's default, `.domain` or no rule) compares the
+    ///   registrable domain from the Public Suffix List, so `a.example.co.kr` matches
+    ///   `b.example.co.kr` but never `other.co.kr`, and `alice.github.io` never `bob.github.io`.
+    ///   When the list is unavailable, or the host is an IP address or a single label, base
+    ///   domain falls back to the exact host. `.host` needs the same host and port; `.exact`
+    ///   and `.startsWith` compare the whole URL; regular expressions are never trusted for
+    ///   AutoFill; `.never` never matches.
+    /// - A saved `https://` URI never matches an `http://` page, and ports must agree.
+    nonisolated func match(service: String, suffixes: PublicSuffixList = .shared) -> LoginURIMatch? {
+        guard matchType != .never else { return nil }
+        let kind = LoginLink.classify(uri)
+        guard kind != .rejected else { return nil }
+        if kind == .deepLink {
+            // Server addresses (ssh, smb, vnc…) are launch links only: never AutoFill or Safari.
+            guard !LoginLink.isNetworkAddress(uri) else { return nil }
+            // An app link identifies the app by scheme and host; its path is only a destination.
+            guard LoginLink.classify(service) == .deepLink,
+                  let saved = URLComponents(string: uri), let requested = URLComponents(string: service),
+                  saved.scheme?.lowercased() == requested.scheme?.lowercased(),
+                  (saved.host ?? "").lowercased() == (requested.host ?? "").lowercased() else { return nil }
+            return LoginURIMatch(closeness: .exactHost, distance: 0, savedHost: saved.host?.lowercased())
+        }
+        if kind == .mobileApp {
+            return LoginLink.classify(service) == kind && uri == service
+                ? LoginURIMatch(closeness: .exactHost, distance: 0, savedHost: nil) : nil
+        }
+        guard LoginLink.classify(service) == .web else { return nil }
+        func normalized(_ value: String) -> URL? {
+            guard var parts = URLComponents(string: value.contains("://") ? value : "https://" + value) else { return nil }
+            parts.scheme = parts.scheme?.lowercased()
+            parts.host = parts.host?.lowercased()
+            // Path slashes are significant for exact and starts-with rules (`/admin/` must not
+            // match `/administrator`); only an empty path equals "/".
+            if parts.path.isEmpty { parts.path = "/" }
+            return parts.url
+        }
+        guard let saved = normalized(uri), let requested = normalized(service),
+              let savedRaw = saved.host, let requestedRaw = requested.host,
+              let savedHost = PublicSuffixList.canonicalHost(savedRaw),
+              let requestedHost = PublicSuffixList.canonicalHost(requestedRaw),
+              saved.user == nil, requested.user == nil else { return nil }
+        let explicitHTTPS = uri.lowercased().hasPrefix("https://")
+        if explicitHTTPS && requested.scheme != "https" { return nil }
+        func port(_ url: URL) -> Int? { url.port ?? (url.scheme == "https" ? 443 : url.scheme == "http" ? 80 : nil) }
+        let sameHost = LoginURIMatch(closeness: .exactHost, distance: 0, savedHost: savedHost)
+
+        switch matchType ?? .domain {
+        case .host:
+            let savedPort = saved.port ?? (!uri.contains("://") ? (requested.scheme == "http" ? 80 : 443) : port(saved))
+            return savedHost == requestedHost && savedPort == port(requested) ? sameHost : nil
+        case .domain:
+            let savedPort = saved.port ?? (!uri.contains("://") ? (requested.scheme == "http" ? 80 : 443) : port(saved))
+            guard savedPort == port(requested) else { return nil }
+            if savedHost == requestedHost { return sameHost }
+            // Never across a public suffix: both hosts must have the same registrable domain.
+            guard let base = suffixes.registrableDomain(for: savedHost),
+                  base == suffixes.registrableDomain(for: requestedHost) else { return nil }
+            // "www." names the same site as its parent for closeness (not for the base-domain check above).
+            let savedSite = savedHost.hasPrefix("www.") && savedHost.dropFirst(4).contains(".") ? String(savedHost.dropFirst(4)) : savedHost
+            if savedSite == requestedHost || "www." + requestedHost == savedHost { return sameHost }
+            let savedLabels = savedSite.split(separator: ".").count
+            let requestedLabels = requestedHost.split(separator: ".").count
+            if requestedHost.hasSuffix("." + savedSite) {
+                return LoginURIMatch(closeness: .parent, distance: requestedLabels - savedLabels, savedHost: savedHost)
+            }
+            let baseLabels = base.split(separator: ".").count
+            return LoginURIMatch(closeness: .sibling,
+                                 distance: (savedLabels - baseLabels) + (requestedLabels - baseLabels), savedHost: savedHost)
+        case .exact: return saved.absoluteString == requested.absoluteString ? sameHost : nil
+        case .startsWith:
+            // Bitwarden "starts with": after the origin checks, the whole normalized URL
+            // (path, query and fragment) must begin with the saved one.
+            return saved.scheme == requested.scheme && port(saved) == port(requested)
+                && savedHost == requestedHost && requested.absoluteString.hasPrefix(saved.absoluteString) ? sameHost : nil
+        case .regularExpression: return nil // Arbitrary regex origins are never trusted for AutoFill.
+        case .never: return nil
+        }
+    }
+}
+
+nonisolated struct CredentialIdentityRecord: Hashable, Sendable {
+    let service: String
+    let username: String
+    let recordIdentifier: String
+    var credentialId: Data? = nil
+    var userHandle: Data? = nil
+    var oneTimeCode: Bool = false
+    /// `ASCredentialIdentity.rank`: larger is listed first among identities of one service.
+    /// (Password and one-time-code identities are always origin URLs; see CredentialIdentitySync.)
+    var rank: Int = 0
+}
+
+nonisolated protocol CredentialIdentityStore: Sendable {
+    func replace(_ identities: [CredentialIdentityRecord]) async throws
+}
+
+/// QuickType identities contain a sanitized origin, not the original request URI.
+nonisolated enum CredentialSelectionPolicy {
+    static func matches(record: String, requestedRecord: String?, uris: [LoginURI], services: [String]) -> Bool {
+        // QuickType identities carry a sanitized origin, so path-scoped rules
+        // (exact/startsWith) intentionally fail here and fall back to the picker,
+        // which receives the full request URL.
+        // A QuickType fill without a request origin has nothing to bind to; refuse it.
+        if let requestedRecord, record != requestedRecord || services.isEmpty { return false }
+        return services.isEmpty || uris.contains { uri in services.contains { uri.matches(service: $0) } }
+    }
+}
+
+/// URI semantics shared by the editor, launcher and offline AutoFill extension.
+nonisolated enum LoginLink: Equatable {
+    case web, deepLink, mobileApp, rejected
+
+    /// Server and screen-sharing addresses the owner wants to launch from an item. They are
+    /// stored as deep links, open only after a confirmation that shows the full address, and
+    /// are never used for AutoFill or Safari matching (`matches(service:)` refuses them).
+    static let networkSchemes: Set<String> = ["ssh", "sftp", "vnc", "smb", "afp", "ftp", "telnet"]
+
+    static func isNetworkAddress(_ value: String) -> Bool {
+        guard let colon = value.firstIndex(of: ":") else { return false }
+        return networkSchemes.contains(value[..<colon].lowercased())
+    }
+
+    static func classify(_ value: String) -> LoginLink {
+        guard !value.isEmpty, !value.contains(where: { $0.isWhitespace || $0.isNewline }) else { return .rejected }
+        let scheme: String
+        if let colon = value.firstIndex(of: ":") {
+            let candidate = String(value[..<colon])
+            // Script, local-file and system handlers stay refused. (ssh, sftp, vnc, smb, afp, ftp
+            // and telnet are allowed as deep links; see `networkSchemes`.)
+            if ["nfs", "cifs", "applescript", "shortcuts", "x-apple.systempreferences", "file", "blob", "about", "livescript", "mocha", "jar", "view-source", "javascript", "data", "vbscript", "otpauth"].contains(candidate.lowercased()) { return .rejected }
+            let afterColon = value[value.index(after: colon)...]
+            if !afterColon.hasPrefix("//"),
+               candidate.contains(".") || candidate.lowercased() == "localhost" || afterColon.first?.isNumber == true {
+                guard let url = URL(string: "https://" + value), url.host?.isEmpty == false,
+                      url.user == nil, url.password == nil, url.port != nil else { return .rejected }
+                return .web
+            }
+            guard candidate.range(of: "^[A-Za-z][A-Za-z0-9+.-]*$", options: .regularExpression) != nil else { return .rejected }
+            scheme = candidate.lowercased()
+        } else {
+            guard let url = URL(string: "https://" + value), url.host?.isEmpty == false else { return .rejected }
+            return .web
+        }
+        guard URL(string: value) != nil else { return .rejected }
+        switch scheme {
+        case "androidapp", "iosapp": return .mobileApp
+        case "http", "https":
+            guard let url = URL(string: value), url.host?.isEmpty == false, url.user == nil, url.password == nil else { return .rejected }
+            return .web
+        default: return .deepLink
+        }
+    }
+}
+
+@MainActor
+protocol LoginLinkOpening {
+    /// Returns an inline explanation when the link cannot be opened.
+    func open(_ value: String) -> String?
+}
+
+/// Serializes teardown with the next unlock so delayed cleanup cannot revoke a
+/// newly established session. Owned by the main-actor picker, never persisted.
+@MainActor
+final class CredentialLockBarrier {
+    private var pending: Task<Void, Never>?
+
+    func schedule(_ lock: @escaping @MainActor () async -> Void) {
+        let previous = pending
+        pending = Task {
+            await previous?.value
+            await lock()
+        }
+    }
+
+    func wait() async { await pending?.value }
+}

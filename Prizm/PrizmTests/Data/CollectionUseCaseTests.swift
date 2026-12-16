@@ -144,6 +144,9 @@ final class CollectionUseCaseTests: XCTestCase {
         let orgCache   = OrgKeyCache()
         let sut        = VaultRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
                                              orgKeyCache: orgCache)
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-1", name: "Work", role: .admin)],
+                           collections: [], syncedAt: Date())
 
         let orgKeys = CryptoKeys(encryptionKey: Data(repeating: 0xCC, count: 32),
                                  macKey:        Data(repeating: 0xDD, count: 32))
@@ -180,6 +183,9 @@ final class CollectionUseCaseTests: XCTestCase {
         let orgCache   = OrgKeyCache()
         let sut        = VaultRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
                                              orgKeyCache: orgCache)
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-1", name: "Work", role: .admin)],
+                           collections: [], syncedAt: Date())
 
         let orgKeys = CryptoKeys(encryptionKey: Data(repeating: 0xAA, count: 32),
                                  macKey:        Data(repeating: 0xBB, count: 32))
@@ -211,6 +217,9 @@ final class CollectionUseCaseTests: XCTestCase {
         let orgCache   = OrgKeyCache()
         let sut        = VaultRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
                                              orgKeyCache: orgCache)
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-1", name: "Work", role: .admin)],
+                           collections: [], syncedAt: Date())
 
         let orgKeys = CryptoKeys(encryptionKey: Data(repeating: 0xAA, count: 32),
                                  macKey:        Data(repeating: 0xBB, count: 32))
@@ -230,7 +239,13 @@ final class CollectionUseCaseTests: XCTestCase {
     }
 
     func testCreateCollection_missingOrgKey_throws() async throws {
-        let sut = VaultRepositoryImpl(apiClient: MockPrizmAPIClient(), crypto: MockPrizmCryptoService())
+        let crypto = MockPrizmCryptoService()
+        await crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 1, count: 32),
+                                                 macKey: Data(repeating: 2, count: 32)))
+        let sut = VaultRepositoryImpl(apiClient: MockPrizmAPIClient(), crypto: crypto)
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-99", name: "Work", role: .owner)],
+                           collections: [], syncedAt: Date())
         // OrgKeyCache is empty — org key not present.
         await XCTAssertThrowsErrorAsync(
             try await sut.createCollection(name: "Test", organizationId: "org-99")
@@ -247,6 +262,9 @@ final class CollectionUseCaseTests: XCTestCase {
         let orgCache   = OrgKeyCache()
         let sut        = VaultRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
                                              orgKeyCache: orgCache)
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-1", name: "Work", role: .admin)],
+                           collections: [], syncedAt: Date())
 
         let orgKeys = CryptoKeys(encryptionKey: Data(repeating: 0xAA, count: 32),
                                  macKey:        Data(repeating: 0xBB, count: 32))
@@ -257,7 +275,8 @@ final class CollectionUseCaseTests: XCTestCase {
         ))
 
         let existing = OrgCollection(id: "col-1", organizationId: "org-1", name: "Old Name")
-        await sut.populate(items: [], folders: [], organizations: [],
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-1", name: "Work", role: .admin)],
                            collections: [existing], syncedAt: Date())
 
         mockAPI.renameCollectionResponse = RawCollection(
@@ -281,7 +300,8 @@ final class CollectionUseCaseTests: XCTestCase {
         let sut        = VaultRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto)
 
         let col = OrgCollection(id: "col-delete-me", organizationId: "org-1", name: "Bye")
-        await sut.populate(items: [], folders: [], organizations: [],
+        await sut.populate(items: [], folders: [],
+                           organizations: [Organization(id: "org-1", name: "Work", role: .admin)],
                            collections: [col], syncedAt: Date())
 
         try await sut.deleteCollection(id: "col-delete-me", organizationId: "org-1")

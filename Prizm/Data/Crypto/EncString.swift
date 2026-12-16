@@ -35,6 +35,8 @@ nonisolated enum EncStringError: Error, Equatable {
     case encryptionFailed
     /// Encrypted data is shorter than the required IV length (16 bytes).
     case invalidIVLength
+    /// Type-0 (AES-CBC without HMAC) ciphertext offered for a key that has a MAC part.
+    case unauthenticatedCiphertext
 }
 
 // MARK: - EncString
@@ -81,38 +83,46 @@ nonisolated struct EncString {
         self.encType = type
         let segments = dotParts[1].split(separator: "|", omittingEmptySubsequences: false)
 
+        // Each type has exactly one shape; anything else is refused rather than guessed,
+        // so a string cannot be relabelled to reach a path that skips authentication.
+        // Shapes per Bitwarden `EncString` (clients libs/common/src/key-management/crypto).
+        func field(_ index: Int) throws -> Data {
+            guard let data = Data(base64Encoded: String(segments[index])), !data.isEmpty else {
+                throw EncStringError.malformedEncString
+            }
+            return data
+        }
         switch type {
         case .aes256Cbc_B64:
-            // Format: <iv>|<ct>  (no MAC)
-            guard segments.count == 2,
-                  let iv  = Data(base64Encoded: String(segments[0])),
-                  let ct  = Data(base64Encoded: String(segments[1])) else {
+            // <iv>|<ct>, no MAC
+            guard segments.count == 2 else { throw EncStringError.malformedEncString }
+            self.iv         = try field(0)
+            self.ciphertext = try field(1)
+            self.mac        = nil
+            guard iv.count == 16, ciphertext.count % 16 == 0 else { throw EncStringError.malformedEncString }
+
+        case .aes256Cbc_HmacSha256_B64:
+            // <iv>|<ct>|<mac>
+            guard segments.count == 3 else { throw EncStringError.malformedEncString }
+            self.iv         = try field(0)
+            self.ciphertext = try field(1)
+            self.mac        = try field(2)
+            guard iv.count == 16, ciphertext.count % 16 == 0, mac?.count == 32 else {
                 throw EncStringError.malformedEncString
             }
-            self.iv         = iv
-            self.ciphertext = ct
+
+        case .rsaOaepSha1_B64:
+            // <ct> only: RSA has no IV, and type 4 carries no MAC.
+            guard segments.count == 1 else { throw EncStringError.malformedEncString }
+            self.iv         = Data()
+            self.ciphertext = try field(0)
             self.mac        = nil
 
-        case .aes256Cbc_HmacSha256_B64, .rsaOaepSha1_B64:
-            // Format: <iv>|<ct>|<mac>
-            guard segments.count == 3,
-                  let iv  = Data(base64Encoded: String(segments[0])),
-                  let ct  = Data(base64Encoded: String(segments[1])),
-                  let mac = Data(base64Encoded: String(segments[2])) else {
-                throw EncStringError.malformedEncString
-            }
-            self.iv         = iv
-            self.ciphertext = ct
-            self.mac        = mac
-
         case .rsaOaepSha256_B64:
-            // Format: <ct>  (IV not used for RSA; first segment is ciphertext)
-            guard segments.count >= 1,
-                  let ct = Data(base64Encoded: String(segments[0])) else {
-                throw EncStringError.malformedEncString
-            }
+            // <ct> only (IV not used for RSA).
+            guard segments.count == 1 else { throw EncStringError.malformedEncString }
             self.iv         = Data()
-            self.ciphertext = ct
+            self.ciphertext = try field(0)
             self.mac        = nil
         }
     }
@@ -123,6 +133,9 @@ nonisolated struct EncString {
     func toString() -> String {
         let ivB64 = iv.base64EncodedString()
         let ctB64 = ciphertext.base64EncodedString()
+        if encType == .rsaOaepSha1_B64 || encType == .rsaOaepSha256_B64 {
+            return "\(encType.rawValue).\(ctB64)"
+        }
         if let mac = mac {
             return "\(encType.rawValue).\(ivB64)|\(ctB64)|\(mac.base64EncodedString())"
         }
@@ -163,9 +176,25 @@ nonisolated struct EncString {
     /// - Throws: `EncStringError.macMismatch` if MAC verification fails.
     /// - Throws: `EncStringError.decryptionFailed` if AES decryption fails.
     func decrypt(keys: CryptoKeys) throws -> Data {
+        // 0. Downgrade defence: a server (or anyone who can alter stored ciphertext) could
+        // rewrite a type-2 string as type 0 by dropping its MAC, and AES-CBC would then be
+        // decrypted unauthenticated (padding-oracle and bit-flipping exposure). A key with a
+        // MAC part only ever produces type 2, so type 0 is refused for it, as Bitwarden's SDK
+        // does (type 0 needs a 32-byte AES-only key, which this app never holds).
+        //    RSA types (4, 6) never reach AES: they belong to the RSA path
+        //    (`PrizmCryptoServiceImpl.unwrapOrgKey`), and accepting them here would skip the MAC.
+        switch encType {
+        case .aes256Cbc_HmacSha256_B64:
+            break
+        case .aes256Cbc_B64:
+            // Only an explicitly AES-only key (no MAC part) may read type 0.
+            guard keys.macKey.isEmpty else { throw EncStringError.unauthenticatedCiphertext }
+        case .rsaOaepSha1_B64, .rsaOaepSha256_B64:
+            throw EncStringError.unsupportedEncType
+        }
         // 1. Verify MAC first (Encrypt-then-MAC per Bitwarden Security Whitepaper §4)
         if encType == .aes256Cbc_HmacSha256_B64 {
-            guard try verifyMac(keys: keys) else {
+            guard mac != nil, try verifyMac(keys: keys) else {
                 throw EncStringError.macMismatch
             }
         }

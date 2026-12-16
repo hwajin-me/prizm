@@ -21,6 +21,15 @@ final class SidebarSelectionTests: XCTestCase {
         XCTAssertEqual(hashes.count, others.count + 1)
     }
 
+    func testTemplateSelectionsAreDistinctAndNamed() {
+        let selections = ItemTemplate.allCases.map(SidebarSelection.template)
+        XCTAssertEqual(Set(selections).count, ItemTemplate.allCases.count)
+        for template in ItemTemplate.allCases {
+            XCTAssertEqual(SidebarSelection.template(template).displayName, template.title)
+            XCTAssertNotEqual(SidebarSelection.template(template), .type(.secureNote))
+        }
+    }
+
     func test_verificationCodes_displayName() {
         XCTAssertEqual(SidebarSelection.verificationCodes.displayName, "Codes")
     }

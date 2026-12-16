@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import os.log
 
@@ -5,15 +6,23 @@ import os.log
 
 /// Three-pane vault browser using `NavigationSplitView`.
 ///
-/// - Sidebar:  `SidebarView` (categories + counts)
-/// - Content:  `ItemListView` with native search and `+` button
-/// - Detail:   `ItemDetailView` with Edit / Delete buttons
+/// - Sidebar:  `SidebarView` (categories, folders, counts) with the sync footer
+/// - Content:  `ItemListView`, `VerificationCodesListView` or `TrashView`
+/// - Detail:   `ItemDetailView`, or the bulk-action pane for a multi-selection
+///
+/// Liquid Glass stays on the toolbar (navigation layer); content panes use system materials.
 struct VaultBrowserView: View {
 
+    @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var verificationTimeout = SecretDisplay.revealTimeoutSeconds
+    @State private var verificationExpiryTask: Task<Void, Never>?
+    @AppStorage(ItemListSort.defaultsKey, store: AppDefaults.store) private var sortField = ItemListSort.name
+    @AppStorage(ItemListSort.descendingKey, store: AppDefaults.store) private var sortDescending = false
+    @AppStorage(ItemListFilter.defaultsKey, store: AppDefaults.store) private var listFilter = ItemListFilter.all
     @ObservedObject var viewModel: VaultBrowserViewModel
     let faviconLoader: FaviconLoader
     let makeEditViewModel: (VaultItem) -> ItemEditViewModel
-    let makeCreateViewModel: (ItemType, String?) -> ItemEditViewModel
+    let makeCreateViewModel: (ItemType, ItemTemplate?, String?) -> ItemEditViewModel
+    var loadMetadataIcon: ((URL) async -> Data?)?
     /// Factory for creating `AttachmentAddViewModel` — injected from AppContainer to
     /// keep the Presentation layer decoupled from the Data layer (Constitution §II).
     var makeAddAttachmentViewModel: ((String) -> AttachmentAddViewModel)? = nil
@@ -23,17 +32,51 @@ struct VaultBrowserView: View {
     var makeAttachmentRowViewModel: ((String, Attachment) -> AttachmentRowViewModel)? = nil
     /// Factory for the TOTP code tracker — injected from AppContainer (Constitution §II).
     var makeCodesViewModel: (() -> TOTPCodesViewModel)? = nil
+    /// Inputs for Security Check; nil hides its screen content (previews, tests).
+    var securityCheck: SecurityCheckDependencies? = nil
+    /// Local change history; nil hides Change History's local part (password history remains).
+    var itemHistory: (any ItemHistoryRepository)? = nil
+    /// Creates the Google Authenticator import flow; nil hides it.
+    var makeAuthenticatorImport: (() -> AuthenticatorImportViewModel)? = nil
 
+    @State private var createViewModel: ItemEditViewModel?
+    @State private var showSyncIssues = false
+    @State private var issueToDiscard: PendingPasskeyIssue?
+    @State private var sharingItem: VaultItem?
+    @State private var menuCodeTask: Task<Void, Never>?
+    @State private var showCreateSend = false
     @State private var showPermanentDeleteAlert = false
     @State private var showDeleteFolderAlert = false
     @State private var folderToDelete: Folder?
     @State private var isSearchFieldFocused = false
+    @State private var bulkTrashPending: [String] = []
+    @State private var newFolderRequest = 0
+    /// Kept for the whole unlocked session so breach results survive leaving the screen. The
+    /// model clears its own findings on lock; dropping it here also frees it.
+    @State private var securityCheckModel: SecurityCheckViewModel?
+    @State private var authenticatorImport: AuthenticatorImportViewModel?
+    /// Runs after the re-prompt sheet has fully closed, so a follow-up sheet (the editor) is
+    /// never presented while the first is still animating out.
+    @State private var afterVerification: (@MainActor () -> Void)?
+    @FocusState private var listFocused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 
     private let logger = Logger(subsystem: "com.prizm", category: "UI.VaultBrowser")
 
+    // MARK: - Panes
+
+    /// Nil while read-only or when the flow is not wired, which hides or disables its entries.
+    private var importAuthenticatorAction: (() -> Void)? {
+        guard let makeAuthenticatorImport, !viewModel.isReadOnly else { return nil }
+        return { if authenticatorImport == nil { authenticatorImport = makeAuthenticatorImport() } }
+    }
+
+    /// Codes and Security Check rows carry more than a name, so their column starts wider.
+    private var usesWideListColumn: Bool {
+        viewModel.sidebarSelection == .verificationCodes || viewModel.sidebarSelection == .securityCheck
+    }
+
     /// The middle column: Trash, Verification Codes, or the regular item list.
-    /// Extracted from `body` to keep the type checker fast.
     @ViewBuilder
     private var itemListPane: some View {
         if viewModel.sidebarSelection == .trash {
@@ -51,172 +94,314 @@ struct VaultBrowserView: View {
                 faviconLoader: faviconLoader,
                 searchQuery:   viewModel.searchQuery.isEmpty ? nil : viewModel.searchQuery,
                 makeViewModel: makeCodesViewModel,
-                onCopy:        { viewModel.copy($0) }
+                onCreateLogin: viewModel.isReadOnly ? nil : {
+                    viewModel.createTemplate = nil
+                    viewModel.createItemType = .login
+                },
+                onImport:      importAuthenticatorAction,
+                collections:   viewModel.collections,
+                onCopy:        { viewModel.copy($0, label: "One-Time Code") }
             )
+        } else if viewModel.sidebarSelection == .securityCheck, !viewModel.isGlobalSearch, let securityCheck {
+            // Global search shows its results in the regular list below instead.
+            if let securityCheckModel {
+                SecurityCheckView(model: securityCheckModel,
+                                  access: SecurityCheckAccess(mode: viewModel.accessMode),
+                                  revision: viewModel.itemsRevision,
+                                  filterIDs: viewModel.searchResultIDs,
+                                  openItem: { viewModel.selectedItemIDs = [$0] })
+                    .id(ObjectIdentifier(securityCheckModel))
+            } else {
+                ProgressView()
+                    .onAppear { securityCheckModel = SecurityCheckViewModel(dependencies: securityCheck) }
+            }
         } else {
             ItemListView(
-                items:          viewModel.displayedItems,
-                selection:      $viewModel.itemSelection,
+                sections:       viewModel.listSections,
+                rowsByID:       viewModel.listRowsByID,
+                selection:      $viewModel.selectedItemIDs,
                 faviconLoader:  faviconLoader,
                 searchQuery:    viewModel.searchQuery.isEmpty ? nil : viewModel.searchQuery,
-                organizations:  viewModel.organizations,
-                onDelete:       { id in await viewModel.performSoftDelete(id: id) },
-                onToggleFavorite: { viewModel.toggleFavorite(item: $0) }
+                emptyTitle:     emptyState.title,
+                emptyMessage:   emptyState.message,
+                folders:        viewModel.folders,
+                focus:          $listFocused,
+                onMenuAction:   { action, item in performMenuAction(action, item: item) },
+                onPrimaryAction: { item in primaryAction(for: item) },
+                onBulkFavorite: { ids, favorite in Task { await viewModel.setFavorite(favorite, ids: ids) } },
+                onBulkTrash:    { ids in Task { await viewModel.moveToTrash(ids: ids) } },
+                onMoveToFolder: { ids, folderId in viewModel.moveItemsToFolder(itemIds: ids, folderId: folderId) },
+                onEscape:       { if !viewModel.searchQuery.isEmpty { clearSearch() } },
+                includeConcealed: $viewModel.includeConcealedInSearch
             )
         }
     }
 
-    /// The detail column. Extracted from `body` to keep the type checker fast.
-    private var itemDetail: some View {
-        ItemDetailView(
-            item:                           viewModel.itemSelection,
-            faviconLoader:                  faviconLoader,
-            folders:                        viewModel.folders,
-            organizations:                  viewModel.organizations,
-            onCopy:                         { viewModel.copy($0) },
-            makeEditViewModel:              makeEditViewModel,
-            makeAddAttachmentViewModel:     makeAddAttachmentViewModel,
-            makeBatchAttachmentViewModel:   makeBatchAttachmentViewModel,
-            makeAttachmentRowViewModel:     makeAttachmentRowViewModel,
-            onAttachmentsChanged:           { viewModel.refreshItemSelection() },
-            onEditSheetChanged:             { viewModel.handleEditSheetState($0) },
-            onSoftDelete:                   { id in await viewModel.performSoftDelete(id: id) },
-            onRestore:                      { id in await viewModel.performRestore(id: id) },
-            onPermanentDelete:              { id in await viewModel.performPermanentDelete(id: id) },
-            makeCodesViewModel:             makeCodesViewModel,
-            editTrigger:                    viewModel.editTrigger,
-            saveTrigger:                    viewModel.saveTrigger
-        )
+    private var emptyState: (title: String, message: String) {
+        switch viewModel.sidebarSelection {
+        case .favorites: ("No Favorites", "Items you add to Favorites appear here.")
+        case .folder: ("Empty Folder", "Drag items here or choose Move to Folder.")
+        case .collection, .organization: ("No Items", "Nothing in this collection is shared with you.")
+        case .allItems: ("No Items", "Choose New Item to add your first login.")
+        default: ("No Items", "No items in this category.")
+        }
     }
+
+    /// The detail column. Extracted from `body` to keep the type checker fast.
+    @ViewBuilder
+    private var itemDetail: some View {
+        if viewModel.selectedItemIDs.count > 1 {
+            let selected = viewModel.selectedItems
+            MultiSelectionView(
+                items: selected, folders: viewModel.folders, readOnly: viewModel.isReadOnly,
+                onFavorite: { favorite in Task { await viewModel.setFavorite(favorite, ids: selected.map(\.id)) } },
+                onMove: { folderId in
+                    viewModel.moveItemsToFolder(itemIds: selected.filter { $0.organizationId == nil }.map(\.id), folderId: folderId)
+                },
+                onTrash: { bulkTrashPending = selected.map(\.id) }
+            )
+        } else {
+            ItemDetailView(
+                item:                           viewModel.itemSelection,
+                faviconLoader:                  faviconLoader,
+                folders:                        viewModel.folders,
+                collections:                    viewModel.collections,
+                organizations:                  viewModel.organizations,
+                onCopy:                         { viewModel.copy($0, itemID: viewModel.itemSelection?.id) },
+                makeEditViewModel:              { item in
+                    let vm = makeEditViewModel(item)
+                    vm.metadataItems = viewModel.metadataItems
+                    vm.onRequestSync = { Task { await viewModel.syncNow() } }
+                    return vm
+                },
+                makeAddAttachmentViewModel:     makeAddAttachmentViewModel,
+                makeBatchAttachmentViewModel:   makeBatchAttachmentViewModel,
+                makeAttachmentRowViewModel:     makeAttachmentRowViewModel,
+                onAttachmentsChanged:           { viewModel.refreshItemSelection() },
+                onEditSheetChanged:             { viewModel.handleEditSheetState($0) },
+                onSoftDelete:                   { id in await viewModel.performSoftDelete(id: id) },
+                onRestore:                      { id in await viewModel.performRestore(id: id) },
+                makeCodesViewModel:             makeCodesViewModel,
+                verifiedItemID: viewModel.verifiedItemID,
+                onVerify: { item, then in withVerification(item, then) },
+                editTrigger:                    viewModel.editTrigger,
+                saveTrigger:                    viewModel.saveTrigger,
+                metadataItems:                  viewModel.metadataItems,
+                metadataIndex:                  viewModel.metadataIndex,
+                itemsRevision:                  viewModel.itemsRevision,
+                onSelectRelated:                { viewModel.itemSelection = $0 },
+                onMenuAction: { action, item in performMenuAction(action, item: item) },
+                loadMetadataIcon:               loadMetadataIcon,
+                onShowLocation:                 { viewModel.sidebarSelection = $0 },
+                itemHistory:                    itemHistory
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var newItemEntries: some View {
+        ForEach(ItemType.allCases) { type in
+            Button {
+                viewModel.createTemplate = nil
+                viewModel.createItemType = type
+            } label: {
+                Label(type.displayName, systemImage: type.sfSymbol).labelStyle(.titleAndIcon)
+            }
+        }
+        Divider()
+        Menu {
+            ForEach(DocumentMenu.ordered(region: DocumentMenu.currentRegion), id: \.self) { template in
+                Button { createFromTemplate(template) } label: {
+                    Label(template.title, systemImage: template.symbol).labelStyle(.titleAndIcon)
+                }
+            }
+        } label: {
+            Label("Identity Documents", systemImage: "person.text.rectangle").labelStyle(.titleAndIcon)
+        }
+        ForEach(DocumentMenu.otherTemplates, id: \.self) { template in
+            Button {
+                createFromTemplate(template)
+            } label: { Label(template.title, systemImage: template.symbol).labelStyle(.titleAndIcon) }
+        }
+    }
+
+    private func createFromTemplate(_ template: ItemTemplate) {
+        viewModel.createTemplate = template
+        // Identity documents are stored as identities so their fields map to Bitwarden's.
+        viewModel.createItemType = template.isIdentity ? .identity : .secureNote
+    }
+
+    // MARK: - Sidebar footer
+
+    /// Status text plus one borderless sync control, aligned with the sidebar rows.
+    private var sidebarFooter: some View {
+        HStack(spacing: Spacing.headerGap) {
+            SyncStatusView(label: viewModel.isSyncing ? "Syncing…" : viewModel.accessStatusLabel)
+            if viewModel.hasSyncIssues {
+                Button("Sync Issues", systemImage: "exclamationmark.triangle") { showSyncIssues = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.orange)
+                    .help("Sync Issues")
+                    .popover(isPresented: $showSyncIssues) { syncIssuesPopover }
+            }
+            Button {
+                Task { await viewModel.syncNow() }
+            } label: {
+                if viewModel.isSyncing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                }
+            }
+            .buttonStyle(.borderless)
+            .help(viewModel.isReadOnly ? "Reconnect (⌘R)" : "Sync Now (⌘R)")
+            .accessibilityLabel(viewModel.isSyncing ? "Syncing" : (viewModel.isReadOnly ? "Reconnect" : "Sync Now"))
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(!viewModel.canSync)
+        }
+        .padding(.horizontal, Spacing.sidebarHorizontal)
+        .padding(.top, Spacing.rowVertical)
+        .padding(.bottom, Spacing.sidebarStatusBottom)
+    }
+
+    private var syncIssuesPopover: some View {
+        VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
+            Text("Sync Issues").font(Typography.sectionHeader).accessibilityAddTraits(.isHeader)
+            if viewModel.failedDecryptionCount > 0 {
+                Text(viewModel.failedDecryptionCount == 1 ? "1 item could not be decrypted."
+                     : "\(viewModel.failedDecryptionCount) items could not be decrypted.")
+            }
+            if viewModel.pendingPasskeyRetry { Text("Some passkey changes need another sync.") }
+            ForEach(viewModel.pendingPasskeyIssues) { issue in
+                HStack {
+                    Text(issue.reason)
+                    Spacer()
+                    Button("Discard…", role: .destructive) { issueToDiscard = issue }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Try Again") { Task { await viewModel.syncNow() } }
+                    .disabled(!viewModel.canSync)
+            }
+        }
+        .padding()
+        .frame(width: ControlMetrics.compactSheetWidth)
+        .confirmationDialog("Discard pending passkey change?", isPresented: Binding(
+            get: { issueToDiscard != nil },
+            set: { if !$0 { issueToDiscard = nil } }
+        )) {
+            Button("Discard", role: .destructive) {
+                if let issue = issueToDiscard { Task { await viewModel.discardSyncIssue(issue.id) } }
+                issueToDiscard = nil
+            }
+            Button("Cancel", role: .cancel) { issueToDiscard = nil }
+        }
+    }
+
+    // MARK: - Body
 
     var body: some View {
         NavigationSplitView(
             sidebar: {
-                VStack(spacing: 0) {
-                    SidebarView(
-                        selection: Binding(
-                            get: { viewModel.isGlobalSearch ? nil : viewModel.sidebarSelection },
-                            set: { newValue in
-                                if let value = newValue {
-                                    Task { @MainActor in viewModel.sidebarSelection = value }
-                                }
+                SidebarView(
+                    selection: Binding(
+                        get: { viewModel.isGlobalSearch ? nil : viewModel.sidebarSelection },
+                        set: { newValue in
+                            if let value = newValue {
+                                Task { @MainActor in viewModel.sidebarSelection = value }
                             }
-                        ),
-                        itemCounts: viewModel.itemCounts,
-                        folders: viewModel.folders,
-                        organizations: viewModel.organizations,
-                        collections: viewModel.collections,
-                        onCreateFolder: { name in viewModel.createFolder(name: name) },
-                        onRenameFolder: { id, name in viewModel.renameFolder(id: id, name: name) },
-                        onDeleteFolder: { folder in
-                            folderToDelete = folder
-                            showDeleteFolderAlert = true
-                        },
-                        onDropItems: { ids, folderId in viewModel.moveItemsToFolder(itemIds: ids, folderId: folderId) },
-                        onCreateCollection: { name, orgId in viewModel.createCollection(name: name, organizationId: orgId) },
-                        onRenameCollection: { id, orgId, name in viewModel.renameCollection(id: id, organizationId: orgId, name: name) },
-                        onDeleteCollection: { id, orgId in viewModel.deleteCollection(id: id, organizationId: orgId) }
-                    )
-                    SyncStatusView(label: viewModel.syncStatusLabel)
+                        }
+                    ),
+                    itemCounts: viewModel.itemCounts,
+                    sendViewModel: viewModel,
+                    onCreateSend: { showCreateSend = true },
+                    folders: viewModel.folders,
+                    organizations: viewModel.organizations,
+                    collections: viewModel.collections,
+                    onCreateFolder: { name in viewModel.createFolder(name: name) },
+                    onRenameFolder: { id, name in viewModel.renameFolder(id: id, name: name) },
+                    onDeleteFolder: { folder in
+                        folderToDelete = folder
+                        showDeleteFolderAlert = true
+                    },
+                    onDropItems: { payloads, folderId in
+                        // A multi-row drag carries newline-separated IDs.
+                        let ids = payloads.flatMap { $0.split(separator: "\n").map(String.init) }
+                        viewModel.moveItemsToFolder(itemIds: ids, folderId: folderId)
+                    },
+                    newFolderRequest: newFolderRequest,
+                    onCreateCollection: { name, orgId in viewModel.createCollection(name: name, organizationId: orgId) },
+                    onRenameCollection: { id, orgId, name in viewModel.renameCollection(id: id, organizationId: orgId, name: name) },
+                    onDeleteCollection: { id, orgId in viewModel.deleteCollection(id: id, organizationId: orgId) }
+                )
+                // A bar, not an inset: the last rows fade out under the sync status instead of
+                // showing through its text.
+                .safeAreaBar(edge: .bottom, spacing: Spacing.none) { sidebarFooter }
+                .scrollEdgeEffectStyle(.hard, for: .bottom)
+                .searchable(text: $viewModel.searchQuery, isPresented: $isSearchFieldFocused,
+                            placement: .sidebar, prompt: "Search vault")
+                .searchSuggestions {
+                    ForEach(SearchOperators.suggestions(for: viewModel.searchQuery,
+                                                        folderNames: viewModel.folders.map(\.name))) { suggestion in
+                        Label(suggestion.title, systemImage: suggestion.symbol)
+                            .searchCompletion(suggestion.completion)
+                    }
                 }
-                .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+                .navigationSplitViewColumnWidth(min: ControlMetrics.sidebarColumnMin, ideal: ControlMetrics.sidebarColumnIdeal)
                 .toolbar {
                     ToolbarItem(placement: .automatic) {
                         SettingsLink {
-                            Image(systemName: "gearshape")
+                            Label("Settings", systemImage: "gearshape")
                         }
-                        .accessibilityLabel("Settings")
+                        .help("Settings (⌘,)")
                         .accessibilityIdentifier(AccessibilityID.Vault.settingsButton)
                     }
                 }
             },
             content: {
-                VStack(spacing: 0) {
+                VStack(spacing: Spacing.none) {
                     syncErrorBanner
+                    accessNotice
                     itemListPane
                 }
                 .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
+                    ToolbarItem(placement: .navigation) {
                         Menu {
-                            ForEach(ItemType.allCases) { type in
-                                Button {
-                                    viewModel.createItemType = type
-                                } label: {
-                                    Label(type.displayName, systemImage: type.sfSymbol)
-                                }
-                            }
+                            newItemEntries
                         } label: {
-                            Image(systemName: "plus")
+                            Label("New Item", systemImage: "plus")
                         }
-                        .help("New Item (⌘N)")
-                        .accessibilityLabel("New Item")
+                        .help("New Item (⌘N for a Login)")
                         .accessibilityIdentifier(AccessibilityID.Create.newItemButton)
                         .menuIndicator(.visible)
-                        .background {
-                            Button("") { viewModel.createItemType = .login }
-                                .keyboardShortcut("n", modifiers: .command)
-                                .frame(width: 0, height: 0)
-                                .opacity(0)
-                        }
+                        .vaultMutationControl()
+                    }
+                    ToolbarSpacer(.fixed, placement: .navigation)
+                    ToolbarItem(placement: .navigation) {
+                        Button("New Send…", systemImage: "paperplane") { showCreateSend = true }
+                            .help("New Send")
+                            .vaultMutationControl()
                     }
                 }
                 // The Verification Codes list shows name, code, countdown, and COPY on one line,
                 // so it needs a wider column than the regular item list.
                 .navigationSplitViewColumnWidth(
-                    min:   viewModel.sidebarSelection == .verificationCodes ? 360 : 220,
-                    ideal: viewModel.sidebarSelection == .verificationCodes ? 420 : 280
+                    min:   usesWideListColumn ? ControlMetrics.codesColumnMin : ControlMetrics.listColumnMin,
+                    ideal: usesWideListColumn ? ControlMetrics.codesColumnIdeal : ControlMetrics.listColumnIdeal
                 )
             },
             detail: {
                 itemDetail
-                .toolbar {
-                    if let item = viewModel.itemSelection {
-                        if item.isDeleted {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button("Restore") {
-                                    Task { await viewModel.performRestore(id: item.id) }
-                                }
-                                .accessibilityIdentifier(AccessibilityID.Trash.restoreButton)
-                            }
-                            ToolbarItem(placement: .destructiveAction) {
-                                Button("Delete Permanently", role: .destructive) {
-                                    showPermanentDeleteAlert = true
-                                }
-                                .foregroundStyle(.red)
-                                .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
-                            }
-                        } else {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    viewModel.toggleFavorite(item: item)
-                                } label: {
-                                    Image(systemName: item.isFavorite ? "star.fill" : "star")
-                                        .foregroundStyle(item.isFavorite ? .yellow : .secondary)
-                                }
-                                .help(item.isFavorite ? "Unfavorite" : "Favorite")
-                                .accessibilityLabel(item.isFavorite ? "Unfavorite" : "Favorite")
-                                .accessibilityValue(item.isFavorite ? "Favorited" : "Not favorited")
-                            }
-                            ToolbarItem(placement: .primaryAction) {
-                                Button("Edit") {
-                                    viewModel.triggerEdit()
-                                }
-                                .disabled(viewModel.editSheetOpen)
-                                .keyboardShortcut("e", modifiers: .command)
-                                .accessibilityIdentifier(AccessibilityID.Edit.editButton)
-                            }
-                        }
-                    }
-                }
-                .searchable(
-                    text: $viewModel.searchQuery,
-                    isPresented: $isSearchFieldFocused,
-                    placement: .toolbar,
-                    prompt: "Search vault"
-                )
+                .overlay(alignment: .bottom) { copyFeedback }
+                .toolbar { detailToolbar }
             }
         )
         .navigationSplitViewStyle(.balanced)
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .alert("Action Failed", isPresented: Binding(
             get:  { viewModel.actionError != nil },
             set:  { if !$0 { viewModel.actionError = nil } }
@@ -235,6 +420,19 @@ struct VaultBrowserView: View {
         } message: {
             Text("\"\(viewModel.itemSelection?.name ?? "")\" will be permanently deleted and cannot be recovered.")
         }
+        .alert(bulkTrashPending.count == 1 ? "Move to Trash?" : "Move \(bulkTrashPending.count) Items to Trash?",
+               isPresented: Binding(get: { !bulkTrashPending.isEmpty }, set: { if !$0 { bulkTrashPending = [] } })) {
+            Button("Move to Trash", role: .destructive) {
+                let ids = bulkTrashPending
+                bulkTrashPending = []
+                // One item keeps the "select the next row" behaviour of a single delete.
+                if ids.count == 1, let id = ids.first { Task { await viewModel.performSoftDelete(id: id) } }
+                else { Task { await viewModel.moveToTrash(ids: ids) } }
+            }
+            Button("Cancel", role: .cancel) { bulkTrashPending = [] }
+        } message: {
+            Text("Items in Trash can be restored until they are deleted permanently.")
+        }
         .alert("Delete Folder?", isPresented: $showDeleteFolderAlert) {
             Button("Delete Folder", role: .destructive) {
                 if let folder = folderToDelete {
@@ -245,16 +443,26 @@ struct VaultBrowserView: View {
         } message: {
             Text("Items in \"\(folderToDelete?.name ?? "")\" will not be deleted. They will become unfoldered.")
         }
+        .task { await viewModel.refreshAccessMode() }
+        .onChange(of: ItemListOptions(sort: sortField, descending: sortDescending, filter: listFilter), initial: true) { _, options in
+            viewModel.listOptions = options
+        }
         .accessibilityIdentifier(AccessibilityID.Vault.navigationSplit)
-        .toolbarBackground(.hidden, for: .windowToolbar)
         .onChange(of: viewModel.sidebarSelection) { _, newValue in
             if newValue == .trash {
                 viewModel.searchQuery = ""
             }
         }
         .onChange(of: viewModel.searchQuery) { _, newValue in
-            if newValue.isEmpty && viewModel.isGlobalSearch {
+            if newValue.isEmpty && viewModel.isGlobalSearch && !isSearchFieldFocused {
                 viewModel.deactivateGlobalSearch()
+            }
+        }
+        .onChange(of: isSearchFieldFocused) { _, focused in
+            // Leaving an empty search field returns to the category that was showing.
+            if !focused, viewModel.searchQuery.isEmpty, viewModel.isGlobalSearch {
+                viewModel.deactivateGlobalSearch()
+                listFocused = true
             }
         }
         .onChange(of: viewModel.isGlobalSearch) { _, isActive in
@@ -270,24 +478,299 @@ struct VaultBrowserView: View {
                 AccessibilityNotification.Announcement(error).post()
             }
         }
-        .background {
-            Button("") {
+        // Return focus to the list when an editor sheet closes, so arrows keep working.
+        .onChange(of: viewModel.editSheetOpen) { _, open in if !open { listFocused = true } }
+        .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in
+            viewModel.clear()
+            securityCheckModel = nil
+            authenticatorImport = nil
+            createViewModel = nil
+            sharingItem = nil
+            showCreateSend = false
+            afterVerification = nil
+            bulkTrashPending = []
+        }
+        .onChange(of: viewModel.createItemType) { _, type in
+            createViewModel = type.map { makeMetadataCreateViewModel($0) }
+            if type == nil { listFocused = true }
+        }
+        .sheet(item: $viewModel.createItemType) { _ in
+            if let createViewModel {
+                ItemEditView(
+                    viewModel: createViewModel,
+                    isPresented: Binding(
+                        get: { viewModel.createItemType != nil },
+                        set: { if !$0 { viewModel.createItemType = nil } }
+                    )
+                ).prizmWindowChrome()
+            }
+        }
+        .sheet(item: $sharingItem, onDismiss: { listFocused = true }) { item in
+            ShareItemSheet(item: item, organizations: viewModel.organizations,
+                           collections: viewModel.collections,
+                           onShare: { org, collections in
+                               try await viewModel.shareItem(item, organizationId: org, collectionIds: collections)
+                           },
+                           canWrite: { !$0.readOnly })
+            .prizmWindowChrome()
+        }
+        .sheet(isPresented: Binding(get: { authenticatorImport != nil }, set: { if !$0 { authenticatorImport = nil } }),
+               onDismiss: { listFocused = true }) {
+            if let authenticatorImport {
+                AuthenticatorImportSheet(model: authenticatorImport, items: viewModel.metadataItems,
+                                         readOnly: viewModel.isReadOnly,
+                                         canEdit: { viewModel.permissions(for: $0).blockedReason(for: .edit) == nil },
+                                         onImported: { viewModel.refreshItems(); viewModel.refreshCounts() })
+                    .prizmWindowChrome()
+            }
+        }
+        .sheet(isPresented: $showCreateSend, onDismiss: { listFocused = true }) {
+            CreateSendSheet(list: viewModel.sendList).prizmWindowChrome()
+        }
+        .onChange(of: viewModel.isReadOnly) { _, readOnly in
+            if readOnly {
+                sharingItem = nil
+                showCreateSend = false
+                viewModel.clearSends()
+            }
+        }
+        .focusedSceneValue(\.vaultMenu, VaultMenuContext(
+            item: viewModel.itemSelection,
+            permissions: viewModel.itemSelection.map { viewModel.permissions(for: $0) } ?? .full,
+            selectionCount: viewModel.selectedItemIDs.count,
+            readOnly: viewModel.isReadOnly, canShare: !viewModel.organizations.isEmpty,
+            perform: { action in if let item = viewModel.itemSelection { performMenuAction(action, item: item) } },
+            performBulk: { performBulk($0) },
+            save: { viewModel.triggerSave() }, canSave: viewModel.editSheetOpen,
+            find: {
+                // ⌘F searches the whole vault (or the open folder), like the search field.
                 viewModel.activateGlobalSearch()
                 isSearchFieldFocused = true
-            }
-            .keyboardShortcut("f", modifiers: .command)
-            .frame(width: 0, height: 0)
-            .opacity(0)
+            },
+            select: { viewModel.sidebarSelection = $0 },
+            create: { viewModel.createTemplate = nil; viewModel.createItemType = $0 },
+            template: { createFromTemplate($0) },
+            newFolder: { newFolderRequest += 1 },
+            importAuthenticator: importAuthenticatorAction))
+        .environment(\.vaultCanShare, !viewModel.organizations.isEmpty)
+        .sheet(isPresented: Binding(get: { viewModel.verificationItem != nil }, set: { if !$0 { viewModel.cancelVerification() } }),
+               onDismiss: {
+                   let action = afterVerification
+                   afterVerification = nil
+                   action?()
+                   if action == nil { listFocused = true }
+               }) {
+            MasterPasswordVerificationSheet(
+                itemName: viewModel.verificationItem?.name ?? "This item",
+                error: viewModel.verificationError,
+                busy: viewModel.verificationBusy,
+                verify: { await viewModel.verify($0) },
+                cancel: { viewModel.cancelVerification() })
+            .prizmWindowChrome()
         }
-        .sheet(item: $viewModel.createItemType) { type in
-            ItemEditView(
-                viewModel: makeCreateViewModel(type,
-                    viewModel.selectedCollectionId ?? viewModel.selectedFolderId),
-                isPresented: Binding(
-                    get: { viewModel.createItemType != nil },
-                    set: { if !$0 { viewModel.createItemType = nil } }
-                )
-            )
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            viewModel.cancelVerification()
+            verificationExpiryTask?.cancel()
+            verificationExpiryTask = Task {
+                do {
+                    if verificationTimeout == 0 { return }
+                    try await Task.sleep(for: .seconds(verificationTimeout.isFinite ? max(1, verificationTimeout) : SecretDisplay.revealTimeoutSeconds))
+                    viewModel.verifiedItemID = nil
+                } catch { /* Reactivated before the timeout: verification stays. */ }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            verificationExpiryTask?.cancel()
+        }
+        .onDisappear { menuCodeTask?.cancel(); viewModel.verifiedItemID = nil; viewModel.cancelVerification() }
+        .environment(\.vaultReadOnly, viewModel.isReadOnly)
+    }
+
+    @ToolbarContentBuilder
+    private var detailToolbar: some ToolbarContent {
+        if viewModel.selectedItemIDs.count <= 1, let item = viewModel.itemSelection {
+            let permissions = viewModel.permissions(for: item)
+            if item.isDeleted {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Restore", systemImage: "arrow.uturn.backward") {
+                        Task { await viewModel.performRestore(id: item.id) }
+                    }
+                    .disabled(!permissions.restore)
+                    .help(permissions.restore ? "Restore" : ItemPermissions.readOnlyReason)
+                    .accessibilityIdentifier(AccessibilityID.Trash.restoreButton)
+                    .vaultMutationControl()
+                }
+                ToolbarItem(placement: .destructiveAction) {
+                    Button("Delete Permanently…", systemImage: "trash", role: .destructive) {
+                        showPermanentDeleteAlert = true
+                    }
+                    .disabled(!permissions.delete)
+                    .help(permissions.delete ? "Delete Permanently" : ItemPermissions.readOnlyReason)
+                    .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
+                    .vaultMutationControl()
+                }
+            } else {
+                if item.organizationId == nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Share…", systemImage: "person.2") { sharingItem = item }
+                            .help(viewModel.organizations.isEmpty ? "Join an organization to share items" : "Share to an organization")
+                            .disabled(viewModel.organizations.isEmpty)
+                            .vaultMutationControl()
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        viewModel.toggleFavorite(item: item)
+                    } label: {
+                        Label(item.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                              systemImage: item.isFavorite ? "star.fill" : "star")
+                    }
+                    .help(item.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                    .accessibilityValue(item.isFavorite ? "Favorite" : "Not favorite")
+                    .vaultMutationControl()
+                }
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit") { performMenuAction(.edit, item: item) }
+                        .help(permissions.blockedReason(for: .edit) ?? "Edit (⌘E)")
+                        .disabled(viewModel.editSheetOpen || permissions.blockedReason(for: .edit) != nil)
+                        .accessibilityIdentifier(AccessibilityID.Edit.editButton)
+                        .vaultMutationControl()
+                }
+            }
+        }
+    }
+
+    // MARK: - Status
+
+    /// Offline and refreshing states, stated once at the top of the list.
+    @ViewBuilder
+    private var accessNotice: some View {
+        if viewModel.accessMode != .online {
+            HStack {
+                InlineNotice(message: viewModel.accessMode == .refreshing
+                             ? "Refreshing. Changes are paused until sync finishes."
+                             : "Offline. You can view and copy items; changes need a connection.")
+                Spacer()
+            }
+            .padding(.horizontal, Spacing.bannerHorizontal)
+            .padding(.vertical, Spacing.bannerVertical)
+        }
+    }
+
+    /// "Copied …" capsule. The view model also posts the VoiceOver announcement.
+    @ViewBuilder
+    private var copyFeedback: some View {
+        if let notice = viewModel.copyNotice {
+            Label(notice, systemImage: "checkmark.circle.fill")
+                .font(Typography.bannerText)
+                .padding(.horizontal, Spacing.rowHorizontal)
+                .padding(.vertical, Spacing.headerGap)
+                // Content-layer feedback: a material, not glass (glass is for the toolbar layer).
+                .background(.regularMaterial, in: .capsule)
+                .padding(.bottom, Spacing.pageMargin)
+                .transition(.opacity)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func makeMetadataCreateViewModel(_ type: ItemType) -> ItemEditViewModel {
+        let vm = makeCreateViewModel(type, viewModel.createTemplate, viewModel.selectedCollectionId ?? viewModel.selectedFolderId)
+        vm.metadataItems = viewModel.metadataItems
+        if let duplicate = viewModel.pendingDuplicate { vm.loadDuplicate(duplicate, notice: DuplicateNotice.text) }
+        return vm
+    }
+
+    private func clearSearch() {
+        if viewModel.isGlobalSearch { viewModel.deactivateGlobalSearch() } else { viewModel.searchQuery = "" }
+        isSearchFieldFocused = false
+        listFocused = true
+    }
+
+    /// Runs `action` now, or after the master password re-prompt for protected items.
+    private func withVerification(_ item: VaultItem, _ action: @escaping @MainActor () -> Void) {
+        if item.reprompt != 0, viewModel.verifiedItemID != item.id {
+            viewModel.requestVerification(item) { afterVerification = action }
+        } else {
+            action()
+        }
+    }
+
+    /// Return or double-click: edit when writable, otherwise open the website if there is one.
+    private func primaryAction(for item: VaultItem) {
+        let available = VaultMenuAction.available(item: item, readOnly: viewModel.isReadOnly)
+        // Double-click on a read-only item opens its website (or does nothing) instead of
+        // reporting a blocked edit.
+        let canEdit = viewModel.permissions(for: item).blockedReason(for: .edit) == nil
+        if available.contains(.edit), canEdit { performMenuAction(.edit, item: item) }
+        else if available.contains(.openWebsite) { performMenuAction(.openWebsite, item: item) }
+    }
+
+    private func performBulk(_ action: VaultBulkAction) {
+        let ids = Array(viewModel.selectedItemIDs)
+        guard !ids.isEmpty else { return }
+        switch action {
+        case .favorite(let favorite): Task { await viewModel.setFavorite(favorite, ids: ids) }
+        case .trash: bulkTrashPending = ids
+        }
+    }
+
+    private func performMenuAction(_ action: VaultMenuAction, item snapshot: VaultItem) {
+        // Menus and shortcuts carry the item as it was when they were built; a sync since then
+        // may have deleted it, added re-prompt or changed access. Decide on the current item.
+        guard let item = viewModel.currentItem(id: snapshot.id) else {
+            viewModel.actionError = "This item is no longer available."
+            return
+        }
+        guard VaultMenuAction.available(item: item, readOnly: viewModel.isReadOnly).contains(action) else { return }
+        // Keyboard shortcuts reach here even when the menu item is disabled-looking; say why.
+        if let reason = viewModel.permissions(for: item).blockedReason(for: action) {
+            viewModel.actionError = "\(action.rawValue) is unavailable: \(reason.lowercased())."
+            return
+        }
+        // Only secrets ask for the master password; copying a username or trashing does not.
+        if action.requiresVerification, item.reprompt != 0, viewModel.verifiedItemID != item.id {
+            withVerification(item) { performMenuAction(action, item: item) }
+            return
+        }
+        switch action {
+        case .openWebsite:
+            if case .login(let login) = item.content, let uri = login.uris.first?.uri, let url = URL(string: uri),
+               ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                NSWorkspace.shared.open(url)
+                viewModel.recordUse(item.id)
+            }
+        case .username, .password, .website:
+            if case .login(let login) = item.content {
+                let value = action == .username ? login.username : (action == .password ? login.password : login.uris.first?.uri)
+                if let value { viewModel.copy(value, label: action.copiedLabel, itemID: item.id) }
+            }
+        case .code:
+            guard let codes = makeCodesViewModel?() else { return }
+            menuCodeTask?.cancel()
+            // Cancelled when the browser goes away, so a lock never leaves a code on the clipboard.
+            menuCodeTask = Task {
+                await codes.refreshNow(items: [item])
+                guard !Task.isCancelled else { return }
+                if let value = codes.copyValue(for: item.id) {
+                    viewModel.copy(value, label: action.copiedLabel, itemID: item.id)
+                } else {
+                    viewModel.actionError = "A one-time code is not available for this item."
+                }
+            }
+        case .edit:
+            viewModel.itemSelection = item
+            viewModel.recordUse(item.id)
+            viewModel.triggerEdit()
+        case .duplicate: viewModel.duplicate(item)
+        case .favorite: viewModel.toggleFavorite(item: item)
+        case .changeIcon, .removeIcon:
+            // The detail pane's icon owns the editor, so it needs the item on screen.
+            viewModel.itemSelection = item
+            ItemIconCommands.shared.request(action == .changeIcon ? .change : .remove, itemID: item.id)
+        case .share: if item.organizationId == nil && !viewModel.organizations.isEmpty { sharingItem = item }
+        case .trash: bulkTrashPending = [item.id]
+        case .restore: Task { await viewModel.performRestore(id: item.id) }
         }
     }
 
@@ -299,8 +782,7 @@ struct VaultBrowserView: View {
             HStack {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
-                Text(message)
-                    .font(Typography.bannerText)
+                InlineNotice(message: message, isError: true)
                 Spacer()
                 Button {
                     viewModel.dismissSyncError()
@@ -316,8 +798,130 @@ struct VaultBrowserView: View {
             .padding(.horizontal, Spacing.bannerHorizontal)
             .padding(.vertical, Spacing.bannerVertical)
             .background(Color.yellow.opacity(Opacity.bannerBackground(contrast)))
-            .frame(maxHeight: 44)
+
             .accessibilityIdentifier(AccessibilityID.Vault.syncErrorBanner)
+        }
+    }
+}
+
+
+extension EnvironmentValues {
+    @Entry var vaultReadOnly = false
+    /// Set by the detail pane when the shown item sits in a read-only collection, so its
+    /// attachment, icon and passkey controls explain why they are disabled.
+    @Entry var itemEditBlockedReason: String? = nil
+}
+
+/// Keeps offline and read-only-collection write affordances consistent while leaving
+/// viewing/copying enabled.
+private struct VaultMutationControl: ViewModifier {
+    @Environment(\.vaultReadOnly) private var readOnly
+    @Environment(\.itemEditBlockedReason) private var itemReason
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let reason = readOnly ? VaultAccessError.readOnly.localizedDescription : itemReason {
+            content
+                .disabled(true)
+                .help(reason)
+                .accessibilityHint(reason)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func vaultMutationControl() -> some View { modifier(VaultMutationControl()) }
+}
+
+/// Master password re-prompt. Shows which item asked, keeps the field focused, and clears the
+/// typed password from memory as soon as it is submitted.
+private struct MasterPasswordVerificationSheet: View {
+    let itemName: String
+    let error: String?
+    let busy: Bool
+    let verify: (Data) async -> Void
+    let cancel: () -> Void
+    @State private var password = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
+            Label("Verify Master Password", systemImage: "lock")
+                .font(Typography.sectionHeader)
+                .accessibilityAddTraits(.isHeader)
+            Text("“\(itemName)” is protected. Enter your master password to continue.")
+                .font(Typography.fieldValue)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            AuthSecretInput(title: "Master password", text: $password)
+                .focused($focused)
+                .onSubmit(submit)
+                .disabled(busy)
+            if let error { InlineNotice(message: error, isError: true) }
+            HStack {
+                Spacer()
+                if busy { ProgressView().controlSize(.small).accessibilityLabel("Verifying") }
+                Button("Cancel") { password = ""; cancel() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Verify", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(password.isEmpty || busy)
+            }
+        }
+        .padding(Spacing.pageMargin)
+        .frame(width: ControlMetrics.compactSheetWidth)
+        .onAppear { focused = true }
+        .onChange(of: error) { if error != nil { focused = true } }
+        // A typed but unsubmitted password never outlives the sheet (lock, window close).
+        .onDisappear { password = "" }
+    }
+
+    private func submit() {
+        guard !password.isEmpty, !busy else { return }
+        var bytes = Data(password.utf8)
+        password = ""
+        Task {
+            defer { bytes.wipe() }
+            await verify(bytes)
+        }
+    }
+}
+
+/// Detail pane for a multi-selection: what is selected and what can be done with all of it.
+private struct MultiSelectionView: View {
+    let items: [VaultItem]
+    let folders: [Folder]
+    let readOnly: Bool
+    let onFavorite: (Bool) -> Void
+    let onMove: (String?) -> Void
+    let onTrash: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("\(items.count) Items Selected", systemImage: "square.stack")
+        } description: {
+            Text(items.prefix(5).map(\.name).joined(separator: ", ") + (items.count > 5 ? "…" : ""))
+        } actions: {
+            HStack(spacing: Spacing.headerGap) {
+                if items.contains(where: { !$0.isFavorite }) {
+                    Button("Add to Favorites", systemImage: "star") { onFavorite(true) }
+                } else {
+                    Button("Remove from Favorites", systemImage: "star.slash") { onFavorite(false) }
+                }
+                if !folders.isEmpty {
+                    Menu("Move to Folder", systemImage: "folder") {
+                        Button("No Folder") { onMove(nil) }
+                        Divider()
+                        ForEach(folders) { folder in Button(folder.name) { onMove(folder.id) } }
+                    }
+                    .fixedSize()
+                }
+                Button("Move to Trash", systemImage: "trash", role: .destructive, action: onTrash)
+            }
+            .disabled(readOnly)
+            .help(readOnly ? VaultAccessError.readOnly.localizedDescription : "")
         }
     }
 }

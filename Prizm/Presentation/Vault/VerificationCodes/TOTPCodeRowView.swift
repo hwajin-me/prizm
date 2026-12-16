@@ -30,21 +30,34 @@ struct TOTPCodeRowView: View {
     var showsCountdown: Bool = true
     let onCopy: (String) -> Void
 
+    @FocusState private var copyFocused: Bool
     @State private var isHovered = false
     @State private var showCopied = false
+    @State private var showsLargeType = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            row(at: context.date)
+        }
+    }
+
+    private func row(at date: Date) -> some View {
+        let current: TOTPCodeState
+        if case .code(let code) = state {
+            let seconds = max(0, Int(date.timeIntervalSince1970))
+            current = .code(TOTPCode(digits: code.digits, period: code.period,
+                secondsRemaining: code.period - seconds % max(1, code.period)))
+        } else { current = state }
+        return HStack(spacing: Spacing.itemRowGap) {
             if let label {
                 Text(label)
                     .font(Typography.fieldValue)
-                Spacer(minLength: 8)
+                Spacer(minLength: Spacing.headerGap)
             }
             if showsName {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
                     Text(name)
-                        // `.headline` (semibold) is what the regular item list uses for names.
-                        .font(.headline)
+                        .font(Typography.listTitle)
                         .lineLimit(1)
                         // The row identifier lives on the name, not on the container: SwiftUI
                         // propagates a container's identifier to its children and would
@@ -53,16 +66,16 @@ struct TOTPCodeRowView: View {
                     // Username under the name, styled like the regular item list.
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.callout)
+                            .font(Typography.listSubtitle)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: Spacing.headerGap)
             }
-            switch state {
+            switch current {
             case .code(let code):
-                if label == nil && !showsName { Spacer(minLength: 8) }
+                if label == nil && !showsName { Spacer(minLength: Spacing.headerGap) }
                 copyButton(for: code)
                 codeView(code)
             case .unavailable:
@@ -74,19 +87,28 @@ struct TOTPCodeRowView: View {
                     .accessibilityIdentifier(AccessibilityID.VerificationCodes.code(itemId))
             }
         }
+        .contextMenu {
+            if case .code(let code) = state {
+                Button("Copy Verification Code", systemImage: "doc.on.doc") { copy(code) }
+                Button("Show in Large Type", systemImage: "textformat.size") { showsLargeType = true }
+            }
+        }
+        .sheet(isPresented: $showsLargeType) {
+            if case .code(let code) = state { LargeTypeView(title: "One-Time Code for \(name)", value: code.digits) }
+        }
         .contentShape(Rectangle())
         .onHover { hovering in
             optionalAnimation(.easeInOut(duration: 0.15)) { isHovered = hovering }
         }
         .onTapGesture {
-            if copiesOnTap, case .code(let code) = state { copy(code) }
+            if copiesOnTap, case .code(let code) = current { copy(code) }
         }
     }
 
     // MARK: - Pieces
 
     private func codeView(_ code: TOTPCode) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Spacing.itemRowGap) {
             Text(code.grouped)
                 .font(Typography.fieldValue.monospaced())
                 // The list has no countdown ring, so the code itself warns in the last seconds:
@@ -112,7 +134,7 @@ struct TOTPCodeRowView: View {
     private func countdown(_ code: TOTPCode) -> some View {
         let expiring = code.isExpiringSoon
         let progress = Double(code.secondsRemaining) / Double(max(code.period, 1))
-        return HStack(spacing: 4) {
+        return HStack(spacing: Spacing.readOnlyField) {
             ZStack {
                 Circle()
                     .stroke(.quaternary, lineWidth: expiring ? 4 : 2)
@@ -124,7 +146,7 @@ struct TOTPCodeRowView: View {
                 Text("\(code.secondsRemaining)")
                     .font(Typography.utility.monospacedDigit().weight(expiring ? .bold : .regular))
             }
-            .frame(width: 26, height: 26)
+            .frame(width: ControlMetrics.countdownRing, height: ControlMetrics.countdownRing)
         }
         .accessibilityHidden(true) // spoken through the code element's value
     }
@@ -136,15 +158,12 @@ struct TOTPCodeRowView: View {
         Button {
             copy(code)
         } label: {
-            Text(showCopied ? "copied" : "copy")
-                .font(.headline)
-                .textCase(.uppercase)
-                // Clear (not opacity 0) so the button stays in the accessibility tree.
-                .foregroundStyle(isHovered || showCopied ? Color.accentColor : Color.clear)
-                .padding(.trailing, 4)
+            Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
+                .foregroundStyle(isHovered || copyFocused || showCopied ? Color.accentColor : Color.clear)
         }
         .buttonStyle(.plain)
-        .help("Copy verification code")
+        .focused($copyFocused)
+        .help(showCopied ? "Copied" : "Copy verification code")
         .accessibilityLabel("Copy verification code for \(name)")
         .accessibilityIdentifier(AccessibilityID.VerificationCodes.copyButton(itemId))
     }
@@ -153,7 +172,7 @@ struct TOTPCodeRowView: View {
         onCopy(code.copyValue)
         optionalAnimation(.easeInOut(duration: 0.1)) { showCopied = true }
         Task {
-            try? await Task.sleep(for: .seconds(0.8))
+            try? await Task.sleep(for: FeedbackTiming.inlineCopied)
             optionalAnimation(.easeInOut(duration: 0.1)) { showCopied = false }
         }
     }

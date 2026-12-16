@@ -9,12 +9,13 @@ import os.log
 /// Lifecycle:
 /// 1. Created with `cipherId` when the user taps "Add Attachment" for a specific vault item.
 /// 2. `selectFile()` opens `NSOpenPanel` and reads file metadata (size only) for validation.
-/// 3. On confirmation, `confirm()` reads the file bytes, uploads, and zeroes the buffer.
-/// 4. `cancel()` zeroes any buffered bytes and signals dismissal.
+/// 3. On confirmation, `confirm()` hands the file URL to the use case, which reads, encrypts
+///    and uploads it off the main actor while `uploadProgress` follows the transfer.
+/// 4. `cancel()` cancels the transfer; the Data layer removes the half-created attachment.
 ///
-/// - Security goal: raw file bytes are held in memory only between `confirm()` call and
-///   upload completion (success or failure). Both paths zero the buffer immediately after
-///   the upload call returns (Constitution §III).
+/// - Security goal: raw file bytes are held in memory only inside the Data layer for the
+///   duration of the upload, and zeroed there on success, failure and cancellation
+///   (Constitution §III).
 ///
 /// - File bytes are NOT read at selection time — they are read at the moment the user
 ///   presses Confirm, minimising how long sensitive data is resident in memory.
@@ -63,6 +64,9 @@ final class AttachmentAddViewModel: Identifiable {
 
     /// `true` while an upload is in-flight.
     private(set) var isUploading: Bool = false
+
+    /// Uploaded fraction (0...1) while `isUploading`; nil before the first report.
+    private(set) var uploadProgress: Double? = nil
 
     /// Non-nil when the file exceeds 500 MB (shown inline before confirmation).
     private(set) var sizeError: String? = nil
@@ -114,9 +118,8 @@ final class AttachmentAddViewModel: Identifiable {
 
         let (url, bytes) = results[0]
 
-        let maxBytes = 500 * 1024 * 1024
-        if bytes > maxBytes {
-            sizeError = "File exceeds the 500 MB limit (\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))."
+        if bytes > AttachmentLimits.maximumBytes {
+            sizeError = AttachmentLimits.tooLargeMessage(bytes: bytes)
             return
         }
 
@@ -137,41 +140,35 @@ final class AttachmentAddViewModel: Identifiable {
     func confirm() {
         guard let url = selectedFileURL, !isUploading else { return }
         uploadError = nil
+        uploadProgress = nil
         isUploading = true
+        let relay = ProgressRelay { [weak self] value in
+            guard let self, self.isUploading else { return }
+            self.uploadProgress = max(self.uploadProgress ?? 0, value)
+        }
 
         uploadTask = Task { [weak self] in
             guard let self else { return }
-
-            var fileData: Data
-            do {
-                fileData = try Data(contentsOf: url)
-            } catch {
-                self.uploadError = "Could not read file: \(error.localizedDescription)"
-                self.isUploading = false
-                self.uploadTask  = nil
-                return
-            }
-
             do {
                 _ = try await self.uploadUseCase.execute(
                     cipherId: self.cipherId,
                     fileName: self.fileName,
-                    data:     fileData
+                    fileURL:  url,
+                    progress: relay.handler
                 )
-                fileData.resetBytes(in: fileData.indices)
+                guard !Task.isCancelled else { return }
                 self.isDismissed = true
             } catch AttachmentError.premiumRequired {
-                fileData.resetBytes(in: fileData.indices)
                 self.uploadError = "Attachment storage requires a premium Bitwarden subscription."
             } catch is CancellationError {
-                fileData.resetBytes(in: fileData.indices)
+                // cancel() already dismissed the sheet.
             } catch {
-                fileData.resetBytes(in: fileData.indices)
+                guard !Task.isCancelled else { return }
                 self.uploadError = "Upload failed: \(error.localizedDescription)"
-                logger.error("upload failed: \(error.localizedDescription, privacy: .public)")
+                self.logger.error("upload failed")
             }
-
             self.isUploading = false
+            self.uploadProgress = nil
             self.uploadTask  = nil
         }
     }
@@ -182,6 +179,33 @@ final class AttachmentAddViewModel: Identifiable {
         uploadTask?.cancel()
         uploadTask   = nil
         isUploading  = false
+        uploadProgress = nil
         isDismissed  = true
+    }
+}
+
+// MARK: - ProgressRelay
+
+/// Forwards transfer progress from URLSession's queue to the main actor, at most once per
+/// percent, so a fast transfer cannot flood the main actor with updates.
+nonisolated final class ProgressRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = -1.0
+    private let deliver: @MainActor @Sendable (Double) -> Void
+
+    init(_ deliver: @escaping @MainActor @Sendable (Double) -> Void) {
+        self.deliver = deliver
+    }
+
+    var handler: TransferProgress {
+        { [self] value in
+            lock.lock()
+            let send = value >= 1 || value - last >= 0.01
+            if send { last = value }
+            lock.unlock()
+            guard send else { return }
+            let deliver = self.deliver
+            Task { @MainActor in deliver(value) }
+        }
     }
 }

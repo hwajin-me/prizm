@@ -16,6 +16,13 @@ final class BiometricUnlockToggleViewModelTests: XCTestCase {
         sut = BiometricUnlockToggleViewModel(authRepository: mockAuth)
     }
 
+    func testFailedToggleShowsError() async {
+        mockAuth.enableBiometricUnlockError = AuthError.biometricUnavailable
+        await sut.toggleBiometric(enabled: true)
+        XCTAssertNotNil(sut.errorMessage)
+        XCTAssertFalse(sut.isEnabled)
+    }
+
     /// Existing scenario: toggle attempt fails while the vault is locked — disables the
     /// toggle and shows the hint. Must keep passing unchanged after the extraction.
     func testToggle_vaultLocked_disablesToggleAndShowsHint() async {

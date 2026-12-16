@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // MARK: - MaskedFieldState
 
@@ -58,19 +59,32 @@ struct MaskedFieldView: View {
     /// A stable identifier for the current item; changing this resets the reveal state.
     let itemId: String
 
+    var onCopy: (() -> Void)?
+
+    @State private var peekAllowed = true
     @State private var state: MaskedFieldState
+    @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var revealTimeout = SecretDisplay.revealTimeoutSeconds
+    @AppStorage(SecretVisibility.defaultsKey, store: AppDefaults.store) private var visibleByDefault = false
+    @State private var showsLargeType = false
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(OptionKeyMonitor.self) private var optionKeyMonitor
 
-    init(label: String, value: String?, itemId: String) {
+    init(label: String, value: String?, itemId: String, onCopy: (() -> Void)? = nil) {
+        self.onCopy = onCopy
         self.label  = label
         self.value  = value
         self.itemId = itemId
-        _state = State(initialValue: MaskedFieldState(value: value ?? ""))
+        _state = State(initialValue: MaskedFieldState(value: value ?? "",
+            isRevealed: SecretVisibility.initiallyRevealed(
+                visibleByDefault: AppDefaults.store.bool(forKey: SecretVisibility.defaultsKey))))
     }
+
+    /// The state a secret returns to after navigation or the app going inactive.
+    private var defaultRevealed: Bool { SecretVisibility.initiallyRevealed(visibleByDefault: visibleByDefault) }
 
     /// Plaintext when revealed via toggle OR Option-key peek.
     private var effectiveDisplayValue: String {
-        state.displayValue(peeking: optionKeyMonitor.isOptionHeld)
+        state.displayValue(peeking: peekAllowed && optionKeyMonitor.isOptionHeld)
     }
 
     var body: some View {
@@ -78,26 +92,54 @@ struct MaskedFieldView: View {
             Text(effectiveDisplayValue)
                 .font(Typography.fieldValue.monospaced())
                 .textSelection(.enabled)
+                .onTapGesture { onCopy?() }
                 .accessibilityIdentifier(AccessibilityID.Masked.value(label))
             Button {
                 state = state.toggled()
             } label: {
                 Image(systemName: state.isRevealed ? "eye.slash" : "eye")
                     .imageScale(.medium)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AccentStyle.text)
             }
             .buttonStyle(.plain)
             .help(state.isRevealed ? "Hide" : "Reveal")
             .accessibilityLabel(state.isRevealed ? "Hide \(label)" : "Reveal \(label)")
             .accessibilityIdentifier(AccessibilityID.Masked.toggle(label))
         }
+        .task(id: state.isRevealed) {
+            guard state.isRevealed,
+                  let delay = SecretVisibility.autoHideDelay(visibleByDefault: visibleByDefault, timeout: revealTimeout)
+            else { return }
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                state.isRevealed = false
+            } catch { /* Hidden by hand or navigated away first. */ }
+        }
+        // Leaving the app hides an explicit reveal; with "show by default" it returns to shown.
+        .onChange(of: scenePhase) { _, phase in if phase != .active { state.isRevealed = defaultRevealed } }
+        .onChange(of: visibleByDefault) { _, _ in state.isRevealed = defaultRevealed }
+        .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in state.isRevealed = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in state.isRevealed = defaultRevealed }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in state.isRevealed = defaultRevealed }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in state.isRevealed = defaultRevealed }
+        .contextMenu {
+            Button(state.isRevealed ? "Hide" : "Reveal") { state = state.toggled() }
+                .accessibilityLabel(ControlLabels.action(state.isRevealed ? "Hide" : "Reveal", field: label))
+            if !(value ?? "").isEmpty {
+                Button("Show in Large Type", systemImage: "textformat.size") { showsLargeType = true }
+            }
+        }
+        .sheet(isPresented: $showsLargeType) { LargeTypeView(title: label, value: value ?? "") }
+        .onDisappear { state.isRevealed = false }
+        .onChange(of: optionKeyMonitor.isOptionHeld) { _, held in if !held { peekAllowed = true } }
         // Reset to masked whenever the parent item changes (FR-027).
         .onChange(of: itemId) { _, _ in
-            state = state.resetForNewItem(value: value ?? "")
+            peekAllowed = !optionKeyMonitor.isOptionHeld
+            state = MaskedFieldState(value: value ?? "", isRevealed: defaultRevealed)
         }
         // Keep value in sync if the item itself changes while the same itemId is reused.
         .onChange(of: value) { _, newValue in
-            state = MaskedFieldState(value: newValue ?? "", isRevealed: state.isRevealed)
+            state = MaskedFieldState(value: newValue ?? "", isRevealed: defaultRevealed)
         }
     }
 }

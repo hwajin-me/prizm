@@ -35,8 +35,9 @@ nonisolated extension CryptoKeys {
     init?(data: Data) {
         guard data.count == 64 else { return nil }
         self.init(
-            encryptionKey: data.prefix(32),
-            macKey: data.suffix(32)
+            // Copies, not slices: a slice keeps the blob alive and starts at index 32.
+            encryptionKey: Data(data.prefix(32)),
+            macKey: Data(data.suffix(32))
         )
     }
 

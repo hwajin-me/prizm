@@ -1,0 +1,6 @@
+- [x] 1 Re-encrypt cipher (incl. attachments + fido2) with org key — tests
+- [x] 2 /ciphers/{id}/share + collection assignment API
+- [ ] 3 Share sheet UI (org + collections picker), XCUITest
+  - Share sheet implemented; XCUITest remains unverified. UI-test sources are outside the assigned write scope, and local UI automation was denied Accessibility access.
+- [x] 4 Collection CRUD for managers (role-gated)
+- [x] 5 Send (text) create/list/delete; URL fragment key handling — tests

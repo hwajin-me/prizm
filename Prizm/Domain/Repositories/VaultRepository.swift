@@ -5,6 +5,12 @@ import Foundation
 /// All methods are `async` — callers must `await` them regardless of their own isolation context.
 protocol VaultRepository: AnyObject, Sendable {
 
+    /// Invalidates in-flight sync publication on lock/sign-out.
+    var sessionGeneration: UInt64 { get async }
+    func isReadOnly() async -> Bool
+    func populate(items: [VaultItem], folders: [Folder], organizations: [Organization],
+                  collections: [OrgCollection], syncedAt: Date, expectedGeneration: UInt64) async throws
+
     /// All non-deleted vault items, sorted alphabetically by name (case-insensitive).
     func allItems() async throws -> [VaultItem]
 
@@ -79,29 +85,58 @@ protocol VaultRepository: AnyObject, Sendable {
     func moveItemToFolder(itemId: String, folderId: String?) async throws
     func moveItemsToFolder(itemIds: [String], folderId: String?) async throws
 
+    /// Moves a personal item to an organization without losing preserved wire fields.
+    func shareItem(id: String, organizationId: String, collectionIds: [String]) async throws -> VaultItem
+
     // MARK: - Collection CRUD
 
     func createCollection(name: String, organizationId: String) async throws -> OrgCollection
     func renameCollection(id: String, organizationId: String, name: String) async throws -> OrgCollection
     func deleteCollection(id: String, organizationId: String) async throws
 
+    // MARK: - Bulk changes
+
+    /// Defers index rebuilds and change notifications until the matching `endBulkChanges()`,
+    /// so importing thousands of items rebuilds the lists once instead of once per item.
+    /// Calls nest; a lock ends every open bulk change.
+    func beginBulkChanges() async
+    func endBulkChanges() async
+}
+
+extension VaultRepository {
+    func beginBulkChanges() async {}
+    func endBulkChanges() async {}
 }
 
 // MARK: - Errors
 
 nonisolated enum VaultError: Error, LocalizedError {
+    case organizationKeyUnavailable(String)
+    case revisionConflict
     case vaultLocked
     case decryptionFailed(String)
     case itemNotFound(String)
+    /// Every collection that holds the item is read-only for this user.
+    case readOnlyItem
+    /// A chosen destination collection is read-only for this user.
+    case readOnlyCollection
 
     var errorDescription: String? {
         switch self {
+        case .organizationKeyUnavailable:
+            return "The organization key is unavailable. Sync your vault before making changes."
+        case .revisionConflict:
+            return "This item changed on the server. Sync your vault before saving again."
         case .vaultLocked:
             return "The vault is locked. Please unlock to continue."
         case .decryptionFailed(let detail):
             return "Decryption failed: \(detail)"
         case .itemNotFound(let id):
             return "Item not found: \(id)"
+        case .readOnlyItem:
+            return "You can view this item but not change it. Its collections are read-only for you."
+        case .readOnlyCollection:
+            return "You can't add items to a read-only collection. Choose a collection you can edit."
         }
     }
 }

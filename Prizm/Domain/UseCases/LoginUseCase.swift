@@ -3,6 +3,7 @@ import Foundation
 /// Orchestrates the full account login flow:
 /// validateServerURL → setServerEnvironment → loginWithPassword → (optional) loginWithTOTP → sync.
 protocol LoginUseCase {
+    var latestSyncResult: SyncResult? { get }
     func execute(
         serverURL: String,
         email: String,
@@ -14,4 +15,8 @@ protocol LoginUseCase {
     /// Cancels a pending TOTP challenge and clears in-memory key material held from
     /// the initial password-login step (see `AuthRepository.cancelTwoFactor`).
     func cancelTOTP()
+}
+
+extension LoginUseCase {
+    var latestSyncResult: SyncResult? { nil }
 }

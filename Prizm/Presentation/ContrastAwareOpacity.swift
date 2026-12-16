@@ -14,6 +14,11 @@ enum Opacity {
         contrast == .increased ? 0.5 : 0.35
     }
 
+    /// Keeps organization badges distinguishable when Increase Contrast is enabled.
+    static func organizationBadge(_ contrast: ColorSchemeContrast) -> Double {
+        contrast == .increased ? 0.3 : 0.12
+    }
+
     static func cardBorder(_ contrast: ColorSchemeContrast) -> Double {
         contrast == .increased ? 0.2 : 0.12
     }

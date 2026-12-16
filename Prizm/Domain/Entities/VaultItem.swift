@@ -25,6 +25,9 @@ nonisolated struct VaultItem: Identifiable, Equatable, Hashable {
     /// The collections this item is assigned to within its organization.
     /// Empty (`[]`) for personal items and org items not assigned to any collection.
     let collectionIds: [String]
+    /// Permissions the server computed for this user. Unrestricted for personal items and
+    /// for servers that do not send them; see `canEdit(in:)` and `canViewPassword(in:)`.
+    let access: ItemAccess
 
     /// Custom memberwise init with `reprompt` defaulted to 0, `attachments` defaulted to `[]`,
     /// `organizationId` defaulted to nil, and `collectionIds` defaulted to `[]` so existing
@@ -36,7 +39,8 @@ nonisolated struct VaultItem: Identifiable, Equatable, Hashable {
         attachments: [Attachment] = [],
         folderId: String? = nil,
         organizationId: String? = nil,
-        collectionIds: [String] = []
+        collectionIds: [String] = [],
+        access: ItemAccess = .unrestricted
     ) {
         self.id = id
         self.folderId = folderId
@@ -50,6 +54,81 @@ nonisolated struct VaultItem: Identifiable, Equatable, Hashable {
         self.attachments = attachments
         self.organizationId = organizationId
         self.collectionIds = collectionIds
+        self.access = access
+    }
+
+    /// Copies the item with local metadata changes. Every other field, including the
+    /// opaque update context and permissions, is carried over unchanged.
+    func with(isDeleted: Bool? = nil, isFavorite: Bool? = nil, folderId: String?? = nil,
+              attachments: [Attachment]? = nil, collectionIds: [String]? = nil) -> VaultItem {
+        VaultItem(id: id, name: name, isFavorite: isFavorite ?? self.isFavorite,
+                  isDeleted: isDeleted ?? self.isDeleted, creationDate: creationDate,
+                  revisionDate: revisionDate, content: content, reprompt: reprompt,
+                  attachments: attachments ?? self.attachments, folderId: folderId ?? self.folderId,
+                  organizationId: organizationId, collectionIds: collectionIds ?? self.collectionIds,
+                  access: access)
+    }
+}
+
+/// Server-computed permissions for an organization item (Bitwarden `edit`, `viewPassword`,
+/// `permissions.delete`, `permissions.restore`). Nil means the server did not say.
+nonisolated struct ItemAccess: Equatable, Hashable, Sendable {
+    var edit: Bool? = nil
+    var viewPassword: Bool? = nil
+    var delete: Bool? = nil
+    var restore: Bool? = nil
+
+    static let unrestricted = ItemAccess()
+}
+
+nonisolated extension VaultItem {
+    /// Bitwarden semantics: access is the most permissive of the collections that grant it.
+    /// The server's own flag wins; without it an item is read-only only when every one of its
+    /// collections is known and read-only. Unknown membership defers to the server.
+    func canEdit(in collections: [OrgCollection]) -> Bool {
+        guard organizationId != nil else { return true }
+        if let edit = access.edit { return edit }
+        return !restricted(by: collections, \.readOnly)
+    }
+
+    /// Whether passwords, hidden fields, TOTP seeds and passkey details may be shown or copied.
+    /// The value stays in memory either way: autofill and saving still need it.
+    func canViewPassword(in collections: [OrgCollection]) -> Bool {
+        guard organizationId != nil else { return true }
+        if let view = access.viewPassword { return view }
+        return !restricted(by: collections, \.hidePasswords)
+    }
+
+    func canDelete(in collections: [OrgCollection]) -> Bool {
+        guard organizationId != nil else { return true }
+        return access.delete ?? canEdit(in: collections)
+    }
+
+    func canRestore(in collections: [OrgCollection]) -> Bool {
+        guard organizationId != nil else { return true }
+        return access.restore ?? canEdit(in: collections)
+    }
+
+    private func restricted(by collections: [OrgCollection], _ flag: KeyPath<OrgCollection, Bool>) -> Bool {
+        guard !collectionIds.isEmpty else { return false }
+        let known = collectionIds.compactMap { id in collections.first { $0.id == id } }
+        return known.count == collectionIds.count && known.allSatisfy { $0[keyPath: flag] }
+    }
+}
+
+/// Data-owned immutable state. The domain deliberately exposes no wire fields or key material.
+nonisolated protocol CipherPreservedState: AnyObject, Sendable {}
+
+/// An opaque lifetime-bound handle, rather than a global cache or decrypted private key.
+nonisolated struct CipherUpdateContext: Hashable, Sendable {
+    let state: any CipherPreservedState
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        ObjectIdentifier(lhs.state) == ObjectIdentifier(rhs.state)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(state))
     }
 }
 
@@ -67,6 +146,8 @@ nonisolated enum ItemContent: Equatable, Hashable {
 // MARK: - Login
 
 nonisolated struct LoginContent: Equatable, Hashable {
+    /// Kept with content so attachment/trash/collection projections retain edit state.
+    var updateContext: CipherUpdateContext? = nil
     let username: String?
     let password: String?
     let uris: [LoginURI]
@@ -75,11 +156,50 @@ nonisolated struct LoginContent: Equatable, Hashable {
     let totp: String?
     let notes: String?
     let customFields: [CustomField]
+    let hasUsableOneTimeCode: Bool
+    let passkeys: [PasskeySummary]
+    /// Previous passwords (and changed hidden fields, as "name: value"), newest first.
+    /// Display only: saving keeps the server's encrypted history, never this copy.
+    /// Subject to `canViewPassword(in:)` like the password itself.
+    var passwordHistory: [PasswordHistoryEntry] = []
+
+    init(username: String?, password: String?, uris: [LoginURI], totp: String?,
+         notes: String?, customFields: [CustomField], passkeys: [PasskeySummary] = [], hasUsableOneTimeCode: Bool? = nil) {
+        self.username = username.flatMap { $0.isEmpty ? nil : $0 }
+        self.password = password.flatMap { $0.isEmpty ? nil : $0 }
+        self.uris = uris
+        self.totp = totp
+        self.notes = notes
+        self.customFields = customFields
+        self.hasUsableOneTimeCode = hasUsableOneTimeCode ?? (totp.flatMap { try? TOTPSeedParser.parse($0) } != nil)
+        self.passkeys = passkeys
+    }
+}
+
+nonisolated struct PasswordHistoryEntry: Equatable, Hashable, Sendable {
+    let password: String
+    let lastUsedDate: Date
+}
+
+nonisolated struct PasskeySummary: Equatable, Hashable {
+    let rpId: String?
+    let userName: String?
+    let creationDate: Date?
+    var credentialId: Data? = nil
+    var userHandle: Data? = nil
 }
 
 nonisolated struct LoginURI: Equatable, Hashable {
     let uri: String
     let matchType: URIMatchType?
+    /// Original array position; identifies the encrypted checksum through reorder/delete edits.
+    let sourceIndex: Int?
+
+    init(uri: String, matchType: URIMatchType?, sourceIndex: Int? = nil) {
+        self.uri = uri
+        self.matchType = matchType
+        self.sourceIndex = sourceIndex
+    }
 }
 
 /// URI-matching strategy used when auto-filling (stored per URI, not used in v1 display).
@@ -95,6 +215,8 @@ nonisolated enum URIMatchType: Int, Equatable, Hashable {
 // MARK: - Card
 
 nonisolated struct CardContent: Equatable, Hashable {
+    /// Kept with content so attachment/trash/collection projections retain edit state.
+    var updateContext: CipherUpdateContext? = nil
     let cardholderName: String?
     let brand: String?
     let number: String?
@@ -108,6 +230,8 @@ nonisolated struct CardContent: Equatable, Hashable {
 // MARK: - Identity
 
 nonisolated struct IdentityContent: Equatable, Hashable {
+    /// Kept with content so attachment/trash/collection projections retain edit state.
+    var updateContext: CipherUpdateContext? = nil
     let title: String?
     let firstName: String?
     let middleName: String?
@@ -133,6 +257,8 @@ nonisolated struct IdentityContent: Equatable, Hashable {
 // MARK: - Secure Note
 
 nonisolated struct SecureNoteContent: Equatable, Hashable {
+    /// Kept with content so attachment/trash/collection projections retain edit state.
+    var updateContext: CipherUpdateContext? = nil
     let notes: String?
     let customFields: [CustomField]
 }
@@ -140,6 +266,8 @@ nonisolated struct SecureNoteContent: Equatable, Hashable {
 // MARK: - SSH Key
 
 nonisolated struct SSHKeyContent: Equatable, Hashable {
+    /// Kept with content so attachment/trash/collection projections retain edit state.
+    var updateContext: CipherUpdateContext? = nil
     let privateKey: String?
     let publicKey: String?
     let keyFingerprint: String?
@@ -153,5 +281,28 @@ nonisolated extension VaultItem {
     var hasTOTPSeed: Bool {
         guard case .login(let login) = content, let seed = login.totp else { return false }
         return !seed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+nonisolated extension ItemContent {
+    var updateContext: CipherUpdateContext? {
+        get {
+            switch self {
+            case .login(let c): c.updateContext
+            case .card(let c): c.updateContext
+            case .identity(let c): c.updateContext
+            case .secureNote(let c): c.updateContext
+            case .sshKey(let c): c.updateContext
+            }
+        }
+        set {
+            switch self {
+            case .login(var c): c.updateContext = newValue; self = .login(c)
+            case .card(var c): c.updateContext = newValue; self = .card(c)
+            case .identity(var c): c.updateContext = newValue; self = .identity(c)
+            case .secureNote(var c): c.updateContext = newValue; self = .secureNote(c)
+            case .sshKey(var c): c.updateContext = newValue; self = .sshKey(c)
+            }
+        }
     }
 }

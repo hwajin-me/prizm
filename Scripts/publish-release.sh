@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# Release Prizm from this Mac: sign, notarize, push main, create the GitHub release
+# and update the Homebrew cask. Nothing is signed in CI and no secret leaves the Mac:
+# the certificate and notary password stay in the login keychain, the profiles in
+# ~/Library/Application Support/PrizmRelease.
+#
+# Usage: Scripts/publish-release.sh
+#   REUSE_ZIP=1     publish the existing dist/Prizm-<version>.zip instead of building
+#   DRAFT=1         create a draft; the cask is then left unchanged
+#   NOTES_FILE=<f>  release notes (otherwise GitHub generates them)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. Scripts/team-id.sh
+export TEAM_ID
+REPO=hwajin-me/prizm   # explicit: gh would otherwise pick the upstream of this fork
+fail() { echo "✗ $*" >&2; exit 1; }
+
+[ "$(git branch --show-current)" = main ] || fail "Switch to main first."
+[ -z "$(git status --porcelain)" ] || fail "Commit or discard local changes first."
+[[ "$(git remote get-url origin)" == *"$REPO"* ]] || fail "origin is not $REPO."
+gh auth status >/dev/null 2>&1 || fail "Sign in first: gh auth login"
+git fetch -q origin main
+git merge-base --is-ancestor origin/main HEAD || fail "origin/main has commits that are not here. Merge them first."
+Scripts/check-private-info.sh origin/main
+
+VERSION=$(grep -oE 'MARKETING_VERSION = [^;]+' Prizm/Prizm.xcodeproj/project.pbxproj | sort -u | sed 's/.*= //')
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "MARKETING_VERSION must be one MAJOR.MINOR.PATCH for all targets (found: $VERSION)."
+TAG="v$VERSION"
+[ -z "$(git ls-remote --tags origin "refs/tags/$TAG")" ] || fail "$TAG already exists. Raise MARKETING_VERSION."
+
+ZIP="dist/Prizm-$VERSION.zip"
+COMMIT_MARK="$ZIP.commit"   # written by release.sh: source tree the zip was built from
+[ "${REUSE_ZIP:-0}" = 1 ] || env -u SIGN_ONLY Scripts/release.sh
+[ -f "$ZIP" ] || fail "$ZIP is missing."
+# Compare file contents, not commit IDs: rewriting commit authors must not force a rebuild.
+[ -f "$COMMIT_MARK" ] && [ "$(cat "$COMMIT_MARK")" = "$(git rev-parse 'HEAD^{tree}')" ] ||
+    fail "$ZIP was not built from the current sources. Run without REUSE_ZIP."
+
+echo "▸ Checking the notarized app…"
+CHECK=$(mktemp -d); trap 'rm -rf "$CHECK"' EXIT
+ditto -x -k "$ZIP" "$CHECK"
+APP="$CHECK/Prizm.app"
+codesign --verify --deep --strict -R="anchor apple generic and identifier \"us.myong.prizm\" and certificate leaf[subject.OU] = \"$TEAM_ID\"" "$APP" || fail "Signature check failed."
+xcrun stapler validate -q "$APP" || fail "No notarization ticket is stapled."
+spctl --assess --type execute "$APP" || fail "Gatekeeper rejects the app."
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION" ] || fail "The zip holds another version."
+SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
+
+echo "▸ Pushing main and creating $TAG…"
+git push origin HEAD:main
+ARGS=(--repo "$REPO" --target "$(git rev-parse HEAD)" --title "Prizm $VERSION")
+if [ -n "${NOTES_FILE:-}" ]; then ARGS+=(--notes-file "$NOTES_FILE"); else ARGS+=(--generate-notes); fi
+[ "${DRAFT:-0}" != 1 ] || ARGS+=(--draft)
+gh release create "$TAG" "$ZIP" "${ARGS[@]}"
+if [ "${DRAFT:-0}" = 1 ]; then
+    echo "✓ Draft created. After publishing it: Scripts/update-cask.sh $VERSION $SHA, then commit and push."
+    exit 0
+fi
+
+# Only now can Homebrew download the file, so the cask changes last.
+Scripts/update-cask.sh "$VERSION" "$SHA"
+if ! git diff --quiet -- Casks/prizm.rb; then
+    git commit -q -m "chore: update Homebrew cask to $VERSION" -- Casks/prizm.rb
+    git push origin HEAD:main
+fi
+echo "✓ Released Prizm $VERSION."

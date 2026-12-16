@@ -34,11 +34,27 @@ struct IdentityDetailView: View {
         identity.postalCode != nil || identity.country != nil
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private var visibleCustomFields: [CustomField] {
+        CustomFieldsSection.visibleFields(identity.customFields)
+    }
 
+    private var mapsURL: URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "maps.apple.com"
+        components.path = "/"
+        components.queryItems = [URLQueryItem(name: "q", value: identity.formattedAddress)]
+        return components.url
+    }
+
+    var body: some View {
+        Group {
+
+                if let template = item.template {
+                    TemplateDetailSection(template: template, fields: identity.customFields, itemID: item.id, onCopy: onCopy)
+                }
                 if hasPersonalInfo {
-                    DetailSectionCard("Personal Info") {
+                    NativeDetailSection("Name") {
                         fieldRows([
                             ("Title",       identity.title),
                             ("First Name",  identity.firstName),
@@ -50,7 +66,7 @@ struct IdentityDetailView: View {
                 }
 
                 if hasIDNumbers {
-                    DetailSectionCard("ID Numbers") {
+                    NativeDetailSection("Identification") {
                         fieldRows([
                             ("SSN",             identity.ssn),
                             ("Passport Number", identity.passportNumber),
@@ -60,7 +76,7 @@ struct IdentityDetailView: View {
                 }
 
                 if hasContact {
-                    DetailSectionCard("Contact") {
+                    NativeDetailSection("Contact") {
                         fieldRows([
                             ("Email",    identity.email),
                             ("Phone",    identity.phone),
@@ -70,7 +86,8 @@ struct IdentityDetailView: View {
                 }
 
                 if hasAddress {
-                    DetailSectionCard("Address") {
+                    NativeDetailSection("Address") {
+                        FieldRowView(label: "Formatted Address", value: identity.formattedAddress, itemId: item.id, isMultiLine: true, url: mapsURL, onCopy: onCopy)
                         fieldRows([
                             ("Address 1",    identity.address1),
                             ("Address 2",    identity.address2),
@@ -84,14 +101,14 @@ struct IdentityDetailView: View {
                 }
 
                 if let notes = identity.notes, !notes.isEmpty {
-                    DetailSectionCard("Notes") {
-                        FieldRowView(label: "", value: notes, itemId: item.id, isMultiLine: true, onCopy: onCopy)
+                    NativeDetailSection("Notes") {
+                        FieldRowView(label: "Notes", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }
 
-                if !identity.customFields.isEmpty {
-                    DetailSectionCard("Custom Fields") {
-                        CustomFieldsSection(fields: identity.customFields, itemId: item.id, onCopy: onCopy)
+                if !visibleCustomFields.isEmpty {
+                    NativeDetailSection("Custom Fields") {
+                        CustomFieldsSection(fields: visibleCustomFields, itemId: item.id, content: item.content, onCopy: onCopy)
                     }
                 }
             }
@@ -106,8 +123,12 @@ struct IdentityDetailView: View {
         let present = pairs.filter { $0.1 != nil }
         ForEach(present.indices, id: \.self) { index in
             let (label, value) = present[index]
-            if index > 0 { Divider() }
-            FieldRowView(label: label, value: value!, itemId: item.id, onCopy: onCopy)
+            if label == "Phone", let raw = value {
+                FieldRowView(label: label, value: PhoneDisplay.text(raw), itemId: item.id,
+                             url: PhoneDisplay.telURL(raw), onCopy: { _ in onCopy(raw) })
+            } else {
+                FieldRowView(label: label, value: value!, itemId: item.id, isMasked: ["SSN", "Passport Number", "License Number"].contains(label), onCopy: onCopy)
+            }
         }
     }
 }

@@ -1,0 +1,263 @@
+import Foundation
+
+/// An explicit allowlist; never accept arbitrary UserDefaults or account dictionaries.
+nonisolated struct AppSettings: Codable, Equatable, Sendable {
+    enum Appearance: String, Codable, CaseIterable, Sendable {
+        case system, light, dark
+    }
+    var serverURL: String = ""
+    var accountEmail: String = ""
+    var apiURL: String = ""
+    var identityURL: String = ""
+    var iconsURL: String = ""
+    var appearance: Appearance = .system
+
+    var biometricUnlockPreferred: Bool = false
+    var pwgenMode: String = "password"
+    var pwgenLength: Int = 16
+    var pwgenIncludeUppercase: Bool = true
+    var pwgenIncludeLowercase: Bool = true
+    var pwgenIncludeDigits: Bool = true
+    var pwgenIncludeSymbols: Bool = true
+    var pwgenAvoidAmbiguous: Bool = false
+    var pwgenWordCount: Int = 6
+    var pwgenSeparator: String = "-"
+    var pwgenCapitalize: Bool = false
+    var pwgenIncludeNumber: Bool = false
+    var schemaVersion: Int = 2
+    var hideDockIcon: Bool = false
+    var hideMenuBarIcon: Bool = false
+    var launchAtLogin: Bool = false
+    var revealTimeout: Double = 30
+    var lockTimeout: Double = 300
+    var syncInterval: Double = 300
+    /// "Passwords and secrets: Always shown". Re-prompt items stay hidden regardless.
+    var revealSecretsByDefault: Bool = false
+    /// Check GitHub releases once a day.
+    var automaticUpdateChecks: Bool = true
+    /// Global Quick Access shortcut (Carbon virtual key code and modifier mask).
+    var quickAccessShortcutEnabled: Bool = true
+    var quickAccessKeyCode: Int = HotKeyShortcut.defaultShortcut.keyCode
+    var quickAccessModifiers: Int = HotKeyShortcut.defaultShortcut.modifiers
+    /// Clear a copied secret from the clipboard after `clipboardClearSeconds`, and on lock,
+    /// sign-out and quit. Off leaves it for other apps to read until something else is copied.
+    var clearClipboardAutomatically: Bool = true
+    var clipboardClearSeconds: Double = 30
+    /// Vault list sort and filter (raw values of the Presentation enums ItemListSort and
+    /// ItemListFilter; an unknown value falls back to the default where it is read).
+    var vaultSortField: String = "name"
+    var vaultSortDescending: Bool = false
+    var vaultListFilter: String = "all"
+    /// Keep local change history of edited items.
+    var itemHistoryEnabled: Bool = true
+    /// Custom fields that drive Sign in with, Icon, Related Items, item types and expiry.
+    var fieldIntegrations = FieldIntegrationSettings()
+    /// AutoFill: how logins for a site are ordered.
+    var loginOrder: LoginOrder = .bestMatch
+    /// Settings > Appearance (raw values of the Presentation enums InterfaceSize, ListDensity
+    /// and AppTheme). The defaults look exactly like Prizm before these settings existed.
+    var interfaceSize: String = "default"
+    var listDensity: String = "default"
+    var theme: String = "system"
+
+    init(serverURL: String = "", accountEmail: String = "", apiURL: String = "", identityURL: String = "", iconsURL: String = "", appearance: Appearance = .system) {
+        self.serverURL = serverURL; self.accountEmail = accountEmail
+        self.apiURL = apiURL; self.identityURL = identityURL; self.iconsURL = iconsURL; self.appearance = appearance
+    }
+    enum CodingKeys: String, CodingKey { case biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        biometricUnlockPreferred = try c.decodeIfPresent(Bool.self, forKey: .biometricUnlockPreferred) ?? biometricUnlockPreferred
+        pwgenMode = try c.decodeIfPresent(String.self, forKey: .pwgenMode) ?? pwgenMode
+        pwgenLength = try c.decodeIfPresent(Int.self, forKey: .pwgenLength) ?? pwgenLength
+        pwgenIncludeUppercase = try c.decodeIfPresent(Bool.self, forKey: .pwgenIncludeUppercase) ?? pwgenIncludeUppercase
+        pwgenIncludeLowercase = try c.decodeIfPresent(Bool.self, forKey: .pwgenIncludeLowercase) ?? pwgenIncludeLowercase
+        pwgenIncludeDigits = try c.decodeIfPresent(Bool.self, forKey: .pwgenIncludeDigits) ?? pwgenIncludeDigits
+        pwgenIncludeSymbols = try c.decodeIfPresent(Bool.self, forKey: .pwgenIncludeSymbols) ?? pwgenIncludeSymbols
+        pwgenAvoidAmbiguous = try c.decodeIfPresent(Bool.self, forKey: .pwgenAvoidAmbiguous) ?? pwgenAvoidAmbiguous
+        pwgenWordCount = try c.decodeIfPresent(Int.self, forKey: .pwgenWordCount) ?? pwgenWordCount
+        pwgenSeparator = try c.decodeIfPresent(String.self, forKey: .pwgenSeparator) ?? pwgenSeparator
+        pwgenCapitalize = try c.decodeIfPresent(Bool.self, forKey: .pwgenCapitalize) ?? pwgenCapitalize
+        pwgenIncludeNumber = try c.decodeIfPresent(Bool.self, forKey: .pwgenIncludeNumber) ?? pwgenIncludeNumber
+
+        serverURL = try c.decodeIfPresent(String.self, forKey: .serverURL) ?? serverURL
+        accountEmail = try c.decodeIfPresent(String.self, forKey: .accountEmail) ?? accountEmail
+        apiURL = try c.decodeIfPresent(String.self, forKey: .apiURL) ?? apiURL
+        identityURL = try c.decodeIfPresent(String.self, forKey: .identityURL) ?? identityURL
+        iconsURL = try c.decodeIfPresent(String.self, forKey: .iconsURL) ?? iconsURL
+        appearance = Appearance(rawValue: try c.decodeIfPresent(String.self, forKey: .appearance) ?? "system") ?? .system
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? schemaVersion
+        hideDockIcon = try c.decodeIfPresent(Bool.self, forKey: .hideDockIcon) ?? hideDockIcon
+        hideMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? hideMenuBarIcon
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? launchAtLogin
+        revealTimeout = try c.decodeIfPresent(Double.self, forKey: .revealTimeout) ?? revealTimeout
+        lockTimeout = try c.decodeIfPresent(Double.self, forKey: .lockTimeout) ?? lockTimeout
+        syncInterval = try c.decodeIfPresent(Double.self, forKey: .syncInterval) ?? syncInterval
+        // Fields added after schema 2 shipped: absent in older payloads, so tolerated.
+        revealSecretsByDefault = try c.decodeIfPresent(Bool.self, forKey: .revealSecretsByDefault) ?? revealSecretsByDefault
+        automaticUpdateChecks = try c.decodeIfPresent(Bool.self, forKey: .automaticUpdateChecks) ?? automaticUpdateChecks
+        quickAccessShortcutEnabled = try c.decodeIfPresent(Bool.self, forKey: .quickAccessShortcutEnabled) ?? quickAccessShortcutEnabled
+        quickAccessKeyCode = try c.decodeIfPresent(Int.self, forKey: .quickAccessKeyCode) ?? quickAccessKeyCode
+        quickAccessModifiers = try c.decodeIfPresent(Int.self, forKey: .quickAccessModifiers) ?? quickAccessModifiers
+        clearClipboardAutomatically = try c.decodeIfPresent(Bool.self, forKey: .clearClipboardAutomatically) ?? clearClipboardAutomatically
+        clipboardClearSeconds = try c.decodeIfPresent(Double.self, forKey: .clipboardClearSeconds) ?? clipboardClearSeconds
+        // An option a newer Mac added falls back to the default instead of rejecting the payload.
+        if let value = try c.decodeIfPresent(String.self, forKey: .vaultSortField), Self.sortFieldOptions.contains(value) {
+            vaultSortField = value
+        }
+        vaultSortDescending = try c.decodeIfPresent(Bool.self, forKey: .vaultSortDescending) ?? vaultSortDescending
+        if let value = try c.decodeIfPresent(String.self, forKey: .vaultListFilter), Self.listFilterOptions.contains(value) {
+            vaultListFilter = value
+        }
+        itemHistoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .itemHistoryEnabled) ?? itemHistoryEnabled
+        fieldIntegrations = try c.decodeIfPresent(FieldIntegrationSettings.self, forKey: .fieldIntegrations) ?? fieldIntegrations
+        loginOrder = LoginOrder(storedValue: try c.decodeIfPresent(String.self, forKey: .loginOrder))
+        // Unknown values (a newer Mac, a damaged record) fall back to the default look.
+        if let value = try c.decodeIfPresent(String.self, forKey: .interfaceSize), Self.interfaceSizeOptions.contains(value) {
+            interfaceSize = value
+        }
+        if let value = try c.decodeIfPresent(String.self, forKey: .listDensity), Self.listDensityOptions.contains(value) {
+            listDensity = value
+        }
+        if let value = try c.decodeIfPresent(String.self, forKey: .theme), Self.themeOptions.contains(value) {
+            theme = value
+        }
+    }
+
+    /// Sort and filter names are short ASCII identifiers, never free text.
+    static func isOptionName(_ value: String) -> Bool {
+        (1...32).contains(value.count) && value.unicodeScalars.allSatisfy { $0.isASCII && CharacterSet.alphanumerics.contains($0) }
+    }
+
+    /// The only values the synced sort and filter fields may hold (`ItemListSort` and
+    /// `ItemListFilter` raw values). A closed list, so these fields can never carry an item
+    /// name or search text to iCloud; a test keeps it in step with the Presentation enums.
+    static let sortFieldOptions: Set<String> = ["name", "modified", "created"]
+    static let listFilterOptions: Set<String> = ["all", "oneTimeCode", "passkey", "attachments", "shared", "reprompt"]
+    /// Closed lists for Settings > Appearance, kept in step with `InterfaceSize`, `ListDensity`
+    /// and `AppTheme` by a test.
+    static let interfaceSizeOptions: Set<String> = ["small", "default", "large", "extraLarge"]
+    static let listDensityOptions: Set<String> = ["compact", "default", "comfortable"]
+    static let themeOptions: Set<String> = ["system", "graphite", "blue", "indigo", "green", "orange", "rose"]
+
+    var quickAccessShortcut: HotKeyShortcut {
+        get { HotKeyShortcut(keyCode: quickAccessKeyCode, modifiers: quickAccessModifiers) }
+        set { quickAccessKeyCode = newValue.keyCode; quickAccessModifiers = newValue.modifiers }
+    }
+
+    func validate() throws {
+        guard revealTimeout.isFinite, lockTimeout.isFinite, syncInterval.isFinite,
+              revealTimeout >= 0, lockTimeout >= 0, syncInterval >= 0,
+              (5...128).contains(pwgenLength), (3...20).contains(pwgenWordCount),
+              quickAccessShortcut.isValid,
+              clipboardClearSeconds.isFinite, clipboardClearSeconds > 0,
+              Self.sortFieldOptions.contains(vaultSortField), Self.listFilterOptions.contains(vaultListFilter),
+              Self.interfaceSizeOptions.contains(interfaceSize), Self.listDensityOptions.contains(listDensity),
+              Self.themeOptions.contains(theme),
+              ["password", "passphrase"].contains(pwgenMode) else { throw SettingsSyncError.invalidRemoteSettings }
+        try fieldIntegrations.validate()
+        for value in [serverURL, apiURL, identityURL, iconsURL] where !value.isEmpty {
+            guard let url = URL(string: value), url.scheme?.lowercased() == "https",
+                  let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+                  url.query == nil, url.fragment == nil else {
+                throw SettingsSyncError.invalidServer
+            }
+        }
+    }
+}
+
+nonisolated enum SettingsSyncError: LocalizedError {
+    case invalidServer, unavailable, invalidRemoteSettings, passwordLengthClamped
+    var errorDescription: String? {
+        switch self {
+        case .passwordLengthClamped: "Password length was clamped to the supported range (5–128)."
+        case .invalidServer: "Server addresses must be HTTPS URLs without credentials, queries or fragments."
+        case .unavailable: "iCloud settings could not synchronize. Check your iCloud account."
+        case .invalidRemoteSettings: "The iCloud settings could not be read."
+        }
+    }
+}
+
+@MainActor
+protocol SettingsSyncRepository: AnyObject {
+    var isEnabled: Bool { get }
+    var settings: NonSecretSettings { get }
+    var error: SettingsSyncError? { get }
+    var onChange: (@MainActor () -> Void)? { get set }
+    var onRemoteChange: (@MainActor () -> Void)? { get set }
+    func setEnabled(_ enabled: Bool)
+    func update(_ settings: NonSecretSettings) throws
+}
+
+typealias NonSecretSettings = AppSettings
+
+nonisolated enum AppVisibilityPolicy {
+    static func stricterTimeout(local: Double, remote: Double) -> Double {
+        remote == 0 ? local : (local == 0 ? remote : min(local, remote))
+    }
+    /// Inactivity before the master password (or Touch ID) is required again. 0 = Never.
+    /// Sleep and screen lock always lock, independent of this value.
+    static let lockTimeoutOptions: [Double] = [60, 300, 600, 1800, 3600, 86_400, 0]
+
+    /// Picker rows: the fixed options plus a stored value outside them (an older or synced
+    /// choice such as 15 minutes), so the picker never shows an empty selection.
+    static func lockTimeoutRows(current: Double) -> [Double] {
+        lockTimeoutOptions.contains(current) ? lockTimeoutOptions
+            : (lockTimeoutOptions.filter { $0 > 0 } + [current]).sorted() + [0]
+    }
+
+    /// `idle` is the user's input idle time; `unlockedFor` is wall-clock time since unlock
+    /// (`Date` arithmetic, so time asleep counts). Both must reach the timeout.
+    static func shouldLock(timeout: Double, idle: Double, unlockedFor: Double) -> Bool {
+        timeout > 0 && idle >= timeout && unlockedFor >= timeout
+    }
+    /// A remote Mac may hide secrets here, but cannot make this Mac show them.
+    static func stricterReveal(local: Bool, remote: Bool) -> Bool { local && remote }
+    /// Another Mac may turn clipboard clearing on here, never off.
+    static func stricterClipboardClearing(local: Bool, remote: Bool) -> Bool { local || remote }
+    /// Item history keeps earlier passwords on this Mac. Another Mac may stop that
+    /// recording here, but cannot start it.
+    static func stricterItemHistory(local: Bool, remote: Bool) -> Bool { local && remote }
+
+    static let clipboardClearOptions: [Double] = [30, 60, 120, 300]
+
+    /// The fixed options plus a stored value outside them, in order.
+    static func clipboardClearRows(current: Double) -> [Double] {
+        clipboardClearOptions.contains(current) || current <= 0 ? clipboardClearOptions
+            : (clipboardClearOptions + [current]).sorted()
+    }
+    static func requiresConfirmation(hideDock: Bool, hideMenuBar: Bool) -> Bool { hideDock && hideMenuBar }
+
+    /// The Dock icon stays while a window is open (⌘Tab and the Dock must reach it). With
+    /// no window open it follows the setting, but hiding both icons needs explicit consent.
+    static func showsDockIcon(hideDockIcon: Bool, hideMenuBarIcon: Bool, hideAllConsent: Bool,
+                              hasOpenWindow: Bool) -> Bool {
+        if hasOpenWindow { return true }
+        return !(hideDockIcon && (!hideMenuBarIcon || hideAllConsent))
+    }
+
+    enum LoginItemAction: Equatable { case register, unregister, none }
+
+    /// What to do with the login item. Registering needs this Mac's own consent, because
+    /// the preference itself syncs from other Macs.
+    static func loginItemAction(wanted: Bool, consented: Bool, registered: Bool) -> LoginItemAction {
+        if wanted { return consented && !registered ? .register : .none }
+        return registered ? .unregister : .none
+    }
+
+    /// macOS removed or restored the menu bar icon (⌘-drag out of the menu bar). Returns
+    /// the settings to store, or nil when nothing changes. Hiding the menu bar icon while
+    /// the Dock icon is hidden is allowed: without hide-all consent the Dock icon returns
+    /// (`showsDockIcon`), so Prizm stays reachable.
+    static func menuBarIconInsertionChanged(_ inserted: Bool, settings: AppSettings) -> AppSettings? {
+        guard settings.hideMenuBarIcon == inserted else { return nil }
+        var next = settings
+        next.hideMenuBarIcon = !inserted
+        return next
+    }
+
+    /// ⌘Q and Quit Completely ask first only when closing would discard work.
+    static func needsDiscardConfirmation(hasSheet: Bool, hasUnsavedEdit: Bool) -> Bool {
+        hasSheet || hasUnsavedEdit
+    }
+}

@@ -57,6 +57,17 @@ protocol AuthRepository: AnyObject {
     /// - Throws: `AuthError.invalidCredentials` on wrong password.
     func unlockWithPassword(_ masterPassword: Data) async throws -> Account
 
+    /// Confirms that `password` is the master password of the unlocked session, without
+    /// changing the session. Used to re-prompt before revealing a protected item.
+    ///
+    /// - Security goal: someone at an unlocked Mac cannot reveal a re-prompt item without
+    ///   knowing the master password. Failed attempts are throttled.
+    /// - Throws: `AuthError.invalidCredentials` for a wrong password,
+    ///   `AuthError.verificationRateLimited` while throttled, and
+    ///   `AuthError.verificationUnavailable` when the check cannot run (vault locked,
+    ///   session data unreadable). Only the first counts towards throttling.
+    func verifyMasterPassword(_ password: Data) async throws
+
     // MARK: - Session
 
     /// Returns the stored `Account` from Keychain, or nil if no session exists.
@@ -126,6 +137,11 @@ nonisolated enum AuthError: Error, LocalizedError, Equatable {
     case biometricItemNotFound
     /// Biometric unlock cannot be enabled — vault is locked (keys not in memory).
     case biometricUnavailable
+    /// Master password re-prompt: too many wrong attempts in a short time.
+    case verificationRateLimited
+    /// Master password re-prompt could not run (vault locked, session data unreadable).
+    /// Distinct from `invalidCredentials`: the password was not judged wrong.
+    case verificationUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -150,6 +166,10 @@ nonisolated enum AuthError: Error, LocalizedError, Equatable {
             return nil
         case .biometricUnavailable:
             return "Biometric unlock is not available. Please unlock with your master password."
+        case .verificationRateLimited:
+            return "Too many attempts. Wait a few seconds, then try again."
+        case .verificationUnavailable:
+            return "Your master password can't be checked right now. Lock Prizm, unlock it again, and retry."
         }
     }
 }

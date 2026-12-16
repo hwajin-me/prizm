@@ -4,6 +4,24 @@ import XCTest
 /// Tests for `VaultKeyCache` actor — populate/lookup/clear lifecycle.
 final class VaultKeyCacheTests: XCTestCase {
 
+    func testLockRejectsLateKeyPublicationWithoutRevokingAccount() async throws {
+        let cache = VaultKeyCache()
+        let generation = await cache.generation
+        await cache.clear()
+        do {
+            try await cache.publish(keys: ["cipher": Data(repeating: 1, count: 64)], expectedGeneration: generation)
+            XCTFail("A locked session cannot publish keys")
+        } catch { XCTAssertEqual(error as? SyncError, .sessionChanged) }
+
+        let organizations = OrgKeyCache()
+        let orgGeneration = await organizations.generation
+        await organizations.clear()
+        do {
+            try await organizations.publish(keys: [:], expectedGeneration: orgGeneration)
+            XCTFail("A locked session cannot publish organization keys")
+        } catch { XCTAssertEqual(error as? SyncError, .sessionChanged) }
+    }
+
     private var sut: VaultKeyCache!
 
     override func setUp() async throws {

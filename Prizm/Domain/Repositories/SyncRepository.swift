@@ -18,12 +18,17 @@ protocol SyncRepository: Actor {
     /// - Returns: `SyncResult` with counts of synced and failed ciphers.
     /// - Throws: `SyncError` on catastrophic failure. Individual cipher failures
     ///   are skipped and counted in `SyncResult.failedDecryptionCount`.
+    func discardPendingPasskeyChange(_ id: UUID) async throws
+    func restoreSnapshot() async throws -> SyncResult?
     func sync(progress: @Sendable @escaping (String) -> Void) async throws -> SyncResult
 }
 
 // MARK: - Supporting types
 
 nonisolated struct SyncResult {
+    var accessMode: VaultAccessMode = .online
+    var pendingPasskeyIssues: [PendingPasskeyIssue] = []
+    var pendingPasskeyRetry: Bool = false
     let syncedAt: Date
     let totalCiphers: Int
     let failedDecryptionCount: Int
@@ -34,7 +39,9 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
     case serverUnreachable(URL)
     /// Access token is invalid or expired; user must sign in again.
     case unauthorized
+    case sessionChanged
     /// Symmetric key decryption failed catastrophically (not per-cipher).
+    case organizationKeySetupFailed
     case decryptionFailed
     /// A second `sync()` call arrived while one is already in flight.
     case syncInProgress
@@ -45,12 +52,45 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
             return "No internet connection. Check your network connection."
         case .serverUnreachable(let url):
             return "Cannot reach \(url.host ?? url.absoluteString). Verify the URL and check your connection."
+        case .sessionChanged:
+            return "The vault session changed."
         case .unauthorized:
             return "Your session has expired. Try signing out and signing in again."
+        case .organizationKeySetupFailed:
+            return "Failed to decrypt organization keys. Unlock and sync your vault again."
         case .decryptionFailed:
             return "Failed to decrypt your vault. Please sign in again."
         case .syncInProgress:
             return "Sync is already in progress."
         }
+    }
+}
+
+/// Offline snapshots may be viewed but must never accept mutations.
+nonisolated enum VaultAccessMode: Sendable { case online, refreshing, offlineReadOnly }
+nonisolated enum VaultAccessError: Error, LocalizedError {
+    case readOnly
+    var errorDescription: String? { "This vault is offline and read-only. Connect and sync to make changes." }
+}
+
+actor VaultAccessState {
+    private(set) var mode: VaultAccessMode = .online
+    func setMode(_ mode: VaultAccessMode) { self.mode = mode }
+    /// Enforces the offline boundary before encryption, local mutation, or network writes.
+    func requireWritable() throws {
+        if mode != .online { throw VaultAccessError.readOnly }
+    }
+}
+
+nonisolated struct PendingPasskeyIssue: Codable, Sendable, Equatable, Identifiable {
+    let id: UUID
+    /// Fixed reason codes only; never server bodies or credential identifiers.
+    let reason: String
+}
+
+extension SyncRepository {
+    func restoreSnapshot() async throws -> SyncResult? { nil }
+    func discardPendingPasskeyChange(_ id: UUID) async throws {
+        throw CocoaError(.featureUnsupported)
     }
 }

@@ -6,6 +6,7 @@ import Foundation
 final class MockRandomnessProvider: RandomnessProvider, @unchecked Sendable {
 
     private let seed: [UInt8]
+    private let lock = NSLock()
     private var index = 0
 
     init(seed: [UInt8] = Array(0...255)) {
@@ -13,6 +14,8 @@ final class MockRandomnessProvider: RandomnessProvider, @unchecked Sendable {
     }
 
     func randomBytes(count: Int) throws -> [UInt8] {
+        lock.lock()
+        defer { lock.unlock() }
         var result = [UInt8]()
         result.reserveCapacity(count)
         for _ in 0..<count {

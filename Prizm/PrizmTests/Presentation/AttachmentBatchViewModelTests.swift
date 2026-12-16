@@ -195,3 +195,52 @@ private final class SlowBatchUploadUseCase: UploadAttachmentUseCase {
         throw CancellationError()
     }
 }
+
+// MARK: - Per-file errors, retry and folders
+
+private final class FlakyBatchUploadUseCase: UploadAttachmentUseCase {
+    var failing: Set<String>
+    private(set) var uploaded: [String] = []
+    init(failing: Set<String>) { self.failing = failing }
+    func execute(cipherId: String, fileName: String, data: Data) async throws -> Attachment {
+        // Temp files carry a unique prefix; match on the readable suffix.
+        if failing.contains(where: { fileName.hasSuffix($0) }) { throw AttachmentTransferError.uploadFailedRolledBack }
+        uploaded.append(String(fileName.split(separator: "-").last ?? ""))
+        return Attachment(id: fileName, fileName: fileName, encryptedKey: "2.a|b|c", size: data.count,
+                          sizeName: "", url: nil, isUploadIncomplete: false)
+    }
+}
+
+extension AttachmentBatchViewModelTests {
+    func test_partialFailure_keepsPerFileErrorsAndRetriesOnlyFailed() async throws {
+        let good = try makeTempFile(bytes: 10, name: "good.txt")
+        let bad = try makeTempFile(bytes: 10, name: "bad.txt")
+        let upload = FlakyBatchUploadUseCase(failing: ["bad.txt"])
+        let sut = AttachmentBatchViewModel(cipherId: "cipher-1", uploadUseCase: upload)
+        sut.loadItems(from: [good, bad])
+        sut.confirm()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(sut.items.first { $0.fileName.hasSuffix("good.txt") }?.state, .succeeded)
+        XCTAssertEqual(sut.items.first { $0.fileName.hasSuffix("bad.txt") }?.state,
+                       .failed(AttachmentTransferError.uploadFailedRolledBack.localizedDescription))
+        XCTAssertTrue(sut.hasFailures)
+        XCTAssertTrue(sut.canConfirm, "Failed files can be retried")
+        XCTAssertFalse(sut.isDismissed)
+
+        upload.failing = []
+        sut.confirm()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(upload.uploaded, ["good.txt", "bad.txt"], "The retry uploads only the failed file")
+        XCTAssertTrue(sut.isDismissed)
+    }
+
+    func test_folderIsRejected() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("prizm-batch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sut = makeSUT()
+        sut.loadItems(from: [folder])
+        XCTAssertEqual(sut.items.first?.state, .notAFile)
+        XCTAssertFalse(sut.canConfirm)
+    }
+}

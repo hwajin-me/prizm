@@ -1,10 +1,13 @@
+/// Bitwarden cipher mapping and organization sharing (Security Whitepaper §4).
+/// Type-2 EncStrings authenticate encrypted fields. Sharing rewraps per-item keys
+/// or rekeys every legacy field; attachment blobs retain their independent keys.
 import Foundation
 import os.log
 
 // MARK: - CipherMapperError
 
 /// Errors that can be thrown by `CipherMapper.map(raw:keys:)`.
-nonisolated enum CipherMapperError: Error, Equatable {
+nonisolated enum CipherMapperError: LocalizedError, Equatable {
     /// The cipher belongs to an organisation and is intentionally skipped in
     /// the personal vault view (organizationId != nil).
     case organisationCipherSkipped
@@ -12,6 +15,29 @@ nonisolated enum CipherMapperError: Error, Equatable {
     case unsupportedCipherType(Int)
     /// A required encrypted field could not be decrypted.
     case fieldDecryptionFailed(String)
+    case preservedCipherMismatch
+    case invalidPublicKey
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidPublicKey: "The SSH public key is not in OpenSSH format."
+        default: nil
+        }
+    }
+}
+
+/// Wire state stays in Data. Domain/Presentation can only retain its opaque handle.
+nonisolated final class PreservedCipher: CipherPreservedState {
+    let raw: RawCipher
+    init(_ raw: RawCipher) { self.raw = raw }
+}
+
+/// Passkeys received through Credential Exchange for an item that does not exist yet.
+/// Private keys stay inside CryptoKit handles until `toRawCipher` encrypts them with the
+/// new item's key; the handle is dropped with the import preview (and on lock).
+nonisolated final class ImportedPasskeys: CipherPreservedState {
+    let credentials: [CryptoKitPasskeyCredential]
+    init(_ credentials: [CryptoKitPasskeyCredential]) { self.credentials = credentials }
 }
 
 // MARK: - CipherMapper
@@ -85,18 +111,6 @@ nonisolated final class CipherMapper: Sendable {
             activeKeys = vaultKeys
         }
 
-        let name   = try decryptRequired(raw.name, field: "name", keys: activeKeys)
-        let notes  = try raw.notes.map { try decryptRequired($0, field: "notes", keys: activeKeys) }
-        let fields = try mapFields(raw.fields ?? [], keys: activeKeys)
-
-        let content: ItemContent = try mapContent(
-            type:   raw.type,
-            raw:    raw,
-            notes:  notes,
-            fields: fields,
-            keys:   activeKeys
-        )
-
         let fallbackDate = Date(timeIntervalSince1970: 0)
         let creationDate  = raw.creationDate.flatMap  { Self.iso8601.date(from: $0) } ?? fallbackDate
         let revisionDate  = raw.revisionDate.flatMap  { Self.iso8601.date(from: $0) } ?? fallbackDate
@@ -106,20 +120,7 @@ nonisolated final class CipherMapper: Sendable {
         // Must be resolved BEFORE attachment mapping so that attachment filenames are
         // decrypted with the correct key — ciphers that have a per-item key use it for
         // their attachments too (active key would cause MAC verification failures).
-        let cipherKey: Data
-        if let encItemKey = raw.key {
-            // Per-item key: decrypt the EncString-wrapped key using the active key (vault OR org).
-            do {
-                let enc = try EncString(string: encItemKey)
-                cipherKey = try enc.decrypt(keys: activeKeys)
-            } catch {
-                Self.logger.fault("Per-item key decryption failed for cipher \(raw.id, privacy: .public)")
-                throw CipherMapperError.fieldDecryptionFailed("key")
-            }
-        } else {
-            // No per-item key — use the active key directly.
-            cipherKey = activeKeys.encryptionKey + activeKeys.macKey
-        }
+        let cipherKey = try resolveCipherKey(raw.key, wrappingKeys: activeKeys)
 
         // Build CryptoKeys from the resolved 64-byte cipher key (first 32 bytes = enc, last 32 = mac).
         let effectiveKeys = CryptoKeys(
@@ -127,13 +128,27 @@ nonisolated final class CipherMapper: Sendable {
             macKey:        cipherKey.suffix(32)
         )
 
+        let name   = try decryptRequired(raw.name, field: "name", keys: effectiveKeys)
+        let notes  = try raw.notes.map { try decryptRequired($0, field: "notes", keys: effectiveKeys) }
+        let fields = try mapFields(raw.fields ?? [], keys: effectiveKeys)
+
+        var content: ItemContent = try mapContent(
+            type:   raw.type,
+            raw:    raw,
+            notes:  notes,
+            fields: fields,
+            keys:   effectiveKeys
+        )
+
+        content.updateContext = CipherUpdateContext(state: PreservedCipher(raw))
+
         // Map attachments using the cipher's effective key, not the raw vault key.
         // Attachment filenames are encrypted under the same key as the cipher's fields.
         let attachments: [Attachment] = (raw.attachments ?? []).compactMap { dto in
             do {
                 return try attachmentMapper.map(dto, cipherKey: effectiveKeys)
             } catch {
-                Self.logger.error("Attachment mapping failed for cipher \(raw.id, privacy: .public): \(error, privacy: .public)")
+                Self.logger.error("Attachment mapping failed for cipher \(raw.id, privacy: .public): \(error, privacy: .private)")
                 return nil
             }
         }
@@ -150,7 +165,9 @@ nonisolated final class CipherMapper: Sendable {
             attachments:    attachments,
             folderId:       raw.folderId,
             organizationId: raw.organizationId,
-            collectionIds:  raw.collectionIds
+            collectionIds:  raw.collectionIds,
+            access:         ItemAccess(edit: raw.edit, viewPassword: raw.viewPassword,
+                                       delete: raw.permission("delete"), restore: raw.permission("restore"))
         )
         return (item: item, cipherKey: cipherKey)
     }
@@ -158,6 +175,87 @@ nonisolated final class CipherMapper: Sendable {
     /// Backward-compatible overload — passes empty orgKeys (personal vault, no org support).
     func map(raw: RawCipher, keys: CryptoKeys) throws -> (item: VaultItem, cipherKey: Data) {
         try map(raw: raw, vaultKeys: keys, orgKeys: [:])
+    }
+
+    /// Bitwarden Security Whitepaper §4, “Sharing”: a cipher with its own key only
+    /// needs that key rewrapped. Legacy ciphers require every EncString (including
+    /// passkey private material, checksums, history and attachment keys) to be rekeyed.
+    /// Attachments with independent file keys keep their blobs; legacy blobs encrypted
+    /// directly with the personal key must be removed or re-uploaded before sharing.
+    /// Work from preserved wire state, not the intentionally reduced editor model.
+    func share(item: VaultItem, personalKeys: CryptoKeys, organizationKeys: CryptoKeys,
+               organizationId: String, collectionIds: [String]) throws -> RawCipher {
+        guard var original = (item.content.updateContext?.state as? PreservedCipher)?.raw,
+              original.id == item.id else { throw CipherMapperError.preservedCipherMismatch }
+        let data = try resolveCipherKey(original.key, wrappingKeys: personalKeys)
+        let effectiveKeys = CryptoKeys(encryptionKey: data.prefix(32), macKey: data.suffix(32))
+        // Folder moves and favorites can change after the preserved copy was taken.
+        original.folderId = item.folderId
+        original.favorite = item.isFavorite
+        original.attachments = try item.attachments.map {
+            AttachmentDTO(id: $0.id, fileName: try encryptString($0.fileName, keys: effectiveKeys), key: $0.encryptedKey, size: String($0.size), sizeName: $0.sizeName, url: $0.url)
+        }
+        return try share(raw: original, personalKeys: personalKeys, organizationKeys: organizationKeys,
+                         organizationId: organizationId, collectionIds: collectionIds)
+    }
+
+    func share(raw: RawCipher, personalKeys: CryptoKeys, organizationKeys: CryptoKeys,
+               organizationId: String, collectionIds: [String]) throws -> RawCipher {
+        guard !collectionIds.isEmpty else { throw SharingError.collectionRequired }
+        guard raw.organizationId == nil else { throw SharingError.personalItemRequired }
+        if raw.key == nil {
+            let count = (raw.attachments ?? []).filter { $0.key.isEmpty }.count
+            guard count == 0 else { throw SharingError.legacyAttachmentsRequireReupload(count) }
+        }
+        // Codable preserves every supported wire field, including RawFido2Credential.
+        // The explicit field allowlist prevents re-encrypting plain metadata or IDs.
+        guard var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(raw)) as? [String: Any] else {
+            throw CipherMapperError.preservedCipherMismatch
+        }
+        if let wrapped = raw.key {
+            var key = try resolveCipherKey(wrapped, wrappingKeys: personalKeys)
+            defer { key.wipe() }
+            object["key"] = try EncString.encrypt(data: key, keys: organizationKeys).toString()
+        } else {
+            func rekey(_ object: inout [String: Any], fields: [String]) throws {
+                for field in fields {
+                    guard let value = object[field] as? String else { continue }
+                    var plaintext = try EncString(string: value).decrypt(keys: personalKeys)
+                    defer { plaintext.wipe() }
+                    object[field] = try EncString.encrypt(data: plaintext, keys: organizationKeys).toString()
+                }
+            }
+            func rekeyArray(_ parent: inout [String: Any], name: String, fields: [String]) throws {
+                guard var values = parent[name] as? [[String: Any]] else { return }
+                for index in values.indices { try rekey(&values[index], fields: fields) }
+                parent[name] = values
+            }
+            try rekey(&object, fields: ["name", "notes"])
+            try rekeyArray(&object, name: "fields", fields: ["name", "value"])
+            try rekeyArray(&object, name: "passwordHistory", fields: ["password"])
+            do { try rekeyArray(&object, name: "attachments", fields: ["fileName", "key"]) }
+            catch { throw SharingError.legacyAttachmentsRequireReupload(raw.attachments?.count ?? 0) }
+            for section in ["card", "identity", "sshKey"] {
+                if var values = object[section] as? [String: Any] {
+                    try rekey(&values, fields: Array(values.keys))
+                    object[section] = values
+                }
+            }
+            if var login = object["login"] as? [String: Any] {
+                try rekey(&login, fields: ["username", "password", "totp"])
+                try rekeyArray(&login, name: "uris", fields: ["uri", "uriChecksum"])
+                try rekeyArray(&login, name: "fido2Credentials",
+                               fields: ["credentialId", "keyType", "keyAlgorithm", "keyCurve",
+                                        "keyValue", "rpId", "userHandle", "userName", "counter",
+                                        "rpName", "userDisplayName", "discoverable"])
+                object["login"] = login
+            }
+        }
+        object["organizationId"] = organizationId
+        object["collectionIds"] = collectionIds
+        // Personal folder associations are not shared with the organization.
+        object.removeValue(forKey: "folderId")
+        return try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     // MARK: - Private: Content dispatch
@@ -173,7 +271,8 @@ nonisolated final class CipherMapper: Sendable {
         // 1=Login, 2=SecureNote, 3=Card, 4=Identity, 5=SSHKey.
         // Reference: github.com/bitwarden/server CipherType.cs; vaultwarden CipherType enum.
         switch type {
-        case 1: return try mapLogin(raw.login,       notes: notes, fields: fields, keys: keys)
+        case 1: return try mapLogin(raw.login,       notes: notes, fields: fields, keys: keys,
+                                    history: raw.passwordHistory ?? [])
         case 2: return mapSecureNote(                notes: notes, fields: fields)
         case 3: return try mapCard(raw.card,         notes: notes, fields: fields, keys: keys)
         case 4: return try mapIdentity(raw.identity, notes: notes, fields: fields, keys: keys)
@@ -189,23 +288,58 @@ nonisolated final class CipherMapper: Sendable {
         _ data: RawLoginData?,
         notes:  String?,
         fields: [CustomField],
-        keys:   CryptoKeys
+        keys:   CryptoKeys,
+        history: [RawPasswordHistory]
     ) throws -> ItemContent {
         let login = data ?? RawLoginData(username: nil, password: nil, uris: [], totp: nil)
-        let uris: [LoginURI] = try (login.uris ?? []).compactMap { rawURI in
+        let uris: [LoginURI] = try (login.uris ?? []).enumerated().compactMap { index, rawURI in
             guard let encUri = rawURI.uri else { return nil }
             let uriStr = try decryptRequired(encUri, field: "uri", keys: keys)
             let match  = rawURI.match.flatMap { URIMatchType(rawValue: $0) }
-            return LoginURI(uri: uriStr, matchType: match)
+            return LoginURI(uri: uriStr, matchType: match, sourceIndex: index)
         }
-        return .login(LoginContent(
+        var content = LoginContent(
             username:     try login.username.map { try decryptRequired($0, field: "username", keys: keys) },
             password:     try login.password.map { try decryptRequired($0, field: "password", keys: keys) },
             uris:         uris,
             totp:         try login.totp.map { try decryptRequired($0, field: "totp", keys: keys) },
             notes:        notes,
-            customFields: fields
-        ))
+            customFields: fields,
+            passkeys: (login.fido2Credentials ?? []).compactMap { credential in
+                do {
+                    return try PasskeySummary(
+                        rpId: credential.rpId.map { try decryptRequired($0, field: "passkey.rpId", keys: keys) },
+                        userName: credential.userName.map { try decryptRequired($0, field: "passkey.userName", keys: keys) },
+                        creationDate: credential.creationDate.flatMap(Self.parseDate),
+                        credentialId: try? PasskeyCredentialMapper().credentialID(from: credential, keys: keys),
+                        userHandle: credential.userHandle.flatMap {
+                            guard let text = try? decryptRequired($0, field: "passkey.userHandle", keys: keys) else { return nil }
+                            return PasskeyCredentialMapper.decodeBase64URL(text)
+                        }
+                    )
+                } catch {
+                    Self.logger.error("Skipping malformed passkey summary")
+                    return nil
+                }
+            }
+        )
+        content.passwordHistory = mapPasswordHistory(history, keys: keys)
+        return .login(content)
+    }
+
+    /// Decrypts the kept history for display, newest first. One unreadable entry is skipped,
+    /// never the whole item; the encrypted originals stay in the preserved cipher for saving.
+    private func mapPasswordHistory(_ history: [RawPasswordHistory], keys: CryptoKeys) -> [PasswordHistoryEntry] {
+        history.compactMap { entry -> PasswordHistoryEntry? in
+            guard let encrypted = entry.password,
+                  let password = try? decryptRequired(encrypted, field: "passwordHistory", keys: keys) else {
+                Self.logger.error("Skipping unreadable password history entry")
+                return nil
+            }
+            let date = entry.lastUsedDate.flatMap(Self.parseDate) ?? Date(timeIntervalSince1970: 0)
+            return PasswordHistoryEntry(password: password, lastUsedDate: date)
+        }
+        .sorted { $0.lastUsedDate > $1.lastUsedDate }
     }
 
     // MARK: - Secure Note
@@ -315,13 +449,13 @@ nonisolated final class CipherMapper: Sendable {
     /// `PUT /ciphers/{id}`.
     ///
     /// - Security goal: ensures that no vault secret (password, card number, private key, etc.)
-    ///   ever leaves the device in plaintext. Every string field that is an EncString on the
-    ///   Bitwarden wire format is re-encrypted here before the request body is serialised.
+    ///   ever leaves the device in plaintext. Editable fields are encrypted before serialisation;
+    ///   server-owned EncStrings (including passkey private keys) retain their original bytes.
     ///
     /// - Algorithm: EncString type-2 — AES-256-CBC + HMAC-SHA256 (Encrypt-then-MAC).
     ///   Spec reference: Bitwarden Security Whitepaper §4 (https://bitwarden.com/images/resources/security-white-paper-download.pdf).
     ///   Standard reference: AES-CBC per NIST SP 800-38A; HMAC-SHA256 per RFC 2104.
-    ///   Each field gets a cryptographically random 16-byte IV via `SecRandomCopyBytes`
+    ///   Each edited field gets a cryptographically random 16-byte IV via `SecRandomCopyBytes`
     ///   (Security.framework). Reusing IVs across fields would break CBC confidentiality;
     ///   the fresh-IV-per-field approach matches the Bitwarden client reference implementation.
     ///
@@ -331,32 +465,90 @@ nonisolated final class CipherMapper: Sendable {
     ///
     /// - What is NOT done:
     ///   • `id`, `type`, `favorite` are plain JSON values (not EncStrings) — sent as-is.
-    ///   • `organizationId` is sent as `nil` — this mapper only handles personal vault items;
-    ///     editing org ciphers is out of scope for v1 and requires org key unwrapping.
+    ///   • Organization/collection IDs are forwarded as plain values. The caller supplies
+    ///     the vault or organization wrapping key; moving an existing cipher between keys is rejected.
     ///   • `deletedDate`, `creationDate`, `revisionDate` are sent as `nil` — the server is
     ///     authoritative for these timestamps and ignores client-provided values on PUT.
     ///   • Biometric re-authentication before re-encryption is not performed here; it is
     ///     the caller's responsibility (see `VaultRepositoryImpl.update` TODO).
     ///
     /// - Parameter draft: The edited item to re-encrypt.
-    /// - Parameter keys:  The symmetric key pair (AES-256 enc key + HMAC-SHA256 MAC key).
+    /// - Parameter wrappingKeys: The vault or organization key used to unwrap the original item key.
     /// - Returns: A `RawCipher` with all sensitive string fields encrypted as EncStrings.
     /// - Throws: `EncStringError` if IV generation or AES/HMAC computation fails.
-    func toRawCipher(_ draft: DraftVaultItem, encryptedWith keys: CryptoKeys) throws -> RawCipher {
-        let encName  = try encryptString(draft.name, keys: keys)
-        let encNotes: String? = try {
+    func toRawCipher(_ draft: DraftVaultItem, encryptedWith wrappingKeys: CryptoKeys) throws -> RawCipher {
+        let original = (draft.updateContext?.state as? PreservedCipher)?.raw
+        if let original {
+            guard original.id == draft.id, original.organizationId == draft.organizationId else {
+                throw CipherMapperError.preservedCipherMismatch
+            }
+        }
+        // Retain the wrapped item key and encrypt edits under that same effective key.
+        // Replacing it would make the preserved passkeys/history/attachment keys unreadable.
+        let keyData = try resolveCipherKey(original?.key, wrappingKeys: wrappingKeys)
+        let keys = CryptoKeys(encryptionKey: keyData.prefix(32), macKey: keyData.suffix(32))
+        let encName  = try reencrypt(draft.name, original: original?.name, keys: keys) ?? encryptString(draft.name, keys: keys)
+        let notes: String? = {
             switch draft.content {
-            case .login(let c):      return try c.notes.map { try encryptString($0, keys: keys) }
-            case .secureNote(let c): return try c.notes.map { try encryptString($0, keys: keys) }
-            case .card(let c):       return try c.notes.map { try encryptString($0, keys: keys) }
-            case .identity(let c):   return try c.notes.map { try encryptString($0, keys: keys) }
-            case .sshKey(let c):     return try c.notes.map { try encryptString($0, keys: keys) }
+            case .login(let c):      return c.notes
+            case .secureNote(let c): return c.notes
+            case .card(let c):       return c.notes
+            case .identity(let c):   return c.notes
+            case .sshKey(let c):     return c.notes
             }
         }()
-        let encFields = try toRawFields(customFieldsOf(draft.content), keys: keys)
+        let encNotes = try reencrypt(notes, original: original?.notes, keys: keys)
+        var encFields = try toRawFields(customFieldsOf(draft.content), keys: keys)
+        if let originals = original?.fields {
+            let drafts = customFieldsOf(draft.content)
+            var visibleIndex = 0
+            var merged: [RawField] = []
+            for raw in originals {
+                guard let name = raw.name else { merged.append(raw); continue }
+                if visibleIndex < drafts.count {
+                    let f = drafts[visibleIndex]
+                    let oldName = try decryptRequired(name, field: "field.name", keys: keys)
+                    let oldValue = try raw.value.map { try decryptRequired($0, field: "field.value", keys: keys) }
+                    if oldName == f.name && oldValue == f.value && (CustomFieldType(rawValue: raw.type) ?? .text) == f.type && raw.linkedId.flatMap({ LinkedFieldId(rawValue: $0) }) == f.linkedId {
+                        merged.append(raw)
+                    } else { merged.append(encFields[visibleIndex]) }
+                    visibleIndex += 1
+                }
+            }
+            merged.append(contentsOf: encFields.dropFirst(visibleIndex))
+            encFields = merged
+        }
+        var history = original?.passwordHistory ?? []
+        if case .login(let login) = draft.content, let old = original?.login?.password {
+            let oldPassword = try decryptRequired(old, field: "password", keys: keys)
+            if oldPassword != (login.password ?? ""), !oldPassword.isEmpty {
+                history.insert(RawPasswordHistory(password: old, lastUsedDate: Self.iso8601.string(from: Date())), at: 0)
+                history = Array(history.prefix(5))
+            }
+        }
 
-        let (type, loginData, cardData, identityData, secureNoteData, sshKeyData) =
-            try encryptContent(draft.content, keys: keys)
+        if let originals = original?.fields {
+            // Compare by name, not position: adding or removing a field shifts the ones after it.
+            let kept = Set(customFieldsOf(draft.content).map { [$0.name, $0.value ?? ""] })
+            for field in originals where field.type == CustomFieldType.hidden.rawValue {
+                guard let encryptedName = field.name, let encryptedValue = field.value else { continue }
+                let name = try decryptRequired(encryptedName, field: "field.name", keys: keys)
+                let oldValue = try decryptRequired(encryptedValue, field: "field.value", keys: keys)
+                guard !oldValue.isEmpty, !kept.contains([name, oldValue]) else { continue }
+                history.insert(RawPasswordHistory(password: try encryptString(name + ": " + oldValue, keys: keys), lastUsedDate: Self.iso8601.string(from: Date())), at: 0)
+                history = Array(history.prefix(5))
+            }
+        }
+
+        var (type, loginData, cardData, identityData, secureNoteData, sshKeyData) =
+            try encryptContent(draft.content, keys: keys, original: original)
+        if let imported = draft.updateContext?.state as? ImportedPasskeys, original == nil, loginData != nil {
+            // A new item from Credential Exchange: encrypt the received keys under the same
+            // effective key as every other field (Bitwarden cipher format §4).
+            loginData?.fido2Credentials = try imported.credentials.map {
+                try PasskeyCredentialMapper().encrypt($0, keys: keys)
+            }
+        }
 
         return RawCipher(
             id:             draft.id,
@@ -366,27 +558,64 @@ nonisolated final class CipherMapper: Sendable {
             name:           encName,
             notes:          encNotes,
             favorite:       draft.isFavorite,
-            reprompt:       draft.reprompt,
+            reprompt:       original == nil ? draft.reprompt : original?.reprompt,
             deletedDate:    nil,
             creationDate:   nil,
-            revisionDate:   nil,
+            revisionDate:   original?.revisionDate,
             login:          loginData,
             card:           cardData,
             identity:       identityData,
             secureNote:     secureNoteData,
             sshKey:         sshKeyData,
-            fields:         encFields.isEmpty ? nil : encFields,
-            key:            nil,
+            // An explicit empty array written by another client stays an empty array.
+            fields:         encFields.isEmpty ? (original?.fields?.isEmpty == true ? [] : nil) : encFields,
+            key:            original?.key,
             collectionIds:  draft.collectionIds,
-            attachments:    nil
+            attachments:    original?.attachments,
+            passwordHistory: history.isEmpty ? (original?.passwordHistory?.isEmpty == true ? [] : nil) : history,
+            unknown:        original?.unknown ?? [:]
         )
+    }
+
+    /// Returns the stored EncString when the plaintext is unchanged, so a save leaves fields the
+    /// user did not touch byte-for-byte as another client wrote them; otherwise encrypts anew
+    /// with a fresh IV. An empty string and a missing value count as the same plaintext only
+    /// when `emptyIsMissing` (Prizm's model drops empty usernames and passwords).
+    private func reencrypt(_ value: String?, original: String?, keys: CryptoKeys,
+                           emptyIsMissing: Bool = false) throws -> String? {
+        func normalized(_ text: String?) -> String? { emptyIsMissing && text?.isEmpty == true ? nil : text }
+        let wanted = normalized(value)
+        if let original, let old = try? decryptRequired(original, field: "unchanged", keys: keys),
+           normalized(old) == wanted {
+            return original
+        }
+        return try wanted.map { try encryptString($0, keys: keys) }
+    }
+
+    /// Only unwrap the cipher's symmetric key; passkey private key EncStrings remain opaque.
+    private func resolveCipherKey(_ wrapped: String?, wrappingKeys: CryptoKeys) throws -> Data {
+        guard let wrapped else { return wrappingKeys.encryptionKey + wrappingKeys.macKey }
+        do {
+            let key = try EncString(string: wrapped).decrypt(keys: wrappingKeys)
+            guard key.count == 64 else { throw CipherMapperError.fieldDecryptionFailed("key") }
+            return key
+        } catch {
+            Self.logger.error("Cipher key decryption failed")
+            throw CipherMapperError.fieldDecryptionFailed("key")
+        }
+    }
+
+    private static func parseDate(_ value: String) -> Date? {
+        if let date = iso8601.date(from: value) { return date }
+        return ISO8601DateFormatter().date(from: value)
     }
 
     // MARK: - Private: Reverse content dispatch
 
     private func encryptContent(
         _ content: DraftItemContent,
-        keys: CryptoKeys
+        keys: CryptoKeys,
+        original: RawCipher?
     ) throws -> (
         type: Int,
         login: RawLoginData?,
@@ -399,81 +628,119 @@ nonisolated final class CipherMapper: Sendable {
         // Must match the forward mapper (mapContent) and the Bitwarden server CipherType enum.
         switch content {
         case .login(let c):
-            return (1, try toRawLogin(c, keys: keys), nil, nil, nil, nil)
+            return (1, try toRawLogin(c, keys: keys, original: original?.login), nil, nil, nil, nil)
         case .secureNote:
-            return (2, nil, nil, nil, RawSecureNoteData(type: 0), nil)
+            return (2, nil, nil, nil, original?.secureNote ?? RawSecureNoteData(type: 0), nil)
         case .card(let c):
-            return (3, nil, try toRawCard(c, keys: keys), nil, nil, nil)
+            return (3, nil, try toRawCard(c, keys: keys, original: original?.card), nil, nil, nil)
         case .identity(let c):
-            return (4, nil, nil, try toRawIdentity(c, keys: keys), nil, nil)
+            return (4, nil, nil, try toRawIdentity(c, keys: keys, original: original?.identity), nil, nil)
         case .sshKey(let c):
-            return (5, nil, nil, nil, nil, try toRawSSHKey(c, keys: keys))
+            return (5, nil, nil, nil, nil, try toRawSSHKey(c, keys: keys, original: original?.sshKey))
         }
     }
 
     // MARK: - Private: Login reverse map
 
-    private func toRawLogin(_ c: DraftLoginContent, keys: CryptoKeys) throws -> RawLoginData {
-        let rawURIs: [RawURI] = try c.uris.map { uri in
-            let encURI = try encryptString(uri.uri, keys: keys)
-            return RawURI(uri: encURI, match: uri.matchType?.rawValue)
+    private func toRawLogin(_ c: DraftLoginContent, keys: CryptoKeys, original: RawLoginData?) throws -> RawLoginData {
+        var rawURIs: [RawURI] = try c.uris.filter { !$0.uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { uri in
+            let trimmedURI = uri.uri.trimmingCharacters(in: .whitespacesAndNewlines)
+            let source = uri.sourceIndex.flatMap { index in
+                original?.uris.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+            }
+            if let source, let encryptedURI = source.uri,
+               try decryptRequired(encryptedURI, field: "uri", keys: keys) == trimmedURI {
+                // Reuse ciphertext/checksum together. Array indices survive draft reorder/delete.
+                let originalMatch = source.match
+                let match = originalMatch.flatMap(URIMatchType.init(rawValue:)) == uri.matchType
+                    ? originalMatch : uri.matchType?.rawValue
+                return RawURI(uri: encryptedURI, match: match, uriChecksum: source.uriChecksum,
+                              unknown: source.unknown)
+            }
+            // A checksum for an old URI must never be attached to an edited/new URI. Fields
+            // Prizm does not model stay with the row the user edited.
+            let originalMatch = source?.match
+            let match = originalMatch.flatMap(URIMatchType.init(rawValue:)) == uri.matchType && source != nil
+                ? originalMatch : uri.matchType?.rawValue
+            return RawURI(uri: try encryptString(trimmedURI, keys: keys), match: match,
+                          unknown: source?.unknown ?? [:])
         }
+        // Entries without a URI are invisible in Prizm but may carry another client's data.
+        for (index, entry) in (original?.uris ?? []).enumerated() where entry.uri == nil {
+            rawURIs.insert(entry, at: min(index, rawURIs.count))
+        }
+        let oldPassword = try original?.password.map { try decryptRequired($0, field: "password", keys: keys) }
+        let passwordChanged = (oldPassword ?? "") != (c.password ?? "")
         return RawLoginData(
-            username: try c.username.map { try encryptString($0, keys: keys) },
-            password: try c.password.map { try encryptString($0, keys: keys) },
-            uris:     rawURIs,
-            totp:     try c.totp.map { try encryptString($0, keys: keys) }
+            username: try reencrypt(c.username, original: original?.username, keys: keys, emptyIsMissing: true),
+            password: try reencrypt(c.password, original: original?.password, keys: keys, emptyIsMissing: true),
+            uris: rawURIs.isEmpty && original?.uris == nil ? nil : rawURIs,
+            totp: try reencrypt(c.totp, original: original?.totp, keys: keys, emptyIsMissing: true),
+            fido2Credentials: original?.fido2Credentials,
+            passwordRevisionDate: passwordChanged ? Self.iso8601.string(from: Date()) : original?.passwordRevisionDate,
+            autofillOnPageLoad: original?.autofillOnPageLoad,
+            unknown: original?.unknown ?? [:]
         )
     }
 
     // MARK: - Private: Card reverse map
 
-    private func toRawCard(_ c: DraftCardContent, keys: CryptoKeys) throws -> RawCardData {
+    private func toRawCard(_ c: DraftCardContent, keys: CryptoKeys, original: RawCardData?) throws -> RawCardData {
         RawCardData(
-            cardholderName: try c.cardholderName.map { try encryptString($0, keys: keys) },
-            brand:          try c.brand.map          { try encryptString($0, keys: keys) },
-            number:         try c.number.map         { try encryptString($0, keys: keys) },
-            expMonth:       try c.expMonth.map       { try encryptString($0, keys: keys) },
-            expYear:        try c.expYear.map        { try encryptString($0, keys: keys) },
-            code:           try c.code.map           { try encryptString($0, keys: keys) }
+            cardholderName: try reencrypt(c.cardholderName, original: original?.cardholderName, keys: keys),
+            brand:          try reencrypt(c.brand,          original: original?.brand,          keys: keys),
+            number:         try reencrypt(c.number,         original: original?.number,         keys: keys),
+            expMonth:       try reencrypt(c.expMonth,       original: original?.expMonth,       keys: keys),
+            expYear:        try reencrypt(c.expYear,        original: original?.expYear,        keys: keys),
+            code:           try reencrypt(c.code,           original: original?.code,           keys: keys),
+            unknown:        original?.unknown ?? [:]
         )
     }
 
     // MARK: - Private: Identity reverse map
 
-    private func toRawIdentity(_ c: DraftIdentityContent, keys: CryptoKeys) throws -> RawIdentityData {
-        func enc(_ s: String?) throws -> String? { try s.map { try encryptString($0, keys: keys) } }
+    private func toRawIdentity(_ c: DraftIdentityContent, keys: CryptoKeys, original o: RawIdentityData?) throws -> RawIdentityData {
+        func enc(_ value: String?, _ old: String?) throws -> String? { try reencrypt(value, original: old, keys: keys) }
         return RawIdentityData(
-            title:          try enc(c.title),
-            firstName:      try enc(c.firstName),
-            middleName:     try enc(c.middleName),
-            lastName:       try enc(c.lastName),
-            address1:       try enc(c.address1),
-            address2:       try enc(c.address2),
-            address3:       try enc(c.address3),
-            city:           try enc(c.city),
-            state:          try enc(c.state),
-            postalCode:     try enc(c.postalCode),
-            country:        try enc(c.country),
-            company:        try enc(c.company),
-            email:          try enc(c.email),
-            phone:          try enc(c.phone),
-            ssn:            try enc(c.ssn),
-            username:       try enc(c.username),
-            passportNumber: try enc(c.passportNumber),
-            licenseNumber:  try enc(c.licenseNumber)
+            title:          try enc(c.title, o?.title),
+            firstName:      try enc(c.firstName, o?.firstName),
+            middleName:     try enc(c.middleName, o?.middleName),
+            lastName:       try enc(c.lastName, o?.lastName),
+            address1:       try enc(c.address1, o?.address1),
+            address2:       try enc(c.address2, o?.address2),
+            address3:       try enc(c.address3, o?.address3),
+            city:           try enc(c.city, o?.city),
+            state:          try enc(c.state, o?.state),
+            postalCode:     try enc(c.postalCode, o?.postalCode),
+            country:        try enc(c.country, o?.country),
+            company:        try enc(c.company, o?.company),
+            email:          try enc(c.email, o?.email),
+            phone:          try enc(c.phone, o?.phone),
+            ssn:            try enc(c.ssn, o?.ssn),
+            username:       try enc(c.username, o?.username),
+            passportNumber: try enc(c.passportNumber, o?.passportNumber),
+            licenseNumber:  try enc(c.licenseNumber, o?.licenseNumber),
+            unknown:        o?.unknown ?? [:]
         )
     }
 
     // MARK: - Private: SSH Key reverse map
 
-    private func toRawSSHKey(_ c: DraftSSHKeyContent, keys: CryptoKeys) throws -> RawSSHKeyData {
-        // keyFingerprint is auto-derived and not sent to the API — it is server-authoritative.
-        RawSSHKeyData(
-            privateKey:     try c.privateKey.map  { try encryptString($0, keys: keys) },
-            publicKey:      try c.publicKey.map   { try encryptString($0, keys: keys) },
-            keyFingerprint: nil
-        )
+    private func toRawSSHKey(_ c: DraftSSHKeyContent, keys: CryptoKeys, original: RawSSHKeyData?) throws -> RawSSHKeyData {
+        let fingerprint: String?
+        let oldPublic = try original?.publicKey.map { try decryptRequired($0, field: "publicKey", keys: keys) }
+        if let original, oldPublic == c.publicKey {
+            fingerprint = original.keyFingerprint
+        } else if let publicKey = c.publicKey, !publicKey.isEmpty {
+            fingerprint = try encryptString(PrizmCryptoServiceImpl.openSSHKeyFingerprint(publicKey), keys: keys)
+        } else {
+            fingerprint = nil
+        }
+        return RawSSHKeyData(
+            privateKey: try reencrypt(c.privateKey, original: original?.privateKey, keys: keys),
+            publicKey: try reencrypt(c.publicKey, original: original?.publicKey, keys: keys),
+            keyFingerprint: fingerprint,
+            unknown: original?.unknown ?? [:])
     }
 
     // MARK: - Private: Custom fields reverse map
@@ -525,8 +792,160 @@ nonisolated final class CipherMapper: Sendable {
         } catch let e as EncStringError {
             throw e
         } catch {
-            Self.logger.error("Field decryption failed: \(field, privacy: .public)")
+            Self.logger.error("Field decryption failed: \(field, privacy: .private)")
             throw CipherMapperError.fieldDecryptionFailed(field)
         }
+    }
+}
+
+// MARK: - Passkey persistence bridge
+
+nonisolated extension CipherMapper {
+    /// Goal: unwrap the effective item key before reading passkey metadata (Bitwarden
+    /// Security Whitepaper §4). Private keys remain encrypted until assertion signing.
+    /// wrappingKeys must be the owning vault/organization keys, as for normal edits.
+    func passkeyCredentials(in context: CipherUpdateContext, wrappingKeys: CryptoKeys) throws -> [any PasskeyCredential] {
+        let (raw, keys) = try passkeyState(context, wrappingKeys: wrappingKeys)
+        return (raw.login?.fido2Credentials ?? []).compactMap {
+            do { return try PasskeyCredentialMapper().credential(from: $0, keys: keys) }
+            catch {
+                Self.logger.error("Skipping malformed passkey credential")
+                return nil
+            }
+        }
+    }
+
+    /// Goal: append an encrypted passkey without changing any preserved wire field;
+    /// Bitwarden cipher format §4, WebAuthn L3 §6.3.2. Attach the returned context to
+    /// the login content before making a DraftVaultItem; normal create/update uses it.
+    func addingPasskey(_ credential: any PasskeyCredential, to context: CipherUpdateContext,
+                       wrappingKeys: CryptoKeys) throws -> CipherUpdateContext {
+        let (raw, keys) = try passkeyState(context, wrappingKeys: wrappingKeys)
+        let existing = try passkeyCredentials(in: context, wrappingKeys: wrappingKeys)
+        guard !existing.contains(where: { $0.credentialId == credential.credentialId }) else {
+            throw PasskeyError.excludedCredential
+        }
+        let encrypted = try PasskeyCredentialMapper().encrypt(credential, keys: keys)
+        return replacingPasskeys(in: raw, with: (raw.login?.fido2Credentials ?? []) + [encrypted])
+    }
+
+    /// Goal: persist a successful assertion counter without decrypting/re-encrypting
+    /// keyValue, WebAuthn L3 §6.1.1. Caller serializes this with assertion generation.
+    func updatingPasskeyCounter(credentialId: Data, counter: UInt32, in context: CipherUpdateContext,
+                                wrappingKeys: CryptoKeys) throws -> CipherUpdateContext {
+        let (raw, keys) = try passkeyState(context, wrappingKeys: wrappingKeys)
+        let mapper = PasskeyCredentialMapper()
+        var credentials = raw.login?.fido2Credentials ?? []
+        guard let index = credentials.firstIndex(where: {
+            (try? mapper.credentialID(from: $0, keys: keys)) == credentialId
+        }) else { throw PasskeyError.credentialNotAllowed }
+        let stored = try mapper.credential(from: credentials[index], keys: keys)
+        guard (stored.counter == 0 && counter == 0) || (stored.counter < UInt32.max && counter == stored.counter + 1) else {
+            throw PasskeyError.invalidRequest
+        }
+        credentials[index] = try mapper.replacingCounter(in: credentials[index], with: counter, keys: keys)
+        return replacingPasskeys(in: raw, with: credentials)
+    }
+
+    /// Remove only the selected encrypted entry (Bitwarden cipher format §4).
+    /// Unreadable siblings are retained verbatim; their keys are never re-encrypted.
+    func removingPasskey(credentialId: Data, from context: CipherUpdateContext,
+                         wrappingKeys: CryptoKeys) throws -> CipherUpdateContext {
+        let (raw, keys) = try passkeyState(context, wrappingKeys: wrappingKeys)
+        let mapper = PasskeyCredentialMapper()
+        var credentials = raw.login?.fido2Credentials ?? []
+        let matches = credentials.indices.filter {
+            (try? mapper.credentialID(from: credentials[$0], keys: keys)) == credentialId
+        }
+        guard matches.count == 1, let index = matches.first else { throw PasskeyError.credentialNotAllowed }
+        credentials.remove(at: index)
+        return replacingPasskeys(in: raw, with: credentials)
+    }
+
+    /// Goal: honor per-item key wrapping rather than encrypt with the wrong key;
+    /// Bitwarden Security Whitepaper §4. Reject non-login/missing preservation state.
+    private func passkeyState(_ context: CipherUpdateContext, wrappingKeys: CryptoKeys) throws -> (RawCipher, CryptoKeys) {
+        guard let state = context.state as? PreservedCipher, state.raw.type == 1, state.raw.login != nil else {
+            throw PasskeyError.invalidStoredCredential
+        }
+        var key = try resolveCipherKey(state.raw.key, wrappingKeys: wrappingKeys)
+        defer { key.wipe() }
+        return (state.raw, CryptoKeys(encryptionKey: key.prefix(32), macKey: key.suffix(32)))
+    }
+
+    private func replacingPasskeys(in raw: RawCipher, with credentials: [RawFido2Credential]) -> CipherUpdateContext {
+        var login = raw.login
+        login?.fido2Credentials = credentials
+        let updated = RawCipher(id: raw.id, organizationId: raw.organizationId, folderId: raw.folderId,
+            type: raw.type, name: raw.name, notes: raw.notes, favorite: raw.favorite, reprompt: raw.reprompt,
+            deletedDate: raw.deletedDate, creationDate: raw.creationDate, revisionDate: raw.revisionDate,
+            login: login, card: raw.card, identity: raw.identity, secureNote: raw.secureNote, sshKey: raw.sshKey,
+            fields: raw.fields, key: raw.key, collectionIds: raw.collectionIds, attachments: raw.attachments,
+            passwordHistory: raw.passwordHistory, unknown: raw.unknown)
+        return CipherUpdateContext(state: PreservedCipher(updated))
+    }
+}
+
+extension CipherMapper {
+    /// Rebase an outbox operation against authenticated server ciphertext. Credential
+    /// IDs make retry after a lost PUT response idempotent; counters never decrease.
+    /// WebAuthn L3 §6.1.1; all unrelated encrypted fields remain server-owned.
+    func reapplyingPendingPasskey(_ record: PendingPasskeyChange, target: RawCipher,
+                                 fresh: RawCipher, keys: CryptoKeys, resolvedCipherID: String? = nil) throws -> RawCipher? {
+        guard target.id == record.cipherId, fresh.id == (resolvedCipherID ?? record.cipherId),
+              target.organizationId == fresh.organizationId else { throw PendingPasskeyChangeError.invalidPayload }
+        let original = CipherUpdateContext(state: PreservedCipher(target))
+        let current = CipherUpdateContext(state: PreservedCipher(fresh))
+        guard let desired = try passkeyCredentials(in: original, wrappingKeys: keys)
+            .first(where: { $0.credentialId == record.credentialID }) else { throw PendingPasskeyChangeError.invalidPayload }
+        let existing = try passkeyCredentials(in: current, wrappingKeys: keys)
+            .first { $0.credentialId == record.credentialID }
+        let updated: CipherUpdateContext
+        switch record.kind {
+        case .passkeyAdded:
+            if existing != nil { return nil }
+            updated = try addingPasskey(desired, to: current, wrappingKeys: keys)
+        case .counterUpdated:
+            guard let existing else { throw PasskeyError.credentialNotAllowed }
+            guard desired.counter > existing.counter else { return nil }
+            // A durable outbox may contain multiple increments since the server
+            // snapshot. Rebase monotonically rather than requiring exactly +1.
+            let (raw, effective) = try passkeyState(current, wrappingKeys: keys)
+            let mapper = PasskeyCredentialMapper()
+            var credentials = raw.login?.fido2Credentials ?? []
+            guard let index = credentials.firstIndex(where: {
+                (try? mapper.credentialID(from: $0, keys: effective)) == record.credentialID
+            }) else { throw PasskeyError.credentialNotAllowed }
+            credentials[index] = try mapper.replacingCounter(in: credentials[index], with: desired.counter, keys: effective)
+            updated = replacingPasskeys(in: raw, with: credentials)
+        }
+        guard let state = updated.state as? PreservedCipher else { throw PendingPasskeyChangeError.invalidPayload }
+        return state.raw
+    }
+}
+
+// Preserve legacy attachments without wrapped keys so sharing can reject them explicitly.
+// An empty key is an unavailable-key sentinel, never cryptographic key material.
+extension AttachmentDTO {
+    nonisolated init(from decoder: Decoder) throws {
+        enum Field: String, CodingKey { case id, fileName, key, size, sizeName, url }
+        let values = try decoder.container(keyedBy: Field.self)
+        self.init(id: try values.decode(String.self, forKey: .id),
+                  fileName: try values.decode(String.self, forKey: .fileName),
+                  key: try values.decodeIfPresent(String.self, forKey: .key) ?? "",
+                  size: try values.decode(String.self, forKey: .size),
+                  sizeName: try values.decode(String.self, forKey: .sizeName),
+                  url: try values.decodeIfPresent(String.self, forKey: .url))
+    }
+}
+
+extension CipherMapper {
+    func containsPasskey(_ id: Data, in cipher: RawCipher, wrappingKeys: CryptoKeys) throws -> Bool {
+        guard cipher.type == 1, !(cipher.login?.fido2Credentials?.isEmpty ?? true) else { return false }
+        let (_, effective) = try passkeyState(CipherUpdateContext(state: PreservedCipher(cipher)), wrappingKeys: wrappingKeys)
+        for credential in cipher.login?.fido2Credentials ?? [] {
+            if try PasskeyCredentialMapper().credentialID(from: credential, keys: effective) == id { return true }
+        }
+        return false
     }
 }

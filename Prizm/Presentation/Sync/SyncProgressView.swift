@@ -13,11 +13,11 @@ struct SyncProgressView: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: Spacing.pageMargin) {
             ProgressView()
                 .controlSize(.large)
                 .scaleEffect(1.5)
-                .padding(.bottom, 8)
+                .padding(.bottom, Spacing.headerGap)
 
             Text(message)
                 .font(Typography.progressLabel)
@@ -25,7 +25,7 @@ struct SyncProgressView: View {
                 .animation(AccessibilityInfo.prefersReducedMotion ? nil : .easeInOut, value: message)
                 .accessibilityIdentifier(AccessibilityID.Sync.progressMessage)
         }
-        .frame(minWidth: 480, minHeight: 320)
+        .frame(minWidth: ControlMetrics.progressWindowMinWidth, minHeight: ControlMetrics.progressWindowMinHeight)
         .padding(Spacing.screenHorizontal)
     }
 }

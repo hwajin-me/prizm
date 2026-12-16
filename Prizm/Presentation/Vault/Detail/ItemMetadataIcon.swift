@@ -1,0 +1,64 @@
+import SwiftUI
+
+struct ItemMetadataIcon: View {
+    let icon: ItemMetadata.Icon
+    let load: ((URL) async -> Data?)?
+    var item: VaultItem? = nil
+    var fallbackSymbol: String = "key.fill"
+    var size: CGFloat = Spacing.pageTop
+    var faviconLoader: FaviconLoader? = nil
+    var fallbackDomain: String? = nil
+    var fallbackType: ItemType = .login
+    /// Called with the reason a custom web icon failed, or nil once it loaded. Only the detail
+    /// header passes this; list rows stay quiet.
+    var onFailure: ((String?) -> Void)? = nil
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            switch icon {
+            case .symbol(let name):
+                Image(systemName: name).resizable().scaledToFit()
+            case .url, .attachment:
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFit()
+                } else {
+                    if let faviconLoader {
+                        FaviconView(domain: fallbackDomain, itemType: fallbackType, loader: faviconLoader, size: size)
+                    } else {
+                        Image(systemName: fallbackSymbol).font(Typography.pageTitle)
+                    }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .task(id: "\(item?.id ?? ""):\(item?.revisionDate.timeIntervalSince1970 ?? 0):\(icon)") {
+            image = nil
+            if case .attachment(let id) = icon, let item {
+                let loaded = await AttachmentIconService.shared.image(item: item, id: id)
+                if !Task.isCancelled { image = loaded }
+            }
+            if case .url(let url) = icon {
+                if AttachmentIconService.shared.urlLoader != nil || load == nil {
+                    do {
+                        let loaded = try await AttachmentIconService.shared.loadImage(url: url)
+                        if !Task.isCancelled { image = loaded; onFailure?(nil) }
+                    } catch is CancellationError {
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        onFailure?((error as? LocalizedError)?.errorDescription ?? MetadataIconError.unavailable.localizedDescription)
+                    }
+                } else if let load {
+                    // Decoded off the main actor and only at display size, like every other icon.
+                    if let data = await load(url), let thumbnail = await AttachmentIconService.displayThumbnail(data),
+                       !Task.isCancelled {
+                        image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+                    }
+                }
+            } else {
+                onFailure?(nil)
+            }
+        }
+    }
+}

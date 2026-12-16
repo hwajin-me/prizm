@@ -15,23 +15,24 @@ struct SyncStatusView: View {
     let label: String
 
     var body: some View {
+        // Padding comes from the sidebar footer, which also holds the sync button.
         Text(label)
             .font(Typography.listSubtitle)
             .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(label)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.sidebarHorizontal)
-            .padding(.top, Spacing.rowVertical)
-            .padding(.bottom, Spacing.sidebarStatusBottom)
             .accessibilityIdentifier(AccessibilityID.Vault.syncStatusLabel)
     }
 }
 
 #Preview("Synced recently") {
     SyncStatusView(label: "Synced 2 minutes ago")
-        .frame(width: 220)
+        .frame(width: ControlMetrics.sidebarColumnIdeal)
 }
 
 #Preview("Never synced") {
     SyncStatusView(label: "Never synced")
-        .frame(width: 220)
+        .frame(width: ControlMetrics.sidebarColumnIdeal)
 }

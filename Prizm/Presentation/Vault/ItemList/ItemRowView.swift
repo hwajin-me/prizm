@@ -2,134 +2,201 @@ import SwiftUI
 
 // MARK: - ItemRowView
 
-/// A single row in the item list, showing favicon/type-icon, name, subtitle, and favorite star.
+/// A single row in the item list: icon, name, subtitle and status symbols.
 ///
-/// FR-021: type-specific subtitle
-///   - Login:       username
-///   - Card:        `*` + last 4 digits of card number
-///   - Identity:    first + last name; falls back to email; then blank (FR-046)
-///   - Secure Note: first 30 chars of note body truncated with `…`
-///   - SSH Key:     key fingerprint, or "[No fingerprint]" if absent (FR-047)
+/// Everything shown comes from a precomputed `ItemListRow` (see `ItemListModel.swift`), so the
+/// body does no metadata or template parsing.
 ///
-/// FR-022: favorite star indicator (display-only)
-/// FR-009: favicon with SF Symbol fallback
+/// FR-021 type-specific subtitle · FR-022 favorite indicator · FR-009 favicon with fallback
 struct ItemRowView: View {
 
-    let item:          VaultItem
+    @Environment(\.colorSchemeContrast) private var contrast
+    let row: ItemListRow
     let faviconLoader: FaviconLoader
-    var searchQuery:   String? = nil
-    /// Org name shown as a small badge when the item belongs to an organization (FR task 6.1).
-    var orgName:       String? = nil
+    var searchQuery: String? = nil
+
+    init(row: ItemListRow, faviconLoader: FaviconLoader, searchQuery: String? = nil) {
+        self.row = row
+        self.faviconLoader = faviconLoader
+        self.searchQuery = searchQuery
+    }
+
+    /// Convenience for short lists (menu bar panel, Trash) that are not precomputed.
+    init(item: VaultItem, faviconLoader: FaviconLoader, searchQuery: String? = nil, orgName: String? = nil) {
+        self.init(row: ItemListRow(item: item, orgName: orgName), faviconLoader: faviconLoader, searchQuery: searchQuery)
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            FaviconView(
-                domain:    primaryDomain(for: item),
-                itemType:  itemType(for: item),
-                loader:    faviconLoader,
-                size:      26
-            )
+        HStack(spacing: Spacing.itemRowGap) {
+            VaultItemIcon(row: row, faviconLoader: faviconLoader, size: Spacing.itemRowIconSize)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(styledName)
-                    .font(.headline)
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                Text(styled(row.name.isEmpty ? "Untitled" : row.name))
+                    .font(Typography.listTitle)
                     .lineLimit(1)
-                if let subtitle = subtitle(for: item) {
-                    Text(styledSubtitle(subtitle))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                if let org = orgName {
-                    Text(org)
+                if let subtitle = displayedSubtitle {
+                    Text(styled(subtitle))
                         .font(Typography.listSubtitle)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .padding(.horizontal, Spacing.badgeHorizontal)
-                        .padding(.vertical, Spacing.badgeVertical)
-                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: Spacing.badgeCornerRadius))
                 }
             }
+            Spacer(minLength: Spacing.small)
+            statusSymbols
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, Spacing.listRowVertical)
+        // One VoiceOver element: "Alpha Bank, user-alpha, Favorite, Shared".
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.name.isEmpty ? "Untitled" : row.name)
+        .accessibilityValue(accessibilityValue)
     }
 
-    // MARK: - Highlighted text helpers
-
-    private var styledName: AttributedString {
-        guard let q = searchQuery, !q.isEmpty else { return AttributedString(item.name) }
-        return Self.highlightedText(item.name, query: q)
+    @ViewBuilder
+    private var statusSymbols: some View {
+        HStack(spacing: Spacing.small) {
+            if row.hasPasskey { ItemLabel(kind: .passkey, compact: true) }
+            if !row.item.attachments.isEmpty { ItemLabel(kind: .attachments, compact: true) }
+            if let org = row.orgName { ItemLabel(kind: .organization(org), compact: true) }
+            if row.item.reprompt != 0 { ItemLabel(kind: .reprompt, compact: true) }
+            if row.item.isFavorite { ItemLabel(kind: .favorite, compact: true) }
+        }
+        .imageScale(.small)
+        .foregroundStyle(.secondary)
     }
 
-    private func styledSubtitle(_ text: String) -> AttributedString {
-        guard let q = searchQuery, !q.isEmpty else { return AttributedString(text) }
-        return Self.highlightedText(text, query: q)
+    /// The subtitle, followed by where a search matched ("Matched in Notes").
+    private var displayedSubtitle: String? {
+        let parts = [row.subtitle, row.matchSummary].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var accessibilityValue: String {
+        var parts: [String] = []
+        if let subtitle = displayedSubtitle { parts.append(subtitle) }
+        if row.item.isFavorite { parts.append("Favorite") }
+        if row.hasPasskey { parts.append("Passkey") }
+        if !row.item.attachments.isEmpty { parts.append("Attachments") }
+        if let org = row.orgName { parts.append("Shared in \(org)") }
+        if row.item.reprompt != 0 { parts.append("Master password re-prompt") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func styled(_ text: String) -> AttributedString {
+        guard let query = searchQuery, !query.isEmpty else { return AttributedString(text) }
+        return Self.highlightedText(text, query: query)
     }
 
     /// Returns an `AttributedString` with the first case-insensitive match of `query` rendered in bold.
+    /// Bolds the first match of each search word (case, accent and width insensitive, like the
+    /// search itself). Operators such as `type:login` are not words and are not highlighted.
     static func highlightedText(_ text: String, query: String) -> AttributedString {
         var result = AttributedString(text)
-        guard !query.isEmpty,
-              let range = text.range(of: query, options: .caseInsensitive) else {
-            return result
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        for word in highlightWords(in: query) {
+            guard let range = text.range(of: word, options: options) else { continue }
+            let lower = text.distance(from: text.startIndex, to: range.lowerBound)
+            let upper = text.distance(from: text.startIndex, to: range.upperBound)
+            let start = result.index(result.startIndex, offsetByCharacters: lower)
+            let end   = result.index(result.startIndex, offsetByCharacters: upper)
+            result[start..<end].inlinePresentationIntent = .stronglyEmphasized
         }
-        let lower = text.distance(from: text.startIndex, to: range.lowerBound)
-        let upper = text.distance(from: text.startIndex, to: range.upperBound)
-        let start = result.index(result.startIndex, offsetByCharacters: lower)
-        let end   = result.index(result.startIndex, offsetByCharacters: upper)
-        result[start..<end].inlinePresentationIntent = .stronglyEmphasized
         return result
     }
 
-    // MARK: - Subtitle (FR-021, FR-046, FR-047)
-
-    private func subtitle(for item: VaultItem) -> String? {
-        switch item.content {
-        case .login(let l):
-            return l.username
-
-        case .card(let c):
-            if let number = c.number, number.count >= 4 {
-                return "*" + String(number.suffix(4))
+    /// Search words of `query`: quoted phrases stay whole, operators are dropped.
+    static func highlightWords(in query: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        var quoted = false
+        func flush() {
+            let word = current.trimmingCharacters(in: .whitespaces)
+            current = ""
+            guard !word.isEmpty else { return }
+            if !quoted, let colon = word.firstIndex(of: ":"),
+               SearchOperators.keys.contains(word[..<colon].lowercased()) { return }
+            words.append(word)
+        }
+        for character in query {
+            if character == "\"" || character == "“" || character == "”" {
+                flush(); quoted.toggle()
+            } else if character.isWhitespace, !quoted {
+                flush()
+            } else {
+                current.append(character)
             }
-            return nil
-
-        case .identity(let i):
-            let firstName = i.firstName ?? ""
-            let lastName  = i.lastName  ?? ""
-            let fullName  = [firstName, lastName]
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-            if !fullName.isEmpty { return fullName }
-            if let email = i.email, !email.isEmpty { return email }
-            return nil
-
-        case .secureNote(let n):
-            guard let notes = n.notes, !notes.isEmpty else { return nil }
-            if notes.count <= 30 { return notes }
-            return String(notes.prefix(30)) + "…"
-
-        case .sshKey(let k):
-            if let fp = k.keyFingerprint, !fp.isEmpty { return fp }
-            return "[No fingerprint]"
         }
+        flush()
+        // Longest first, so a longer word is not hidden inside a shorter one's bold range.
+        return words.sorted { $0.count > $1.count }
     }
+}
 
-    // MARK: - Favicon helpers
+// MARK: - VaultItemIcon
 
-    private func primaryDomain(for item: VaultItem) -> String? {
-        guard case .login(let l) = item.content,
-              let first = l.uris.first else { return nil }
-        return URL(string: first.uri)?.host
-    }
+/// The one icon used for an item everywhere (list, codes, detail header, menu bar panel):
+/// custom icon, else favicon (logins), else a letter monogram (logins without a favicon),
+/// else the type or template symbol on a neutral tile.
+struct VaultItemIcon: View {
+    let row: ItemListRow
+    let faviconLoader: FaviconLoader
+    var size: CGFloat = Spacing.itemRowIconSize
+    var loadMetadataIcon: ((URL) async -> Data?)? = nil
+    /// See `ItemMetadataIcon.onFailure`.
+    var onIconFailure: ((String?) -> Void)? = nil
 
-    private func itemType(for item: VaultItem) -> ItemType {
-        switch item.content {
-        case .login:      return .login
-        case .card:       return .card
-        case .identity:   return .identity
-        case .secureNote: return .secureNote
-        case .sshKey:     return .sshKey
+    var body: some View {
+        Group {
+            if let icon = row.customIcon {
+                ItemMetadataIcon(icon: icon, load: loadMetadataIcon, item: row.item, fallbackSymbol: row.symbol,
+                                 size: size, faviconLoader: faviconLoader,
+                                 fallbackDomain: row.host, fallbackType: row.type, onFailure: onIconFailure)
+            } else if row.type == .login, !row.hasTemplate {
+                FaviconView(domain: row.host, itemType: .login, loader: faviconLoader, size: size,
+                            monogram: row.monogram)
+            } else {
+                SymbolTile(symbol: row.symbol, size: size)
+            }
         }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Type symbol on a quiet rounded tile, the same footprint as a favicon or monogram.
+struct SymbolTile: View {
+    let symbol: String
+    var size: CGFloat = Spacing.itemRowIconSize
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize)
+            .fill(.quaternary)
+            .overlay {
+                Image(systemName: symbol)
+                    .resizable().scaledToFit()
+                    .padding(size * 0.22)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Letter tile for a login without a favicon.
+struct MonogramTile: View {
+    let monogram: Monogram
+    var size: CGFloat = Spacing.itemRowIconSize
+
+    /// Decorative (hidden from VoiceOver); the name next to it carries the meaning.
+    static let palette: [Color] = [.blue, .indigo, .purple, .pink, .red, .orange, .green, .teal]
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize)
+            .fill(Self.palette[monogram.tint % Self.palette.count].gradient)
+            .overlay {
+                Text(monogram.letter)
+                    .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }

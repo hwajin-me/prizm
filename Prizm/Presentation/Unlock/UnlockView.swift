@@ -17,80 +17,70 @@ struct UnlockView: View {
     @FocusState private var passwordFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
+        VStack(spacing: Spacing.authCardGap) {
             // MARK: App icon + biometric badge
             ZStack(alignment: .bottomTrailing) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
-                    .frame(width: 80, height: 80)
+                    .frame(width: Spacing.unlockIconSize, height: Spacing.unlockIconSize)
+                    .accessibilityHidden(true)
 
                 // Inline Touch ID badge — LAAuthenticationView routes auth through
                 // the app's own view hierarchy so no system modal dialog appears.
                 // Re-armed via .id(biometricContextVersion) after each attempt.
                 if viewModel.biometricUnlockAvailable {
                     EmbeddedTouchIDView(context: viewModel.biometricContext)
-                    .frame(width: 32, height: 32)
-                    .offset(x: 6, y: 6)
+                    .frame(width: Spacing.biometricBadgeSize, height: Spacing.biometricBadgeSize)
+                    .offset(x: Spacing.biometricBadgeOffset, y: Spacing.biometricBadgeOffset)
                     .id(viewModel.biometricContextVersion)
                     .accessibilityIdentifier(AccessibilityID.Unlock.biometricBadge)
                 }
             }
-            .padding(.bottom, 16)
 
             // MARK: Title
             Text("Prizm Is Locked")
                 .font(Typography.screenHeading)
                 .accessibilityIdentifier(AccessibilityID.Unlock.headerTitle)
-                .padding(.bottom, 6)
 
             // MARK: Subtitle — includes email so no separate field is needed (FR-003)
             Text(subtitleText)
                 .font(Typography.screenBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
-                .padding(.bottom, 20)
+                .frame(maxWidth: Spacing.authContentWidth)
 
             // MARK: Password field / loading
-            switch viewModel.flowState {
-            case .loading:
-                ProgressView()
-                    .controlSize(.regular)
-                    .frame(width: 200)
-                    .accessibilityIdentifier(AccessibilityID.Unlock.unlockButton)
-            case .syncing(let message):
-                VStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(message)
-                        .font(Typography.screenBody)
-                        .foregroundStyle(.secondary)
+            AuthSecretInput(title: "Master password", text: $viewModel.password)
+                .frame(width: Spacing.unlockFieldWidth)
+                .disabled(viewModel.flowState == .loading)
+                .focused($passwordFocused)
+                .onSubmit { unlockIfReady() }
+                .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
+            Button(action: unlockIfReady) {
+                AuthPrimaryLabel(title: "Unlock", loading: viewModel.flowState == .loading)
+            }
+            .buttonStyle(.borderedProminent)
+            .frame(width: Spacing.unlockFieldWidth)
+            .disabled(isUnlockDisabled)
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier(AccessibilityID.Unlock.unlockButton)
+            if viewModel.biometricUnlockAvailable {
+                // Re-arms with a fresh LAContext: one that already evaluated cannot run again.
+                Button("Unlock with \(biometricMethodName)", systemImage: "touchid") {
+                    viewModel.requestBiometricUnlock()
                 }
-                .frame(width: 200)
-            default:
-                SecureField("Enter password", text: $viewModel.password)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 200)
-                    .focused($passwordFocused)
-                    .onSubmit { unlockIfReady() }
-                    .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
+                .disabled(viewModel.flowState != .unlock)
             }
 
             // MARK: Error message
             if let error = viewModel.errorMessage {
-                Text(error)
+                InlineNotice(message: error, isError: true)
                     .font(Typography.screenBody)
-                    .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
+                    .frame(maxWidth: Spacing.authContentWidth)
                     .transition(.opacity)
-                    .padding(.top, 10)
                     .accessibilityIdentifier(AccessibilityID.Unlock.errorMessage)
             }
-
-            Spacer()
 
             // MARK: Sign in with a different account — FR-039
             Button("Sign in with a different account") {
@@ -99,11 +89,18 @@ struct UnlockView: View {
             .buttonStyle(.plain)
             .font(Typography.screenBody)
             .foregroundStyle(.secondary)
-            .padding(.bottom, 24)
             .accessibilityIdentifier(AccessibilityID.Unlock.switchAccount)
         }
-        .frame(minWidth: 480, minHeight: 400)
+        .padding(Spacing.authCardPadding)
+        .frame(width: Spacing.authCardWidth)
+        .modifier(AuthCardSurface())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
+        .toolbarVisibility(.hidden, for: .windowToolbar)
+        .frame(minWidth: Spacing.authWindowWidth, minHeight: Spacing.authWindowHeight)
         .onAppear { passwordFocused = true }
+        .onDisappear { viewModel.password = "" }
+        .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in viewModel.password = "" }
         // .task(id:) re-fires whenever biometricContextVersion changes (re-arm).
         // By the time the task runs, SwiftUI has re-rendered EmbeddedTouchIDView
         // with the new LAContext — so evaluatePolicy routes inline, not to a modal.
@@ -116,6 +113,7 @@ struct UnlockView: View {
                 onEnable: { viewModel.confirmEnrollBiometric() },
                 onDismiss: { viewModel.dismissEnrollmentPrompt() }
             )
+            .prizmWindowChrome()
             .accessibilityIdentifier(AccessibilityID.Unlock.enrollmentPrompt)
         }
     }
@@ -141,13 +139,19 @@ struct UnlockView: View {
         }
     }
 
-    private var biometricMethodName: String {
-        switch LAContext().biometryType {
+    private var biometricMethodName: String { Self.biometricMethodName }
+
+    /// Read once: the hardware does not change while Prizm runs, and an LAContext per render
+    /// is wasted work on every keystroke in the password field.
+    private static let biometricMethodName: String = {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        switch context.biometryType {
         case .touchID: return "Touch ID"
         case .faceID:  return "Face ID"
         default:       return "Biometrics"
         }
-    }
+    }()
 
 }
 

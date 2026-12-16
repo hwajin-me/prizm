@@ -8,18 +8,22 @@ import os.log
 nonisolated enum BatchItemState: Equatable {
     case valid                  // passes size validation; not yet uploaded
     case tooLarge               // exceeds 500 MB limit
+    case notAFile               // a folder or package; only single files can be attached
     case uploading              // upload Task is in-flight
     case succeeded              // upload completed successfully
     case failed(String)         // upload failed with a human-readable message
 
     static func == (lhs: BatchItemState, rhs: BatchItemState) -> Bool {
         switch (lhs, rhs) {
-        case (.valid, .valid), (.tooLarge, .tooLarge),
+        case (.valid, .valid), (.tooLarge, .tooLarge), (.notAFile, .notAFile),
              (.uploading, .uploading), (.succeeded, .succeeded): return true
         case (.failed(let l), .failed(let r)):                   return l == r
         default: return false
         }
     }
+
+    /// Items that will never upload; they do not keep the sheet open after a batch.
+    var isRejected: Bool { self == .tooLarge || self == .notAFile }
 }
 
 // MARK: - AttachmentBatchItem
@@ -36,14 +40,17 @@ nonisolated struct AttachmentBatchItem: Identifiable {
     let sizeName:  String
     let sizeBytes: Int
     var state:     BatchItemState
+    /// Uploaded fraction (0...1) while `state == .uploading`.
+    var progress:  Double? = nil
 
-    init(fileURL: URL, sizeBytes: Int) {
+    init(fileURL: URL, sizeBytes: Int, isRegularFile: Bool = true) {
         self.id        = UUID()
         self.fileURL   = fileURL
         self.fileName  = fileURL.lastPathComponent
         self.sizeBytes = sizeBytes
         self.sizeName  = ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file)
-        self.state     = sizeBytes > 500 * 1024 * 1024 ? .tooLarge : .valid
+        if !isRegularFile { self.state = .notAFile }
+        else { self.state = sizeBytes > AttachmentLimits.maximumBytes ? .tooLarge : .valid }
     }
 }
 
@@ -87,9 +94,20 @@ final class AttachmentBatchViewModel: Identifiable {
 
     // MARK: - Derived state
 
-    /// `true` if at least one item is valid for upload.
+    /// `true` if at least one item can be uploaded or retried.
     var canConfirm: Bool {
-        !isUploading && items.contains { $0.state == .valid }
+        !isUploading && items.contains { $0.state == .valid || $0.isFailed }
+    }
+
+    /// `true` once a batch ran and some files failed: Confirm then retries only those.
+    var hasFailures: Bool { items.contains { $0.isFailed } }
+
+    /// Overall fraction across the files being uploaded, for one combined progress bar.
+    var overallProgress: Double? {
+        let active = items.filter { $0.state == .uploading || $0.state == .succeeded }
+        guard isUploading, !active.isEmpty else { return nil }
+        let done = active.reduce(0.0) { $0 + ($1.state == .succeeded ? 1 : ($1.progress ?? 0)) }
+        return done / Double(active.count)
     }
 
     // MARK: - Private
@@ -112,8 +130,9 @@ final class AttachmentBatchViewModel: Identifiable {
     /// before the user clicks Confirm.
     func loadItems(from urls: [URL]) {
         items = urls.map { url in
-            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-            return AttachmentBatchItem(fileURL: url, sizeBytes: bytes)
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            return AttachmentBatchItem(fileURL: url, sizeBytes: values?.fileSize ?? 0,
+                                       isRegularFile: values?.isRegularFile ?? true)
         }
     }
 
@@ -121,12 +140,10 @@ final class AttachmentBatchViewModel: Identifiable {
 
     /// Maximum number of concurrent upload tasks.
     ///
-    /// Limits memory pressure (each in-flight upload holds up to 500 MB of file bytes)
-    /// and avoids overwhelming the server or saturating the user's upstream bandwidth.
-    /// 4 was chosen as a balance: high enough to keep the connection pipeline busy on
-    /// fast networks, low enough that worst-case memory is ~2 GB (4 × 500 MB) rather
-    /// than unbounded.
-    private static let maxConcurrentUploads = 4
+    /// Each in-flight upload briefly holds the file plus its encrypted copy (up to about
+    /// 1 GB for a 500 MB file), so two keeps the worst case near 2 GB while still overlapping
+    /// one file's encryption with another's network transfer.
+    private static let maxConcurrentUploads = 2
 
     /// Launches up to `maxConcurrentUploads` concurrent upload Tasks for valid items.
     ///
@@ -137,7 +154,8 @@ final class AttachmentBatchViewModel: Identifiable {
         guard !isUploading else { return }
         isUploading = true
 
-        let validIndices = items.indices.filter { items[$0].state == .valid }
+        // A second Confirm after a partial failure retries only the failed files.
+        let validIndices = items.indices.filter { items[$0].state == .valid || items[$0].isFailed }
         guard !validIndices.isEmpty else {
             isUploading = false
             return
@@ -149,6 +167,7 @@ final class AttachmentBatchViewModel: Identifiable {
         let (stream, continuation) = AsyncStream<Int>.makeStream()
         for idx in validIndices {
             items[idx].state = .uploading
+            items[idx].progress = nil
             continuation.yield(idx)
         }
         continuation.finish()
@@ -179,7 +198,7 @@ final class AttachmentBatchViewModel: Identifiable {
             }
             self.uploadTasks.removeAll()
             self.isUploading = false
-            if self.items.allSatisfy({ $0.state == .succeeded || $0.state == .tooLarge }) {
+            if self.items.allSatisfy({ $0.state == .succeeded || $0.state.isRejected }) {
                 self.isDismissed = true
             }
         }
@@ -211,31 +230,46 @@ final class AttachmentBatchViewModel: Identifiable {
     // MARK: - Private
 
     private func uploadItem(_ item: AttachmentBatchItem, at index: Int) async {
-        var fileData: Data
-        do {
-            fileData = try Data(contentsOf: item.fileURL)
-        } catch {
-            items[index].state = .failed("Could not read file: \(error.localizedDescription)")
-            return
+        let itemID = item.id
+        let relay = ProgressRelay { [weak self] value in
+            guard let self, let current = self.items.firstIndex(where: { $0.id == itemID }),
+                  self.items[current].state == .uploading else { return }
+            self.items[current].progress = max(self.items[current].progress ?? 0, value)
         }
-
         do {
+            // The use case reads and encrypts the file off the main actor and zeroes the
+            // plaintext on every exit path.
             _ = try await uploadUseCase.execute(
                 cipherId: cipherId,
                 fileName: item.fileName,
-                data:     fileData
+                fileURL:  item.fileURL,
+                progress: relay.handler
             )
-            fileData.resetBytes(in: fileData.indices)
+            guard !Task.isCancelled, items.indices.contains(index), items[index].id == item.id else { return }
             items[index].state = .succeeded
-            logger.info("batch upload succeeded: \(item.fileName, privacy: .public)")
+            items[index].progress = 1
+            logger.info("batch upload succeeded")
         } catch is CancellationError {
-            fileData.resetBytes(in: fileData.indices)
-            // State stays .uploading — will be cleaned up by cancel()
+            // State stays .uploading — cancel() dismisses the sheet.
         } catch {
-            fileData.resetBytes(in: fileData.indices)
-            let msg = error.localizedDescription
-            items[index].state = .failed(msg)
-            logger.error("batch upload failed: \(item.fileName, privacy: .public) — \(msg, privacy: .public)")
+            guard !Task.isCancelled, items.indices.contains(index), items[index].id == item.id else { return }
+            items[index].state = .failed(Self.message(for: error))
+            items[index].progress = nil
+            logger.error("batch upload failed")
         }
+    }
+
+    private static func message(for error: Error) -> String {
+        if case AttachmentError.premiumRequired = error {
+            return "Attachment storage requires a premium Bitwarden subscription."
+        }
+        return error.localizedDescription
+    }
+}
+
+nonisolated extension AttachmentBatchItem {
+    var isFailed: Bool {
+        if case .failed = state { return true }
+        return false
     }
 }

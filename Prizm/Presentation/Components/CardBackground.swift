@@ -18,10 +18,10 @@ struct CardBackground: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(Color("CardBackground"))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: ControlMetrics.cardCornerRadius))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.primary.opacity(Opacity.cardBorder(contrast)), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: ControlMetrics.cardCornerRadius)
+                    .stroke(Color.primary.opacity(Opacity.cardBorder(contrast)), lineWidth: ControlMetrics.cardBorderWidth)
             )
     }
 }
@@ -60,17 +60,17 @@ struct DetailSectionCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
             if Self.hasHeader(title) {
                 Text(title!)
-                    .font(.headline)
-                    .padding(.leading, 4)
+                    .font(Typography.sectionHeader)
+                    .padding(.leading, Spacing.headerGap)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(
                         AccessibilityID.Detail.cardHeader(title!)
                     )
             }
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Spacing.none) {
                 content
             }
             .cardBackground()

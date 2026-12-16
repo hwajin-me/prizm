@@ -20,6 +20,15 @@ enum UnlockFlowState: Equatable {
 ///
 /// The user has a stored session; this screen re-derives the vault key from the
 /// master password locally (no network call) then re-syncs the vault.
+///
+/// Two unlock paths can be live at once: an armed Touch ID prompt that waits for a finger,
+/// and the password field. Only one may load keys and start the session sync:
+/// - A waiting Touch ID prompt never blocks the password field (`unlockInProgress` is set
+///   only once keys are being loaded, not while the sensor waits).
+/// - Password entry supersedes Touch ID: it invalidates the prompt's `LAContext`, waits for
+///   that attempt to end, and adopts keys it already loaded instead of deriving them again.
+/// - `invalidate()` (lock, sign-out) supersedes both. A late Touch ID or password result then
+///   locks the keys it loaded and never starts a sync.
 @MainActor
 final class UnlockViewModel: ObservableObject {
 
@@ -30,6 +39,48 @@ final class UnlockViewModel: ObservableObject {
     @Published private(set) var flowState: UnlockFlowState = .unlock
     @Published var showEnrollmentPrompt: Bool = false
     @Published private(set) var enrollmentReason: EnrollmentReason = .firstTime
+
+    /// Keys are being loaded or the session is being opened. A Touch ID prompt that is only
+    /// waiting for a finger does not count, so the password field keeps working meanwhile.
+    private var unlockInProgress = false
+    /// The pending Touch ID attempt. Its value is `true` only when it loaded vault keys after
+    /// password entry superseded it, so that password entry adopts those keys.
+    private var biometricTask: Task<Bool, Never>?
+    /// Bumped whenever a Touch ID attempt is superseded; a result from an older attempt is
+    /// never allowed to change the screen or start a sync.
+    private var biometricAttempt = 0
+    private var invalidated = false
+    private var refreshTask: Task<SyncResult, Error>?
+    private var unlockTask: Task<Void, Never>?
+    /// Sync started from the enrollment prompt (confirm or dismiss).
+    private var sessionTask: Task<Void, Never>?
+
+    /// Stops every unlock path. Called by `RootViewModel` when the vault locks or the user
+    /// signs out; the model is discarded afterwards.
+    func invalidate() {
+        invalidated = true
+        biometricAttempt += 1
+        biometricTask?.cancel()
+        unlockTask?.cancel()
+        refreshTask?.cancel()
+        sessionTask?.cancel()
+        // Ends a Touch ID evaluation that is still waiting for a finger.
+        biometricContext.invalidate()
+        password = ""
+    }
+
+    /// Waits until no unlock path can still load keys or publish a sync result.
+    ///
+    /// None of the awaited tasks waits on the caller: the Touch ID evaluation ends because
+    /// `invalidate()` invalidated its context, and the sync task was cancelled.
+    func finishInvalidation() async {
+        _ = await biometricTask?.value
+        await unlockTask?.value
+        await sessionTask?.value
+        _ = await refreshTask?.result
+    }
+
+    var onSyncResult: ((SyncResult) -> Void)?
 
     // MARK: - Dependencies
 
@@ -46,7 +97,8 @@ final class UnlockViewModel: ObservableObject {
     // MARK: - Biometric context (LAAuthenticationView re-arming)
 
     /// The current `LAContext` shared with the embedded `LAAuthenticationView`.
-    /// Replaced with a fresh instance on each re-arm so the view can re-authenticate.
+    /// Replaced with a fresh instance on each re-arm: an evaluated or invalidated context
+    /// cannot evaluate again.
     @Published private(set) var biometricContext = LAContext()
 
     /// Incremented on every re-arm so SwiftUI recreates `EmbeddedTouchIDView` via `.id()`.
@@ -72,73 +124,70 @@ final class UnlockViewModel: ObservableObject {
     var email: String { account.email }
 
     /// Whether biometric unlock is available for this device and session.
+    /// Read live: Touch ID can be turned off in Settings or invalidated by an attempt.
     var biometricUnlockAvailable: Bool { auth.biometricUnlockAvailable }
 
     // MARK: - Actions
 
+    /// Unlocks with the typed master password. Works while a Touch ID prompt is waiting.
     func unlock() {
+        guard !invalidated, !unlockInProgress, flowState == .unlock else { return }
+
+        // Convert the password String to Data at this boundary so the KDF stack
+        // receives `Data` that can be zeroed after use (Constitution §III).
+        guard var passwordData = password.data(using: .utf8), !passwordData.isEmpty else {
+            errorMessage = "Enter your master password."
+            return
+        }
+
+        unlockInProgress = true
         logger.info("Unlock flow started")
         errorMessage = nil
         flowState    = .loading
 
-        // Convert the password String to Data at this boundary so the KDF stack
-        // receives `Data` that can be zeroed after use (Constitution §III).
-        guard let passwordData = password.data(using: .utf8) else {
-            errorMessage = "Invalid password encoding."
-            flowState    = .unlock
-            return
-        }
+        // Supersede the waiting Touch ID prompt: invalidating its context ends the
+        // evaluation, and the bumped attempt stops its result from opening the session.
+        biometricAttempt += 1
+        let pendingBiometric = biometricTask
+        biometricTask = nil
+        biometricContext.invalidate()
 
-        Task {
-            do {
-                _ = try await auth.unlockWithPassword(passwordData)
-                // Clear the password field after a successful unlock so the plaintext
-                // does not linger in the published property.
-                password = ""
-                await checkEnrollmentOrSync()
-            } catch let err as AuthError {
-                logger.error("Unlock failed: \(err.localizedDescription, privacy: .public)")
-                errorMessage = err.errorDescription
-                flowState    = .unlock
-            } catch {
-                logger.error("Unlock failed: \(error.localizedDescription, privacy: .public)")
-                errorMessage = error.localizedDescription
-                flowState    = .unlock
+        unlockTask = Task {
+            defer { passwordData.wipe() }
+            // Touch ID may already have loaded keys before it was superseded; adopt them
+            // rather than leave them loaded behind a failed password attempt.
+            let adoptedBiometricKeys = await pendingBiometric?.value ?? false
+            guard !invalidated else {
+                if adoptedBiometricKeys { await auth.lockVault() }
+                return
             }
+            if !adoptedBiometricKeys {
+                do {
+                    _ = try await auth.unlockWithPassword(passwordData)
+                } catch {
+                    guard !invalidated else { return }
+                    unlockInProgress = false
+                    logger.error("Unlock failed: \(error.localizedDescription, privacy: .public)")
+                    errorMessage = Self.message(for: error)
+                    flowState    = .unlock
+                    // A wrong password must not leave Touch ID disarmed.
+                    rearmBiometrics()
+                    return
+                }
+            }
+            // Clear the password field after a successful unlock so the plaintext
+            // does not linger in the published property.
+            password = ""
+            guard !invalidated else { await auth.lockVault(); return }
+            await checkEnrollmentOrSync()
         }
     }
 
-    /// Attempts biometric unlock. On success, proceeds to sync.
-    /// On cancellation, re-arms the sensor immediately (always-armed behaviour —
-    /// design Decision 2). On lockout or invalidation, shows an error and stops.
+    /// Attempts biometric unlock through the system prompt (used when no embedded
+    /// `LAAuthenticationView` provider is injected). On cancellation the sensor re-arms
+    /// immediately (always-armed behaviour, design Decision 2).
     func unlockWithBiometrics() {
-        Task {
-            do {
-                _ = try await auth.unlockWithBiometrics()
-                lastBiometricInvalidated = false
-                await checkEnrollmentOrSync()
-            } catch let err as AuthError where err == .biometricInvalidated {
-                lastBiometricInvalidated = true
-                errorMessage = err.errorDescription
-                flowState = .unlock
-                // Intentionally NOT re-arming — invalidation requires password entry.
-            } catch let err as AuthError where err == .biometricItemNotFound {
-                // Keychain item deleted externally — degrade silently, no error shown.
-                // biometricUnlockAvailable will return false now (flag cleared in repo).
-                _ = err
-                flowState = .unlock
-            } catch let err as NSError
-                where err.domain == NSOSStatusErrorDomain && err.code == Int(errSecUserCanceled) {
-                // User cancelled — re-arm immediately so the sensor is always ready.
-                // No error shown; password field stays available in parallel.
-                flowState = .unlock
-                triggerBiometricUnlockIfAvailable()
-            } catch {
-                // Lockout or other failure — show the error, stop re-arming.
-                errorMessage = error.localizedDescription
-                flowState = .unlock
-            }
-        }
+        startBiometricAttempt(embedded: false) { [auth] _ in try await auth.unlockWithBiometrics() }
     }
 
     /// Triggers biometric unlock via the embedded `LAAuthenticationView` path.
@@ -147,34 +196,7 @@ final class UnlockViewModel: ObservableObject {
     /// `evaluatePolicy` is called — no system modal appears.
     func triggerEmbeddedBiometricIfAvailable() {
         guard biometricUnlockAvailable, let provider = embeddedBiometric else { return }
-        Task {
-            do {
-                _ = try await provider.unlockWithBiometrics(context: biometricContext)
-                lastBiometricInvalidated = false
-                await checkEnrollmentOrSync()
-            } catch let err as AuthError where err == .biometricInvalidated {
-                lastBiometricInvalidated = true
-                errorMessage = err.errorDescription
-                flowState    = .unlock
-            } catch let err as AuthError where err == .biometricItemNotFound {
-                // Keychain item deleted externally — degrade silently, no error shown.
-                _ = err
-                flowState = .unlock
-            } catch let laError as LAError {
-                switch laError.code {
-                case .biometryLockout:
-                    // Locked out — show error, stop re-arming.
-                    errorMessage = laError.localizedDescription
-                    flowState    = .unlock
-                default:
-                    // Cancellation or transient failure — re-arm silently.
-                    rearmBiometrics()
-                }
-            } catch {
-                errorMessage = error.localizedDescription
-                flowState    = .unlock
-            }
-        }
+        startBiometricAttempt(embedded: true) { context in try await provider.unlockWithBiometrics(context: context) }
     }
 
     /// Triggers biometric unlock if available; no-op otherwise.
@@ -184,22 +206,36 @@ final class UnlockViewModel: ObservableObject {
         unlockWithBiometrics()
     }
 
+    /// "Unlock with Touch ID" button: re-arms with a fresh context when no prompt is waiting.
+    /// A context that already evaluated (cancelled, locked out) cannot be evaluated again.
+    func requestBiometricUnlock() {
+        guard !invalidated, !unlockInProgress, biometricTask == nil, biometricUnlockAvailable else { return }
+        if embeddedBiometric != nil {
+            rearmBiometrics()
+        } else {
+            unlockWithBiometrics()
+        }
+    }
+
     /// Replaces `biometricContext` with a fresh `LAContext` and increments the version
-    /// counter so `UnlockView` recreates `EmbeddedTouchIDView` via `.id()`.
+    /// counter so `UnlockView` recreates `EmbeddedTouchIDView` via `.id()`; its `.task(id:)`
+    /// then arms the new prompt.
     func rearmBiometrics() {
+        guard !invalidated else { return }
         biometricContext        = LAContext()
         biometricContextVersion += 1
     }
 
     /// Called when the user accepts the enrollment prompt.
     func confirmEnrollBiometric() {
-        Task {
+        guard !invalidated, sessionTask == nil else { return }
+        sessionTask = Task {
             do {
                 try await auth.enableBiometricUnlock()
             } catch {
                 logger.error("Enable biometric unlock failed: \(error.localizedDescription, privacy: .public)")
             }
-            UserDefaults.standard.set(true, forKey: "biometricEnrollmentPromptShown")
+            AppDefaults.store.set(true, forKey: "biometricEnrollmentPromptShown")
             showEnrollmentPrompt = false
             await performSync()
         }
@@ -207,25 +243,118 @@ final class UnlockViewModel: ObservableObject {
 
     /// Called when the user dismisses the enrollment prompt without enabling.
     func dismissEnrollmentPrompt() {
-        UserDefaults.standard.set(true, forKey: "biometricEnrollmentPromptShown")
+        guard !invalidated, sessionTask == nil else { return }
+        AppDefaults.store.set(true, forKey: "biometricEnrollmentPromptShown")
         showEnrollmentPrompt = false
-        Task { await performSync() }
+        sessionTask = Task { await performSync() }
     }
 
-    /// Clears session and returns to the login screen (FR-039).
+    /// Returns to the login screen (FR-039). `RootViewModel` performs the sign-out, which
+    /// invalidates this model, locks the keys and clears every session store.
     func signInWithDifferentAccount() {
+        guard !invalidated else { return }
         logger.info("User switching to different account")
-        Task {
-            do {
-                try await auth.signOut()
-            } catch {
-                logger.error("Sign-out failed: \(error.localizedDescription, privacy: .public)")
-            }
-            flowState = .login
-        }
+        flowState = .login
     }
 
     // MARK: - Private
+
+    /// Runs one Touch ID attempt. The attempt ends when the finger is read, the prompt is
+    /// cancelled, or its context is invalidated by password entry or lock.
+    private func startBiometricAttempt(
+        embedded: Bool,
+        _ evaluate: @escaping @MainActor (LAContext) async throws -> Account
+    ) {
+        guard !invalidated, !unlockInProgress, biometricTask == nil else { return }
+        biometricAttempt += 1
+        let attempt = biometricAttempt
+        let context = biometricContext
+        biometricTask = Task {
+            do {
+                _ = try await evaluate(context)
+                lastBiometricInvalidated = false
+                if invalidated {
+                    // Locked while the keys were loading; never leave them in memory.
+                    await auth.lockVault()
+                    return false
+                }
+                // Superseded by password entry: hand the loaded keys over to it.
+                guard attempt == biometricAttempt else { return true }
+                biometricTask = nil
+                unlockInProgress = true
+                errorMessage = nil
+                flowState = .loading
+                password = ""
+                await checkEnrollmentOrSync()
+                return false
+            } catch {
+                guard !invalidated, attempt == biometricAttempt else { return false }
+                biometricTask = nil
+                handleBiometricFailure(error, embedded: embedded)
+                return false
+            }
+        }
+    }
+
+    private func handleBiometricFailure(_ error: Error, embedded: Bool) {
+        if let authError = error as? AuthError, authError == .biometricInvalidated {
+            lastBiometricInvalidated = true
+            errorMessage = authError.errorDescription
+            flowState = .unlock
+            // Intentionally NOT re-arming — invalidation requires password entry.
+            return
+        }
+        if let authError = error as? AuthError, authError == .biometricItemNotFound {
+            // Keychain item deleted externally — degrade silently, no error shown.
+            // biometricUnlockAvailable now returns false (flag cleared in the repository).
+            flowState = .unlock
+            return
+        }
+        if let laError = error as? LAError {
+            flowState = .unlock
+            switch laError.code {
+            case .biometryLockout:
+                // Locked out — show the error, stop re-arming.
+                errorMessage = laError.localizedDescription
+            default:
+                // Cancellation or a transient failure — re-arm silently with a new context.
+                rearmAfterCancel(embedded: embedded)
+            }
+            return
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSOSStatusErrorDomain, nsError.code == Int(errSecUserCanceled) {
+            // User cancelled — re-arm immediately so the sensor is always ready.
+            // No error shown; the password field stays available in parallel.
+            flowState = .unlock
+            rearmAfterCancel(embedded: embedded)
+            return
+        }
+        if error is CancellationError || (error as? SyncError) == .sessionChanged {
+            // The attempt was superseded inside the repository; nothing to report.
+            flowState = .unlock
+            return
+        }
+        // Other failure — show the error, stop re-arming.
+        errorMessage = error.localizedDescription
+        flowState = .unlock
+    }
+
+    private func rearmAfterCancel(embedded: Bool) {
+        if embedded {
+            rearmBiometrics()
+        } else {
+            triggerBiometricUnlockIfAvailable()
+        }
+    }
+
+    /// User-facing text for a failed password unlock. A repository superseded by a lock
+    /// reports `sessionChanged`; that is not a wrong password.
+    private static func message(for error: Error) -> String {
+        if let authError = error as? AuthError { return authError.errorDescription ?? "Unlock failed." }
+        if (error as? SyncError) == .sessionChanged { return "Unlock was interrupted. Try again." }
+        return error.localizedDescription
+    }
 
     /// After a successful unlock, checks whether to show the enrollment prompt sheet
     /// before proceeding to sync.
@@ -233,9 +362,10 @@ final class UnlockViewModel: ObservableObject {
     /// Uses `auth.deviceBiometricCapable` (not `biometricUnlockAvailable`) so the check
     /// is mockable in tests and independent of the UserDefaults enabled flag.
     private func checkEnrollmentOrSync() async {
+        guard !invalidated else { return }
         let capable        = auth.deviceBiometricCapable
-        let alreadyEnabled = UserDefaults.standard.bool(forKey: "biometricUnlockEnabled")
-        let promptShown    = UserDefaults.standard.bool(forKey: "biometricEnrollmentPromptShown")
+        let alreadyEnabled = AppDefaults.store.bool(forKey: "biometricUnlockEnabled")
+        let promptShown    = AppDefaults.store.bool(forKey: "biometricEnrollmentPromptShown")
 
         if capable && !alreadyEnabled && !promptShown {
             enrollmentReason    = lastBiometricInvalidated ? .reEnrollAfterInvalidation : .firstTime
@@ -247,15 +377,70 @@ final class UnlockViewModel: ObservableObject {
     }
 
     private func performSync() async {
-        flowState = .syncing(message: "Preparing…")
+        guard !invalidated else { return }
+        var cachedResult: SyncResult?
+        var restored = false
         do {
-            _ = try await sync.execute(progress: { [weak self] message in
-                Task { @MainActor [weak self] in self?.flowState = .syncing(message: message) }
-            })
-            flowState = .vault
+            if let result = try await sync.restoreSnapshot() {
+                guard !invalidated else { return }
+                cachedResult = result
+                restored = true
+                onSyncResult?(result)
+                flowState = .vault
+            }
         } catch {
-            logger.error("Post-unlock sync failed (non-fatal): \(error.localizedDescription, privacy: .public)")
-            flowState = .vault
+            // Invalid or legacy snapshots are ignored; fetch a fresh snapshot.
+            logger.error("Cached snapshot could not be restored")
+        }
+        guard !invalidated else { return }
+        let showingCache = restored
+        if !restored { flowState = .syncing(message: "Preparing…") }
+        do {
+            let task = Task { [sync] in try await sync.execute(progress: { [weak self] message in
+                guard !showingCache else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, !self.invalidated, case .syncing = self.flowState else { return }
+                    self.flowState = .syncing(message: message)
+                }
+            }) }
+            refreshTask = task
+            let result = try await task.value
+            refreshTask = nil
+            guard !invalidated else { return }
+            onSyncResult?(result)
+            if flowState != .vault { flowState = .vault }
+        } catch is CancellationError {
+            return
+        } catch SyncError.sessionChanged {
+            guard !invalidated else { return }
+            // The server profile does not match the stored account. Keys and any restored
+            // cache must go: RootViewModel locks fully when this arrives from the vault.
+            await auth.lockVault()
+            guard !invalidated else { return }
+            unlockInProgress = false
+            errorMessage = "The account changed. Unlock again to retry."
+            flowState = .unlock
+        } catch SyncError.unauthorized {
+            guard !invalidated else { return }
+            // The session was revoked (invalid_grant). RootViewModel signs out, which locks
+            // the keys and clears every store.
+            flowState = .login
+        } catch {
+            guard !invalidated else { return }
+            logger.error("Post-unlock sync failed: \(error.localizedDescription, privacy: .public)")
+            if restored, var cachedResult {
+                // Keep the restored cache readable; writes stay off until a sync succeeds.
+                cachedResult.accessMode = .offlineReadOnly
+                onSyncResult?(cachedResult)
+                if flowState != .vault { flowState = .vault }
+            } else {
+                await auth.lockVault()
+                guard !invalidated else { return }
+                unlockInProgress = false
+                errorMessage = error.localizedDescription
+                flowState = .unlock
+                rearmBiometrics()
+            }
         }
     }
 }

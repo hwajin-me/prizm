@@ -1,5 +1,6 @@
 import LocalAuthentication
 import Observation
+import os.log
 
 // MARK: - BiometricUnlockToggleViewModel
 
@@ -36,7 +37,7 @@ final class BiometricUnlockToggleViewModel {
 
     init(authRepository: any AuthRepository) {
         self.authRepository = authRepository
-        self.isEnabled = UserDefaults.standard.bool(forKey: "biometricUnlockEnabled")
+        self.isEnabled = AppDefaults.store.bool(forKey: "biometricUnlockEnabled")
         // Deliberately no side effects here beyond this. `BiometricUnlockToggle` constructs
         // this type inside a `State(initialValue:)` expression, which SwiftUI can evaluate
         // more than once per view identity (discarding all but the first result) — a
@@ -71,7 +72,10 @@ final class BiometricUnlockToggleViewModel {
         }
     }
 
+    var errorMessage: String?
+
     func toggleBiometric(enabled: Bool) async {
+        errorMessage = nil
         isProcessing = true
         defer { isProcessing = false }
         do {
@@ -82,7 +86,10 @@ final class BiometricUnlockToggleViewModel {
             }
             showVaultLockedHint = false
         } catch {
+            Logger(subsystem: "com.prizm", category: "BiometricUnlockToggle")
+                .error("Biometric unlock change failed: \(error.localizedDescription, privacy: .public)")
             isEnabled = !enabled
+            errorMessage = "Could not change biometric unlock. Unlock your vault and try again."
             if (error as? AuthError) == .biometricUnavailable {
                 showVaultLockedHint = true
             }

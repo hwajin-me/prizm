@@ -19,6 +19,88 @@ nonisolated enum PrizmCryptoServiceError: Error, Equatable {
     case invalidSymmetricKeyLength
     /// The vault is locked — no key material is available.
     case vaultLocked
+    /// The server asked for key-derivation costs below Bitwarden's client minimums.
+    case kdfTooWeak
+    /// The account key is in Bitwarden's legacy unauthenticated (type 0) format.
+    case legacyEncryptionKey
+}
+
+nonisolated extension PrizmCryptoServiceError: LocalizedError {
+    var errorDescription: String? {
+        switch self {
+        case .kdfFailed: "Your master password could not be processed with this account's settings."
+        case .hkdfFailed: "Key derivation failed."
+        case .invalidEncUserKey: "Your account key could not be decrypted. Check your master password."
+        case .invalidSymmetricKeyLength: "Your account key has an unexpected format."
+        case .vaultLocked: "Prizm is locked."
+        case .kdfTooWeak:
+            "The server asked for weaker master password protection than Bitwarden allows. Prizm did not send anything derived from your password. Check the server address."
+        case .legacyEncryptionKey:
+            "This account still uses Bitwarden's old unauthenticated encryption key. Sign in to the Bitwarden web vault once to upgrade it, then try again."
+        }
+    }
+}
+
+// MARK: - KDF policy
+
+/// Client-side floor for server-supplied key-derivation costs, and the comparison used to
+/// notice when an account's costs get weaker.
+///
+/// - Security goal: the prelogin response is unauthenticated server data. A malicious or
+///   compromised server could ask for PBKDF2 with 1 iteration and receive a login hash that
+///   is cheap to brute-force offline. Nothing derived from the password is computed (or
+///   sent) below these minimums.
+/// - Source: Bitwarden clients, `libs/key-management/src/models/kdf-config.ts`
+///   (`PBKDF2KdfConfig.PRELOGIN_ITERATIONS_MIN = 5000`, default 600,000;
+///   `Argon2KdfConfig` minimums: iterations 2, memory 16 MiB, parallelism 1), the same
+///   minimums `bitwarden/sdk-internal` enforces. Taken from the published source as of
+///   2025; re-check when Bitwarden raises them.
+nonisolated enum KdfPolicy {
+    static let pbkdf2MinimumIterations = 5_000
+    /// Bitwarden's current default; lower values are allowed but warned about.
+    static let pbkdf2RecommendedIterations = 600_000
+    static let argon2MinimumIterations = 2
+    static let argon2MinimumMemoryMiB = 16
+    static let argon2MinimumParallelism = 1
+
+    static func meetsMinimum(_ kdf: KdfParams) -> Bool {
+        switch kdf.type {
+        case .pbkdf2:
+            return kdf.iterations >= pbkdf2MinimumIterations
+        case .argon2id:
+            guard let memory = kdf.memory, let parallelism = kdf.parallelism else { return false }
+            return kdf.iterations >= argon2MinimumIterations && memory >= argon2MinimumMemoryMiB
+                && parallelism >= argon2MinimumParallelism
+        }
+    }
+
+    /// True when `new` is cheaper to attack than `old`: fewer PBKDF2 iterations, less
+    /// Argon2id memory or fewer iterations, or a switch from Argon2id to PBKDF2.
+    static func isWeaker(_ new: KdfParams, than old: KdfParams) -> Bool {
+        switch (old.type, new.type) {
+        case (.pbkdf2, .pbkdf2):
+            return new.iterations < old.iterations
+        case (.argon2id, .argon2id):
+            return new.iterations < old.iterations || (new.memory ?? 0) < (old.memory ?? 0)
+        case (.argon2id, .pbkdf2):
+            return true
+        case (.pbkdf2, .argon2id):
+            return false
+        }
+    }
+
+    static func isBelowRecommended(_ kdf: KdfParams) -> Bool {
+        kdf.type == .pbkdf2 && kdf.iterations < pbkdf2RecommendedIterations
+    }
+
+    static func describe(_ kdf: KdfParams) -> String {
+        switch kdf.type {
+        case .pbkdf2:
+            return "PBKDF2, \(kdf.iterations.formatted()) iterations"
+        case .argon2id:
+            return "Argon2id, \(kdf.iterations) iterations, \(kdf.memory ?? 0) MiB, parallelism \(kdf.parallelism ?? 0)"
+        }
+    }
 }
 
 // MARK: - PrizmCryptoService Protocol
@@ -32,6 +114,7 @@ protocol PrizmCryptoService: Actor {
 
     /// Whether the vault is currently unlocked (key material is in memory).
     var isUnlocked: Bool { get }
+    var sessionGeneration: UInt64 { get }
 
     /// Derives a 32-byte master key from the user's email + password using the
     /// specified KDF (PBKDF2-SHA256 or Argon2id).
@@ -230,28 +313,27 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
     /// The decrypted vault symmetric key pair, non-nil only when unlocked.
     /// Stored as `var` so it can be zeroed on lock.
     private var keys: CryptoKeys?
+    private(set) var sessionGeneration: UInt64 = 0
 
     var isUnlocked: Bool { keys != nil }
 
     // MARK: - Lock / Unlock
 
     func unlockWith(keys: CryptoKeys) {
+        sessionGeneration &+= 1
         self.keys = keys
         logger.info("Vault unlocked")
     }
 
     func lockVault() {
+        sessionGeneration &+= 1
         // Zero both key buffers in the actor's stored property before releasing.
         // `self.keys` is the primary reference — zeroing it reduces the window during
         // which key material exists in a heap dump (Constitution §III). Any Data copies
         // passed to in-flight decryption tasks retain their own CoW buffers until those
         // tasks complete; those copies cannot be zeroed here.
-        // Data slices retain nonzero indices; capture them before mutating keys.
-        if let encRange = keys?.encryptionKey.indices,
-           let macRange = keys?.macKey.indices {
-            keys!.encryptionKey.resetBytes(in: encRange)
-            keys!.macKey.resetBytes(in: macRange)
-        }
+        keys?.encryptionKey.wipe()
+        keys?.macKey.wipe()
         keys = nil
         logger.info("Vault locked — key material zeroed")
     }
@@ -298,7 +380,7 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
                 failedCount += 1
                 logger.error("decryptList: Cipher decryption failed at index \(index, privacy: .public)")
                 if DebugConfig.isEnabled {
-                    logger.debug("[debug] cipher[\(index, privacy: .public)] FAILED — type=\(cipher.type, privacy: .public) error=\(error, privacy: .public)")
+                    logger.debug("[debug] cipher[\(index, privacy: .public)] FAILED — type=\(cipher.type, privacy: .public) error=\(error, privacy: .private)")
                 }
             }
         }
@@ -352,13 +434,22 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
 
         switch kdf.type {
         case .pbkdf2:
+            // Prelogin costs are server-controlled. Bound work before integer conversion
+            // (RFC 8018 §5.2); retain compatibility with older low-iteration accounts.
+            // Floor per KdfPolicy (Bitwarden client minimum); ceiling bounds the work.
+            guard KdfPolicy.meetsMinimum(kdf) else { throw PrizmCryptoServiceError.kdfTooWeak }
+            guard kdf.iterations <= 10_000_000,
+                  let rounds = UInt32(exactly: kdf.iterations) else {
+                throw PrizmCryptoServiceError.kdfFailed
+            }
             return try pbkdf2SHA256(
                 password: password,
                 salt:     emailData,
-                rounds:   UInt32(kdf.iterations),
+                rounds:   rounds,
                 keyLen:   32
             )
         case .argon2id:
+            guard KdfPolicy.meetsMinimum(kdf) else { throw PrizmCryptoServiceError.kdfTooWeak }
             // Argon2id requires memory + parallelism params
             guard let memory      = kdf.memory,
                   let parallelism = kdf.parallelism,
@@ -437,15 +528,22 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
         do {
             enc = try EncString(string: encUserKey)
         } catch {
-            logger.error("Failed to parse encUserKey EncString: \(error, privacy: .public)")
+            logger.error("Failed to parse encUserKey EncString: \(error, privacy: .private)")
             throw PrizmCryptoServiceError.invalidEncUserKey
         }
 
+        // Only the authenticated format is accepted for the user key. Old accounts whose key
+        // is still type 0 must be upgraded by Bitwarden first (see legacyEncryptionKey).
+        guard enc.encType == .aes256Cbc_HmacSha256_B64 else {
+            logger.error("encUserKey is not type 2 (type \(enc.encType.rawValue, privacy: .public)); refused")
+            throw enc.encType == .aes256Cbc_B64 ? PrizmCryptoServiceError.legacyEncryptionKey
+                : PrizmCryptoServiceError.invalidEncUserKey
+        }
         let keyData: Data
         do {
             keyData = try enc.decrypt(keys: stretchedKeys)
         } catch {
-            logger.error("Failed to decrypt encUserKey: \(error, privacy: .public)")
+            logger.error("Failed to decrypt encUserKey: \(error, privacy: .private)")
             throw PrizmCryptoServiceError.invalidEncUserKey
         }
 
@@ -455,8 +553,8 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
         }
 
         return CryptoKeys(
-            encryptionKey: keyData[0..<32],
-            macKey:        keyData[32..<64]
+            encryptionKey: Data(keyData.prefix(32)),
+            macKey:        Data(keyData.dropFirst(32).prefix(32))
         )
     }
 
@@ -476,13 +574,18 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
         do {
             enc = try EncString(string: encPrivateKey)
         } catch {
-            logger.error("decryptRSAPrivateKey: failed to parse EncString: \(error, privacy: .public)")
+            logger.error("decryptRSAPrivateKey: failed to parse EncString: \(error, privacy: .private)")
+            throw PrizmCryptoServiceError.invalidEncUserKey
+        }
+        // The private key must be authenticated (type 2); a type-0 copy is a downgrade.
+        guard enc.encType == .aes256Cbc_HmacSha256_B64 else {
+            logger.error("decryptRSAPrivateKey: type \(enc.encType.rawValue, privacy: .public) refused")
             throw PrizmCryptoServiceError.invalidEncUserKey
         }
         do {
             return try enc.decrypt(keys: vaultKeys)
         } catch {
-            logger.error("decryptRSAPrivateKey: AES-CBC decryption failed: \(error, privacy: .public)")
+            logger.error("decryptRSAPrivateKey: AES-CBC decryption failed: \(error, privacy: .private)")
             throw PrizmCryptoServiceError.invalidEncUserKey
         }
     }
@@ -551,8 +654,8 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
         }
 
         return CryptoKeys(
-            encryptionKey: orgKeyData[0..<32],
-            macKey:        orgKeyData[32..<64]
+            encryptionKey: Data(orgKeyData.prefix(32)),
+            macKey:        Data(orgKeyData.dropFirst(32).prefix(32))
         )
     }
 
@@ -714,5 +817,16 @@ actor PrizmCryptoServiceImpl: PrizmCryptoService {
             type:        .id
         )
         return result.hashData()
+    }
+}
+
+// SHA-256 over the decoded OpenSSH public key blob, per OpenSSH ssh-keygen.
+extension PrizmCryptoService {
+    nonisolated static func openSSHKeyFingerprint(_ publicKey: String) throws -> String {
+        let parts = publicKey.split(whereSeparator: { $0.isWhitespace })
+        guard parts.count >= 2, let blob = Data(base64Encoded: String(parts[1])), !blob.isEmpty else {
+            throw CipherMapperError.invalidPublicKey
+        }
+        return "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
 }

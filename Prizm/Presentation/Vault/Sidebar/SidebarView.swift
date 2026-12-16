@@ -8,8 +8,12 @@ import SwiftUI
 /// The sidebar is always visible, even when a category is empty.
 struct SidebarView: View {
     @Binding var selection: SidebarSelection?
-    @State private var sidebarSections: [SidebarSection] = [.menu, .types, .folders, .organizations, .trash]
+    private static let sidebarSections: [SidebarSection] = [.menu, .types, .folders, .organizations, .send, .trash]
     let itemCounts: [SidebarSelection: Int]
+    /// Passed through to the Sends section, which observes it itself. Not observed here, so a
+    /// search keystroke does not redraw the whole sidebar.
+    let sendViewModel: VaultBrowserViewModel
+    let onCreateSend: () -> Void
     let folders: [Folder]
     var organizations: [Organization] = []
     var collections: [OrgCollection] = []
@@ -19,6 +23,8 @@ struct SidebarView: View {
     var onRenameFolder: ((String, String) -> Void)?  // (id, newName)
     var onDeleteFolder: ((Folder) -> Void)?
     var onDropItems: (([String], String) -> Void)?   // (itemIds, folderId)
+    /// Incremented by File > New Folder (⇧⌘N); starts the inline name field.
+    var newFolderRequest: Int = 0
 
     // Collection actions — provided by VaultBrowserViewModel
     var onCreateCollection: ((String, String) -> Void)?  // (name, organizationId)
@@ -31,7 +37,9 @@ struct SidebarView: View {
     @FocusState private var isRenameFocused: Bool
 
     @State private var isCreatingFolder = false
-    @State private var newFolderName: String = "New Folder"
+    @State private var newFolderName: String = ""
+    /// Collapsed sections; everything starts expanded.
+    @State private var collapsed: Set<SidebarSection> = []
     @FocusState private var isNewFolderFocused: Bool
 
     // Inline collection create state: keyed by orgId
@@ -51,6 +59,7 @@ struct SidebarView: View {
 
     // Tree collapse state (per-session)
     @State private var expandedFolderIds: Set<String> = []
+    @Environment(\.vaultReadOnly) private var readOnly
     @State private var expandedOrgIds: Set<String> = []
 
     private var folderTree: [FolderTreeNode] {
@@ -59,20 +68,30 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: $selection) {
-            ForEach(sidebarSections, id: \.self) { section in
+            ForEach(Self.sidebarSections, id: \.self) { section in
                 // Hide the organizations section when the user has no org memberships.
                 if section == .organizations && organizations.isEmpty { EmptyView() }
-                else {
-                    Section(header: sectionHeader(for: section)) {
+                else if section.isCollapsible {
+                    // Native sidebar disclosure: the chevron appears on hover over the header.
+                    Section(isExpanded: Binding(
+                        get: { !collapsed.contains(section) },
+                        set: { if $0 { collapsed.remove(section) } else { collapsed.insert(section) } }
+                    )) {
                         renderRows(for: section)
+                    } header: {
+                        sectionHeader(for: section)
                     }
+                } else {
+                    Section { renderRows(for: section) } header: { sectionHeader(for: section) }
                 }
             }
-            .onMove { from, to in
-                sidebarSections.move(fromOffsets: from, toOffset: to)
-            }
         }
-        .navigationTitle("Prizm")
+        .listStyle(.sidebar)
+        .interfaceSidebar()
+        .accessibilityLabel("Sidebar")
+        .onChange(of: newFolderRequest) { beginNewFolder() }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .toolbar(removing: .title)
         .alert("Delete Collection", isPresented: $showDeleteCollectionAlert,
                presenting: collectionToDelete) { col in
             Button("Delete", role: .destructive) {
@@ -92,33 +111,27 @@ struct SidebarView: View {
         case .menu:
             EmptyView()
         case .folders:
-            HStack(alignment: .firstTextBaseline) {
+            HStack {
                 Text(section.title)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button {
-                    newFolderName = "New Folder"
-                    isCreatingFolder = true
-                    selection = .newFolder
-                    isNewFolderFocused = true
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.title3)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.primary)
-                        .offset(y: -4)
-                        .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] }
+                Button(action: beginNewFolder) {
+                    Label("New Folder", systemImage: "plus")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .help("New Folder")
+                .buttonStyle(.borderless)
                 .accessibilityLabel("New Folder")
-                .padding(.trailing, 14)
+                .help("New Folder (⇧⌘N)")
+                .vaultMutationControl()
             }
         case .trash:
             EmptyView()
         case .organizations:
-            Text(section.title)
+            Text(section.title).accessibilityAddTraits(.isHeader)
+        case .send:
+            EmptyView()
         default:
-            Text(section.title)
+            Text(section.title).accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -131,11 +144,11 @@ struct SidebarView: View {
             SidebarRowView(title: "All Items", systemImage: "square.grid.2x2", selection: .allItems, count: itemCounts[.allItems] ?? 0)
             SidebarRowView(title: "Favorites", systemImage: "star", selection: .favorites, count: itemCounts[.favorites] ?? 0)
             SidebarRowView(title: "Codes", systemImage: "clock", selection: .verificationCodes, count: itemCounts[.verificationCodes] ?? 0)
+            SidebarRowView(title: "Security Check", systemImage: "checkmark.shield", selection: .securityCheck, count: 0)
         case .folders:
             if isCreatingFolder {
-                TextField("Name or Parent/Name", text: $newFolderName, onCommit: {
-                    commitCreate()
-                })
+                TextField("New folder name", text: $newFolderName, prompt: Text("Folder name"))
+                .onSubmit(commitCreate)
                 .focused($isNewFolderFocused)
                 .tag(SidebarSelection.newFolder)
                 .help("Nest a folder by adding the parent folder's name followed by a /. Example: Social/Forums")
@@ -158,14 +171,16 @@ struct SidebarView: View {
                 )
             }
             if folders.isEmpty && !isCreatingFolder {
-                Text("No folders")
-                    .font(Typography.listSubtitle)
+                Text("No Folders")
                     .foregroundStyle(.secondary)
-                    .tag(SidebarSelection?.none)
+                    .selectionDisabled()
             }
         case .types:
             ForEach(ItemType.allCases, id: \.self) { type in
                 SidebarRowView(title: type.displayName, systemImage: type.sfSymbol, selection: .type(type), count: itemCounts[.type(type)] ?? 0)
+            }
+            ForEach(ItemTemplate.allCases, id: \.rawValue) { template in
+                SidebarRowView(title: template.title, systemImage: template.symbol, selection: .template(template), count: itemCounts[.template(template)] ?? 0)
             }
         case .organizations:
             ForEach(organizations) { org in
@@ -193,9 +208,20 @@ struct SidebarView: View {
                     }
                 )
             }
+        case .send:
+            SendSidebarSection(viewModel: sendViewModel, onCreate: onCreateSend)
         case .trash:
             SidebarRowView(title: "Trash", systemImage: "trash", selection: .trash, count: itemCounts[.trash] ?? 0)
         }
+    }
+
+    private func beginNewFolder() {
+        guard !readOnly else { return }
+        newFolderName = ""
+        collapsed.remove(.folders)
+        isCreatingFolder = true
+        selection = .newFolder
+        isNewFolderFocused = true
     }
 
     private func commitCreate() {
@@ -255,7 +281,7 @@ private struct FolderTreeRow: View {
     @ViewBuilder
     private var nodeLabel: some View {
         if let folder = node.folder, renamingFolderId == folder.id {
-            TextField("Name or Parent/Name", text: $renameText, onCommit: {
+            TextField("Folder name", text: $renameText).onSubmit {
                 let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
                 renamingFolderId = nil
                 isRenameFocused = false
@@ -266,7 +292,7 @@ private struct FolderTreeRow: View {
                     : trimmed
                 guard newName != folder.name else { return }
                 onRenameFolder?(folder.id, newName)
-            })
+            }
             .focused($isRenameFocused)
             .tag(SidebarSelection.folder(folder.id))
             .help("Nest a folder by adding the parent folder's name followed by a /. Example: Social/Forums")
@@ -313,14 +339,13 @@ private struct FolderRowLabel: View {
 
     var body: some View {
         Label(displayName ?? folder.name, systemImage: "folder")
-            .font(Typography.sidebarRow)
             .badge(count)
             .tag(SidebarSelection.folder(folder.id))
             .listRowBackground(isDropTargeted ? Color.accentColor.opacity(Opacity.dropTarget(contrast)) : Color.clear)
             .contextMenu {
-                Button("Rename") { onRename() }
+                Button("Rename") { onRename() }.vaultMutationControl()
                 Divider()
-                Button("Delete Folder", role: .destructive) { onDelete() }
+                Button("Delete Folder", role: .destructive) { onDelete() }.vaultMutationControl()
             }
             .dropDestination(for: String.self) { itemIds, _ in
                 guard !itemIds.isEmpty else { return false }
@@ -335,8 +360,16 @@ private struct FolderRowLabel: View {
 // MARK: - SidebarSection
 
 enum SidebarSection: String, CaseIterable {
-    case menu, folders, types, organizations, trash
-    var title: String { self.rawValue.capitalized }
+    case menu, folders, types, organizations, send, trash
+    var title: String {
+        switch self {
+        case .types: "Categories"
+        case .send: "Sends"
+        default: rawValue.capitalized
+        }
+    }
+    /// Long or optional groups collapse; the fixed top rows and Trash do not.
+    var isCollapsible: Bool { self == .types || self == .folders || self == .organizations }
 }
 
 // MARK: - OrgDisclosureRow
@@ -372,9 +405,8 @@ private struct OrgDisclosureRow: View {
         DisclosureGroup(isExpanded: $isExpanded) {
             // Inline new-collection TextField (matching folder create pattern)
             if creatingCollectionInOrg == org.id {
-                TextField("Collection name", text: $newCollectionName, onCommit: {
-                    commitCreate()
-                })
+                TextField("Collection name", text: $newCollectionName, prompt: Text("Collection name"))
+                .onSubmit(commitCreate)
                 .focused($isNewCollectionFocused)
                 .tag(SidebarSelection.newCollection(organizationId: org.id))
                 .onExitCommand {
@@ -398,43 +430,30 @@ private struct OrgDisclosureRow: View {
             }
 
             if collections.isEmpty && creatingCollectionInOrg != org.id {
-                Text("No collections")
-                    .font(Typography.listSubtitle)
+                Text("No Collections")
                     .foregroundStyle(.secondary)
-                    .tag(SidebarSelection?.none)
+                    .selectionDisabled()
             }
         } label: {
             orgHeader
         }
         .tag(SidebarSelection.organization(org.id))
-    }
-
-    @ViewBuilder
-    private var orgHeader: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Label(org.name, systemImage: "building.2")
-                .font(Typography.sidebarRow)
-            Spacer()
+        .contextMenu {
             if org.canManageCollections {
-                Button {
+                Button("New Collection…") {
                     newCollectionName = ""
                     creatingCollectionInOrg = org.id
                     isExpanded = true
                     isNewCollectionFocused = true
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.title3)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.primary)
-                        .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] }
                 }
-                .buttonStyle(.plain)
-                .help("New Collection")
-                .accessibilityLabel("New Collection")
-                .padding(.trailing, 2)
-                .offset(y: -4)
+                .vaultMutationControl()
             }
         }
+    }
+
+    @ViewBuilder
+    private var orgHeader: some View {
+        Label(org.name, systemImage: "building.2")
     }
 
     private func commitCreate() {
@@ -491,14 +510,14 @@ private struct CollectionTreeRow: View {
     private var nodeLabel: some View {
         if let col = node.collection,
            renamingCollectionId == col.id && renamingCollectionOrgId == col.organizationId {
-            TextField("Collection name", text: $collectionRenameText, onCommit: {
+            TextField("Collection name", text: $collectionRenameText).onSubmit {
                 let trimmed = collectionRenameText.trimmingCharacters(in: .whitespacesAndNewlines)
                 renamingCollectionId    = nil
                 renamingCollectionOrgId = nil
                 isCollectionRenameFocused = false
                 guard !trimmed.isEmpty, trimmed != col.name else { return }
                 onRenameCollection(col.id, trimmed)
-            })
+            }
             .focused($isCollectionRenameFocused)
             .tag(SidebarSelection.collection(col.id))
             .onExitCommand {
@@ -508,7 +527,6 @@ private struct CollectionTreeRow: View {
             }
         } else if let col = node.collection {
             Label(node.name, systemImage: "tray.2")
-                .font(Typography.sidebarRow)
                 .badge(itemCounts[.collection(col.id)] ?? 0)
                 .tag(SidebarSelection.collection(col.id))
                 .contextMenu {
@@ -519,10 +537,12 @@ private struct CollectionTreeRow: View {
                             renamingCollectionOrgId = col.organizationId
                             isCollectionRenameFocused = true
                         }
+                        .vaultMutationControl()
                         Divider()
                         Button("Delete Collection", role: .destructive) {
                             onDeleteCollection(col)
                         }
+                        .vaultMutationControl()
                     }
                 }
         } else {
@@ -543,7 +563,6 @@ private struct SidebarRowView: View {
 
     var body: some View {
         Label(title, systemImage: systemImage)
-            .font(Typography.sidebarRow)
             .badge(count)
             .tag(selection)
     }

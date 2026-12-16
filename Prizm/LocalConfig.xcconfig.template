@@ -15,4 +15,7 @@
 //
 // LocalConfig.xcconfig is git-ignored — your Team ID never touches the repo.
 
+// Supplies the app target team directly; there is no project target override.
+// Keep this team stable across rebuilds for entitlement-based keychain access.
+// Distribution requires Developer ID signing and notarization.
 DEVELOPMENT_TEAM =

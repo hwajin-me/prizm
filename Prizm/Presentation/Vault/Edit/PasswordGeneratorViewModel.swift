@@ -27,17 +27,29 @@ final class PasswordGeneratorViewModel: ObservableObject {
     @Published private(set) var generatedValue: String = ""
     @Published private(set) var errorMessage: String?
 
+    var strengthBits: Double {
+        if mode == .passphrase { return Double(wordCount) * log2(Double(max(1, PasswordGenerator.effWordList.count))) }
+        let pool = (includeUppercase ? 26 : 0) + (includeLowercase ? 26 : 0)
+            + (includeDigits ? 10 : 0) + (includeSymbols ? 32 : 0)
+        return Double(length) * log2(Double(max(1, pool - (avoidAmbiguous ? 8 : 0))))
+    }
+    var strengthFraction: Double { min(1, strengthBits / 128) }
+    var strengthLabel: String {
+        strengthBits < 40 ? "Weak" : strengthBits < 60 ? "Fair" : strengthBits < 80 ? "Good" : "Strong"
+    }
+
     // MARK: - Dependencies
 
     private let provider: RandomnessProvider
     private let generator = PasswordGenerator()
     private let defaults: UserDefaults
-    private var clipboardClearTask: Task<Void, Never>?
+    private let reloadBeforeGenerate: Bool
     private var isInitializing = true
 
     // MARK: - Init
 
-    init(provider: RandomnessProvider, defaults: UserDefaults = .standard) {
+    init(provider: RandomnessProvider, defaults: UserDefaults = AppDefaults.store, reloadBeforeGenerate: Bool = false) {
+        self.reloadBeforeGenerate = reloadBeforeGenerate
         self.provider = provider
         self.defaults = defaults
         let config = PasswordGeneratorConfig.load(from: defaults)
@@ -56,14 +68,21 @@ final class PasswordGeneratorViewModel: ObservableObject {
         generate()
     }
 
-    deinit {
-        clipboardClearTask?.cancel()
-    }
 
     // MARK: - Actions
 
     func generate() {
         guard !isInitializing else { return }
+        if reloadBeforeGenerate {
+            isInitializing = true
+            let c = PasswordGeneratorConfig.load(from: defaults)
+            mode = c.mode; length = c.length
+            includeUppercase = c.includeUppercase; includeLowercase = c.includeLowercase
+            includeDigits = c.includeDigits; includeSymbols = c.includeSymbols
+            avoidAmbiguous = c.avoidAmbiguous; wordCount = c.wordCount
+            separator = c.separator; capitalize = c.capitalize; includeNumber = c.includeNumber
+            isInitializing = false
+        }
         do {
             let config = currentConfig()
             switch mode {
@@ -81,21 +100,7 @@ final class PasswordGeneratorViewModel: ObservableObject {
     }
 
     func copyToClipboard() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(generatedValue, forType: .string)
-
-        clipboardClearTask?.cancel()
-        clipboardClearTask = Task {
-            do {
-                try await Task.sleep(for: .seconds(30))
-                if pasteboard.string(forType: .string) == generatedValue {
-                    pasteboard.clearContents()
-                }
-            } catch {
-                // Task cancelled — do nothing.
-            }
-        }
+        SecretClipboard.shared.copy(generatedValue)
     }
 
     // MARK: - Private

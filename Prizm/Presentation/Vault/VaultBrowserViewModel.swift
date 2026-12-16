@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import os.log
+import SwiftUI
 
 // MARK: - VaultBrowserViewModel
 
@@ -15,6 +16,84 @@ import os.log
 ///   - Tracks and dismisses the sync error banner (FR-049)
 @MainActor
 final class VaultBrowserViewModel: ObservableObject {
+
+    var onSessionRevoked: (() -> Void)?
+    var syncAction: (() async throws -> SyncResult)?
+    @Published private(set) var isSyncing = false
+    var canSync: Bool { !isSyncing && syncAction != nil }
+
+    private var syncTask: Task<SyncResult, Error>?
+    private var syncGeneration = 0
+
+    private var cancelledSyncTask: Task<SyncResult, Error>?
+
+    func finishCancelledSync() async {
+        _ = await cancelledSyncTask?.result
+        cancelledSyncTask = nil
+    }
+
+    func cancelSync() {
+        isReadOnly = true
+        accessMode = .refreshing
+        syncGeneration += 1
+        if let syncTask { cancelledSyncTask = syncTask }
+        syncTask?.cancel()
+        syncTask = nil
+        isSyncing = false
+    }
+
+    /// Runs one sync from the toolbar, the menu or the periodic timer.
+    ///
+    /// A connection failure is an expected state, not an error: the vault switches to
+    /// read-only "Offline" and no banner is shown. The next sync (timer, reconnection or the
+    /// user) retries.
+    /// - Returns: `true` when the sync completed online; `false` on failure, offline or when
+    ///   superseded. Used by the periodic scheduler for back-off.
+    @discardableResult
+    func syncNow() async -> Bool {
+        guard canSync, let syncAction else { return false }
+        isSyncing = true
+        let generation = syncGeneration
+        let task = Task { try await syncAction() }
+        syncTask = task
+        defer { if generation == syncGeneration { isSyncing = false; syncTask = nil } }
+        do {
+            let result = try await withTaskCancellationHandler { try await task.value }
+                onCancel: { task.cancel() }
+            guard generation == syncGeneration, !Task.isCancelled else { return false }
+            await refreshAccessMode()
+            guard generation == syncGeneration, !Task.isCancelled else { return false }
+            recordSyncResult(result)
+            return result.accessMode == .online
+        } catch {
+            guard generation == syncGeneration, !Task.isCancelled, !(error is CancellationError),
+                  error as? SyncError != .sessionChanged else { return false }
+            // Another sync (e.g. the unlock sync) is already refreshing this vault.
+            if error as? SyncError == .syncInProgress { return false }
+            if error as? SyncError == .unauthorized { onSessionRevoked?(); return false }
+            // The repository has already made the vault read-only; mirror it in the label.
+            accessMode = .offlineReadOnly
+            await refreshAccessMode()
+            guard generation == syncGeneration, !Task.isCancelled else { return false }
+            if Self.isConnectionFailure(error) {
+                syncErrorMessage = nil
+            } else {
+                handleSyncError(error.localizedDescription)
+            }
+            return false
+        }
+    }
+
+    /// Offline is reported by the repository as `networkUnavailable`; a raw `URLError` can
+    /// still arrive from paths that do not translate it.
+    private static func isConnectionFailure(_ error: Error) -> Bool {
+        if error as? SyncError == .networkUnavailable { return true }
+        if case .serverUnreachable = error as? SyncError { return true }
+        guard let urlError = error as? URLError else { return false }
+        return [.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+                .cannotConnectToHost, .dnsLookupFailed, .timedOut].contains(urlError.code)
+    }
+    @Published var createTemplate: ItemTemplate?
 
     // MARK: - Published state
 
@@ -30,9 +109,108 @@ final class VaultBrowserViewModel: ObservableObject {
         }
     }
 
-    @Published var itemSelection: VaultItem?
+    var verifyPassword: ((Data) async throws -> Void)?
+    @Published var verifiedItemID: String?
+    @Published var verificationItem: VaultItem?
+    @Published var verificationError: String?
+    @Published var verificationBusy = false
+    private var verificationGeneration = 0
+    private var afterVerification: (() -> Void)?
+
+    func requestVerification(_ item: VaultItem, then action: (() -> Void)? = nil) {
+        itemSelection = item
+        verificationItem = item
+        verificationError = nil
+        afterVerification = action
+    }
+    func cancelVerification() {
+        verificationGeneration += 1
+        verificationItem = nil
+        verificationError = nil
+        verificationBusy = false
+        afterVerification = nil
+    }
+    func verify(_ password: Data) async {
+        guard !verificationBusy, let item = verificationItem, let verifyPassword else { return }
+        let generation = verificationGeneration
+        verificationBusy = true
+        do {
+            try await verifyPassword(password)
+            guard generation == verificationGeneration, itemSelection?.id == item.id else { return }
+            verifiedItemID = item.id
+            let action = afterVerification
+            cancelVerification()
+            action?()
+        } catch {
+            guard generation == verificationGeneration else { return }
+            verificationError = Self.verificationMessage(for: error)
+            verificationBusy = false
+        }
+    }
+
+    /// A wrong password, throttling and an unavailable check each get their own message:
+    /// only the first means the typed password was wrong.
+    static func verificationMessage(for error: Error) -> String {
+        switch error as? AuthError {
+        case .invalidCredentials?: return "Incorrect master password."
+        case let authError?: return authError.errorDescription ?? error.localizedDescription
+        case nil: return error.localizedDescription
+        }
+    }
+
+    @Published var itemSelection: VaultItem? {
+        didSet {
+            if oldValue?.id != itemSelection?.id { verifiedItemID = nil; cancelVerification() }
+            // Keep the list's ID selection in step; a multi-selection sets this to nil itself.
+            guard !isSyncingSelection else { return }
+            let ids: Set<String> = itemSelection.map { [$0.id] } ?? []
+            if selectedItemIDs != ids {
+                isSyncingSelection = true
+                selectedItemIDs = ids
+                isSyncingSelection = false
+            }
+        }
+    }
+
+    /// The list's selection. One ID drives the detail pane; several show the bulk-action pane.
+    @Published var selectedItemIDs: Set<String> = [] {
+        didSet {
+            guard !isSyncingSelection, oldValue != selectedItemIDs else { return }
+            isSyncingSelection = true
+            defer { isSyncingSelection = false }
+            if selectedItemIDs.count == 1, let id = selectedItemIDs.first {
+                if itemSelection?.id != id { itemSelection = item(withID: id) }
+            } else if itemSelection != nil {
+                itemSelection = nil
+            }
+        }
+    }
+    private var isSyncingSelection = false
+
+    /// Items behind the current multi-selection, in list order.
+    var selectedItems: [VaultItem] {
+        displayedItems.filter { selectedItemIDs.contains($0.id) }
+    }
+
+    /// The item as the vault knows it now (list, Trash or all items), or nil when it is gone.
+    /// Actions resolve through this instead of acting on a snapshot taken before a sync.
+    func currentItem(id: String) -> VaultItem? { item(withID: id) }
+
+    /// The freshest copy of an item. The shown list and the vault list reload separately after
+    /// a sync or save, so either can lag: the newer revision wins, and an active item the vault
+    /// list no longer has is gone (deleted or moved to Trash elsewhere). Trash rows are only in
+    /// the shown list.
+    private func item(withID id: String) -> VaultItem? {
+        let shown = displayedIndex[id].flatMap { displayedItems.indices.contains($0) ? displayedItems[$0] : nil }
+        let stored = metadataByID[id]
+        switch (shown, stored) {
+        case let (shown?, stored?): return stored.revisionDate > shown.revisionDate ? stored : shown
+        case let (shown?, nil): return shown.isDeleted || !metadataLoaded ? shown : nil
+        case let (nil, stored): return stored
+        }
+    }
     @Published var searchQuery:   String = "" {
-        didSet { Task { @MainActor in refreshItems() } }
+        didSet { refreshItems(debounce: true) }
     }
 
     /// When true, search queries are scoped to `.allItems` regardless of sidebar selection.
@@ -41,11 +219,108 @@ final class VaultBrowserViewModel: ObservableObject {
     /// The sidebar selection that was active before global search was activated.
     private(set) var previousSelection: SidebarSelection?
 
-    @Published private(set) var displayedItems: [VaultItem] = []
+    @Published private(set) var displayedItems: [VaultItem] = [] {
+        didSet { rebuildListSections() }
+    }
+    /// Rows grouped by letter, rebuilt only when the items or organization names change.
+    /// Search may also match passwords, hidden fields and other concealed values. Off by
+    /// default and after every lock; matches then report only "Matched in a hidden field".
+    @Published var includeConcealedInSearch = false {
+        didSet { if oldValue != includeConcealedInSearch, !isResettingSearch { refreshItems() } }
+    }
+    private var isResettingSearch = false
+    /// Where each result matched, by item ID ("Matched in Notes"). Empty without a query.
+    @Published private(set) var searchMatches: [String: VaultSearchMatch] = [:]
+    /// True while `listSections` shows ranked results instead of letter groups.
+    private var listIsRanked = false
+    /// IDs the current search returned (before the list filter); nil without a query. Built
+    /// with the sections so screens such as Security Check filter without rescanning.
+    private(set) var searchResultIDs: Set<String>?
+
+    @Published private(set) var listSections: [ItemListSection] = []
+    /// Rows by ID, built with `listSections` so menus and bulk actions look rows up in O(1).
+    private(set) var listRowsByID: [String: ItemListRow] = [:]
+    /// Sort and filter for the item list; the view mirrors them from AppStorage.
+    @Published var listOptions = ItemListOptions() {
+        didSet { if oldValue != listOptions { rebuildListSections() } }
+    }
+    private var displayedIndex: [String: Int] = [:]
+    /// List rows kept between rebuilds (search keystrokes, filters); emptied on lock.
+    private let rowCache = ItemListRowCache()
+    /// False until the vault list has loaded once; before that the shown list is all there is.
+    private var metadataLoaded = false
+    @Published var metadataItems: [VaultItem] = [] {
+        didSet {
+            metadataLoaded = true
+            metadataByID = Dictionary(metadataItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // One comparison per reload (not per render) keeps unchanged reloads from re-running
+            // dependent work such as Security Check.
+            if metadataItems != oldValue {
+                metadataIndex = ItemMetadataIndex(items: metadataItems)
+                itemsRevision &+= 1
+            }
+        }
+    }
+    /// Bumped whenever the full item list is replaced (sync, edit, delete). Screens that re-run
+    /// work on vault changes compare this instead of thousands of items.
+    @Published private(set) var itemsRevision = 0
+    /// Related-item and "Sign in with" links, rebuilt with `itemsRevision`.
+    private(set) var metadataIndex = ItemMetadataIndex()
+    private var metadataByID: [String: VaultItem] = [:]
     @Published private(set) var itemCounts: [SidebarSelection: Int] = [:]
     @Published private(set) var folders: [Folder] = []
-    @Published private(set) var organizations: [Organization] = []
-    @Published private(set) var collections: [OrgCollection] = []
+    @Published private(set) var organizations: [Organization] = [] {
+        didSet { if oldValue != organizations { rebuildListSections() } }
+    }
+    @Published private(set) var collections: [OrgCollection] = [] {
+        didSet { if oldValue != collections { rebuildListSections() } }
+    }
+
+    /// Collection permissions for one item (detail pane, menus, shortcuts).
+    func permissions(for item: VaultItem) -> ItemPermissions {
+        item.organizationId == nil ? .full : ItemPermissions(item: item, collections: collections)
+    }
+    /// Text and file Sends; owns loading, create, edit and delete.
+    let sendList: SendListViewModel
+    var sends: [TextSend] { sendList.sends }
+
+    func shareItem(_ item: VaultItem, organizationId: String, collectionIds: [String]) async throws {
+        guard !isReadOnly else { throw VaultAccessError.readOnly }
+        do {
+            let updated = try await vault.shareItem(id: item.id, organizationId: organizationId,
+                                                    collectionIds: collectionIds)
+            itemSelection = updated
+            refreshItems()
+            refreshCounts()
+        } catch let error as SharingError {
+            if case .sharedButRefreshNeeded = error {
+                itemSelection = nil
+                lastSyncedAt = nil
+                syncStatusLabel = lastSyncedAt.syncStatusLabel()
+                syncErrorMessage = error.localizedDescription
+                refreshItems()
+                refreshCounts()
+            }
+            throw error
+        }
+    }
+
+    func refreshSends() async {
+        guard !isReadOnly else { return }
+        await sendList.refresh()
+    }
+
+    func createSend(_ draft: TextSendDraft) async throws {
+        guard !isReadOnly else { throw VaultAccessError.readOnly }
+        _ = try await sendList.create(draft)
+    }
+
+    func deleteSend(_ send: TextSend) async {
+        guard allowMutation() else { return }
+        await sendList.delete(send)
+    }
+
+    func clearSends() { sendList.clear() }
 
     var selectedFolderId: String? {
         if case .folder(let id) = sidebarSelection { return id }
@@ -66,16 +341,31 @@ final class VaultBrowserViewModel: ObservableObject {
 
     // MARK: - Published state (trash actions)
 
-    /// Set when a delete, restore, or empty-trash operation fails.
-    /// The Presentation layer surfaces this as an alert.
+    /// Writes remain disabled until the Domain access mode has been loaded.
+    @Published private(set) var isReadOnly = true
+
+    /// Mutation failures are surfaced as an alert.
     @Published var actionError: String? = nil
 
     /// Set to a non-nil `ItemType` to present the create sheet for that type.
     /// Automatically cleared if the user switches to Trash.
     @Published var createItemType: ItemType? = nil {
         didSet {
-            if sidebarSelection == .trash { createItemType = nil }
+            if createItemType != nil && (sidebarSelection == .trash || isReadOnly) { createItemType = nil }
+            if createItemType == nil { pendingDuplicate = nil }
         }
+    }
+
+    /// Set by `duplicate(_:)`; the create sheet loads it instead of a blank draft.
+    private(set) var pendingDuplicate: DraftVaultItem?
+
+    /// Opens the create sheet with a copy of `item` (new ID, no passkeys or attachments).
+    func duplicate(_ item: VaultItem) {
+        guard allowMutation(), !item.isDeleted else { return }
+        createTemplate = nil
+        pendingDuplicate = ItemDuplicate.draft(from: item)
+        createItemType = item.displayType
+        recordUse(item.id)
     }
 
     // MARK: - Dependencies
@@ -108,7 +398,7 @@ final class VaultBrowserViewModel: ObservableObject {
     /// `ItemDetailView` uses `.onChange(of: saveTrigger)` to call `save()`.
     @Published private(set) var saveTrigger: Int = 0
 
-    func triggerEdit() { editTrigger += 1 }
+    func triggerEdit() { if !isReadOnly { editTrigger += 1 } }
     func triggerSave() { saveTrigger += 1 }
 
     // MARK: - Sync label refresh timer
@@ -124,7 +414,6 @@ final class VaultBrowserViewModel: ObservableObject {
 
     // MARK: - Clipboard auto-clear
 
-    private var clipboardClearTask: Task<Void, Never>?
 
     // MARK: - Init
 
@@ -142,9 +431,11 @@ final class VaultBrowserViewModel: ObservableObject {
         renameCollection:  any RenameCollectionUseCase,
         deleteCollection:  any DeleteCollectionUseCase,
         syncTimestamp:     any SyncTimestampRepository,
-        getLastSyncDate:   any GetLastSyncDateUseCase
+        getLastSyncDate:   any GetLastSyncDateUseCase,
+        textSend:         (any TextSendUseCase)? = nil
     ) {
         self.vault                  = vault
+        self.sendList               = SendListViewModel(useCase: textSend)
         self.search                 = search
         self.deleteUseCase          = delete
         self.permanentDeleteUseCase = permanentDelete
@@ -165,11 +456,35 @@ final class VaultBrowserViewModel: ObservableObject {
         lastSyncedAt    = getLastSyncDate.execute()
         syncStatusLabel = lastSyncedAt.syncStatusLabel()
         startLabelRefreshTimer()
+        recentLockObserver = NotificationCenter.default.addObserver(forName: .vaultDidLock, object: nil, queue: .main) { [weak self] _ in
+            // The browser view may not be on screen (window closed, menu bar only), so the model
+            // clears itself: search text (possibly a secret typed with hidden-field search on),
+            // results, selection and decrypted items.
+            MainActor.assumeIsolated {
+                self?.clear()
+                self?.forgetRecentItems()
+            }
+        }
+        fieldIntegrationsObserver = NotificationCenter.default.addObserver(
+            forName: FieldIntegrations.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fieldIntegrationsDidChange() }
+        }
+    }
+
+    /// Settings > Custom Fields renamed or switched a feature: links, icons and hidden fields
+    /// read differently now. The metadata index is rebuilt here, on the main actor like every
+    /// other rebuild, and the bumped revision makes the detail pane and editor re-read; the
+    /// search index notices the new configuration revision and rebuilds on the next search.
+    func fieldIntegrationsDidChange() {
+        metadataIndex = ItemMetadataIndex(items: metadataItems)
+        itemsRevision &+= 1
+        refreshItems()
     }
 
     deinit {
         labelRefreshTimer?.invalidate()
-        clipboardClearTask?.cancel()
+        if let recentLockObserver { NotificationCenter.default.removeObserver(recentLockObserver) }
+        if let fieldIntegrationsObserver { NotificationCenter.default.removeObserver(fieldIntegrationsObserver) }
     }
 
     // MARK: - Timer
@@ -229,24 +544,66 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     /// Copies `value` to the pasteboard and schedules a 30-second auto-clear (FR-011).
-    func copy(_ value: String) {
-        let pasteboard = NSPasteboard.general
-        Self.writeConcealed(value, to: pasteboard)
-
-        // Cancel any previous clear task before scheduling a new one.
-        clipboardClearTask?.cancel()
-        clipboardClearTask = Task {
-            do {
-                try await Task.sleep(for: .seconds(30))
-                // Only clear if our value is still on the clipboard.
-                if pasteboard.string(forType: .string) == value {
-                    pasteboard.clearContents()
-                    logger.debug("Clipboard auto-cleared after 30 s")
-                }
-            } catch {
-                // Task cancelled (e.g. new copy) — do nothing.
-            }
+    /// Shows a short "Copied" capsule and has VoiceOver announce it; the value is never spoken.
+    func copy(_ value: String, label: String? = nil, itemID: String? = nil) {
+        SecretClipboard.shared.copy(value)
+        if let itemID { recordUse(itemID) }
+        let notice = label.map { "Copied \($0)" } ?? "Copied"
+        copyNotice = notice
+        AccessibilityNotification.Announcement(notice).post()
+        copyNoticeTask?.cancel()
+        copyNoticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: FeedbackTiming.copiedVisible) } catch { return }
+            self?.copyNotice = nil
         }
+    }
+
+    @Published private(set) var copyNotice: String?
+    private var copyNoticeTask: Task<Void, Never>?
+
+    // MARK: - Recently used
+
+    /// Most recent first. IDs only, in memory, emptied when the vault locks or the user signs
+    /// out (both post `.vaultDidLock`), so nothing about the vault outlives the session.
+    @Published private(set) var recentItemIDs: [String] = []
+    private nonisolated(unsafe) var recentLockObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var fieldIntegrationsObserver: NSObjectProtocol?
+
+    func recordUse(_ id: String) {
+        recentItemIDs = RecentItems.recording(id, in: recentItemIDs)
+    }
+
+    func forgetRecentItems() { recentItemIDs = [] }
+
+    /// Recently used items that still exist and are not in Trash.
+    var recentItems: [VaultItem] { RecentItems.resolve(recentItemIDs, in: metadataByID) }
+
+    private func rebuildListSections() {
+        listIsRanked = !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        searchResultIDs = listIsRanked ? Set(displayedItems.map(\.id)) : nil
+        rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision,
+                         itemCount: displayedItems.count)
+        listSections = listIsRanked
+            ? ItemListBuilder.resultSections(for: displayedItems, organizations: organizations, filter: listOptions.filter,
+                                             collections: collections, matches: searchMatches, cache: rowCache)
+            : ItemListBuilder.sections(for: displayedItems, organizations: organizations, options: listOptions,
+                                       collections: collections, cache: rowCache)
+        listRowsByID = Dictionary(listSections.lazy.flatMap(\.rows).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        displayedIndex = Dictionary(displayedItems.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        pruneHiddenSelection()
+    }
+
+    /// Like Mail and Notes: a selected item that leaves the list (search, filter, sync, delete)
+    /// is deselected, single or multiple, so the detail pane, Item menu and bulk actions never
+    /// act on an item the user cannot see. Screens with their own list (Codes, Trash, Security
+    /// Check) check against their items, not the filtered regular list. An open editor keeps
+    /// its item so a draft is never lost.
+    private func pruneHiddenSelection() {
+        guard !selectedItemIDs.isEmpty, !editSheetOpen else { return }
+        let ownList = sidebarSelection == .verificationCodes || sidebarSelection == .trash
+            || (sidebarSelection == .securityCheck && !isGlobalSearch)
+        let visible = selectedItemIDs.filter { ownList ? displayedIndex[$0] != nil : listRowsByID[$0] != nil }
+        if visible != selectedItemIDs { selectedItemIDs = visible }
     }
 
     /// Dismisses the sync error banner (FR-049).
@@ -256,25 +613,162 @@ final class VaultBrowserViewModel: ObservableObject {
 
     // MARK: - Refresh
 
-    /// Refreshes `displayedItems` from the vault store based on current selection + search query.
-    /// Executes the vault read on the actor executor via a fire-and-forget `Task`.
-    func refreshItems() {
-        Task { [weak self] in
+    /// Refreshes the Domain write boundary after sync or offline unlock.
+    func refreshAccessMode() async {
+        let generation = syncGeneration
+        let offline = await vault.isReadOnly()
+        guard generation == syncGeneration else { return }
+        if !offline, accessMode != .refreshing, let id = itemSelection?.id {
+            // Resolve the selected object from the newly refreshed store before writes resume.
+            let fresh = try? await vault.itemDetail(id: id)
+            guard generation == syncGeneration, itemSelection?.id == id else { return }
+            itemSelection = fresh
+        }
+        guard generation == syncGeneration else { return }
+        isReadOnly = accessMode != .online || offline
+
+    }
+
+    private func allowMutation() -> Bool {
+        guard !isReadOnly else {
+            actionError = VaultAccessError.readOnly.localizedDescription
+            return false
+        }
+        return true
+    }
+
+    /// Reloads items for the current selection and search query.
+    private var searchTask: Task<Void, Never>?
+    private var searchGeneration = 0
+    private var lockGeneration = 0
+
+    /// Called by the lock path before releasing the unlocked browser.
+    func clear() {
+        // Rows hold decrypted items; nothing outlives a lock.
+        rowCache.removeAll()
+        cancelSync()
+        verifiedItemID = nil
+        cancelVerification()
+        lockGeneration += 1
+        searchTask?.cancel()
+        searchGeneration += 1
+        searchQuery = ""
+        searchTask?.cancel()
+        searchGeneration += 1
+        isGlobalSearch = false
+        previousSelection = nil
+        searchMatches = [:]
+        isResettingSearch = true
+        includeConcealedInSearch = false
+        isResettingSearch = false
+        displayedItems = []
+        itemSelection = nil
+        selectedItemIDs = []
+        metadataItems = []
+        // Not loaded again until the next unlock reloads the vault list.
+        metadataLoaded = false
+        folders = []
+        organizations = []
+        collections = []
+        itemCounts = [:]
+        clearSends()
+        createItemType = nil
+        createTemplate = nil
+        actionError = nil
+        syncErrorMessage = nil
+    }
+
+    func refreshItems(debounce: Bool = false) {
+        searchTask?.cancel()
+        searchGeneration += 1
+        let generation = searchGeneration
+        let query = searchQuery
+        let includeConcealed = includeConcealedInSearch
+        let scope: SidebarSelection = isGlobalSearch ? {
+            if case .folder = sidebarSelection { return sidebarSelection }
+            return .allItems
+        }() : (sidebarSelection == .securityCheck ? .allItems : sidebarSelection)   // Security Check filters its own rows
+        searchTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let scope: SidebarSelection
-                if isGlobalSearch {
-                    if case .folder = sidebarSelection { scope = sidebarSelection }
-                    else { scope = .allItems }
+                // Typing restarts this task, so a burst of keystrokes runs one search.
+                if debounce { try await Task.sleep(for: .milliseconds(200)) }
+                let results: VaultSearchResults
+                if let ranked = search as? any RankedSearchVaultUseCase {
+                    results = try await ranked.search(query, in: scope, includeConcealed: includeConcealed)
                 } else {
-                    scope = sidebarSelection
+                    results = VaultSearchResults(items: try await search.execute(query: query, in: scope))
                 }
-                displayedItems = try await search.execute(query: searchQuery, in: scope)
+                guard !Task.isCancelled, generation == searchGeneration else { return }
+                // Comparing thousands of decrypted items field by field is done off the main
+                // actor; typing stays responsive while the previous list is still shown.
+                let itemsChanged = await Self.itemsDiffer(displayedItems, results.items)
+                guard !Task.isCancelled, generation == searchGeneration else { return }
+                let matchesChanged = searchMatches != results.matches
+                if matchesChanged { searchMatches = results.matches }
+                let ranked = !query.trimmingCharacters(in: .whitespaces).isEmpty
+                if itemsChanged {
+                    displayedItems = results.items   // rebuilds the sections
+                } else if matchesChanged || ranked != listIsRanked {
+                    rebuildListSections()
+                }
+            } catch is CancellationError {
             } catch {
+                guard !Task.isCancelled, generation == searchGeneration else { return }
                 logger.error("Failed to load vault items: \(error.localizedDescription, privacy: .public)")
+                searchMatches = [:]
                 displayedItems = []
             }
         }
+    }
+
+    /// Whether a search changed the listed items. Counts and IDs first (cheap), then full
+    /// equality, which catches edits that keep the order; off the main actor.
+    @concurrent nonisolated static func itemsDiffer(_ old: [VaultItem], _ new: [VaultItem]) async -> Bool {
+        guard old.count == new.count else { return true }
+        for index in old.indices where old[index].id != new[index].id { return true }
+        return old != new
+    }
+
+    @Published private(set) var pendingPasskeyIssues: [PendingPasskeyIssue] = []
+    @Published private(set) var pendingPasskeyRetry = false
+    @Published private(set) var failedDecryptionCount = 0
+    var discardSyncIssueAction: ((UUID) async throws -> Void)?
+    var hasSyncIssues: Bool { !pendingPasskeyIssues.isEmpty || pendingPasskeyRetry || failedDecryptionCount > 0 }
+
+    @Published private(set) var accessMode: VaultAccessMode = .online
+    var accessStatusLabel: String {
+        switch accessMode {
+        case .online: syncStatusLabel
+        case .refreshing: "Refreshing — read-only vault"
+        case .offlineReadOnly: "Offline — read-only vault"
+        }
+    }
+
+    func markOfflineReadOnly() {
+        accessMode = .offlineReadOnly
+        isReadOnly = true
+    }
+
+    func recordSyncResult(_ result: SyncResult) {
+        accessMode = result.accessMode
+        isReadOnly = accessMode != .online || itemSelection != nil
+        if accessMode == .online, itemSelection != nil {
+            Task { await refreshAccessMode() }
+        }
+        pendingPasskeyIssues = result.pendingPasskeyIssues
+        pendingPasskeyRetry = result.pendingPasskeyRetry
+        failedDecryptionCount = result.failedDecryptionCount
+        handleSyncCompleted(syncedAt: result.syncedAt)
+        if accessMode == .refreshing { syncStatusLabel = "Refreshing — read-only vault" }
+    }
+
+    func discardSyncIssue(_ id: UUID) async {
+        guard let discardSyncIssueAction else { return }
+        do {
+            try await discardSyncIssueAction(id)
+            pendingPasskeyIssues.removeAll { $0.id == id }
+        } catch { handleSyncError(error.localizedDescription) }
     }
 
     /// Re-reads the currently selected item from the vault store and updates `itemSelection`.
@@ -286,17 +780,31 @@ final class VaultBrowserViewModel: ObservableObject {
         guard let currentId = itemSelection?.id else { return }
         Task { [weak self] in
             guard let self else { return }
-            guard let updated = try? await vault.allItems().first(where: { $0.id == currentId }) else { return }
-            itemSelection = updated
+            do {
+                let updated = try await vault.itemDetail(id: currentId)
+                guard itemSelection?.id == currentId else { return }
+                itemSelection = updated
+            } catch {
+                // Gone after a sync or delete: never keep showing (and copying from) the old copy.
+                guard itemSelection?.id == currentId else { return }
+                logger.info("Selected item is no longer available: \(String(describing: type(of: error)), privacy: .public)")
+                itemSelection = nil
+            }
         }
     }
 
     /// Refreshes sidebar item counts from the vault store.
     func refreshCounts() {
+        let generation = lockGeneration
         Task { [weak self] in
             guard let self else { return }
             do {
-                itemCounts = try await vault.itemCounts()
+                let counts = try await vault.itemCounts()
+                let items = try await vault.allItems().filter { !$0.isDeleted }
+                guard generation == lockGeneration else { return }
+                itemCounts = counts
+                metadataItems = items
+                await refreshAccessMode()
             } catch {
                 logger.error("Failed to load item counts: \(error.localizedDescription, privacy: .public)")
             }
@@ -327,7 +835,7 @@ final class VaultBrowserViewModel: ObservableObject {
     func handleSyncCompleted(syncedAt: Date) {
         lastSyncedAt = syncedAt
         syncStatusLabel = syncedAt.syncStatusLabel()
-        syncTimestamp.recordSuccessfulSync()
+        if accessMode == .online { syncTimestamp.recordSuccessfulSync() }
         refreshItems()
         refreshCounts()
         refreshFolders()
@@ -364,6 +872,7 @@ final class VaultBrowserViewModel: ObservableObject {
     // MARK: - Toggle Favorite
 
     func toggleFavorite(item: VaultItem) {
+        guard allowMutation() else { return }
         Task {
             var draft = DraftVaultItem(item)
             draft.isFavorite.toggle()
@@ -372,8 +881,57 @@ final class VaultBrowserViewModel: ObservableObject {
                 handleItemSaved(updated)
             } catch {
                 logger.error("Toggle favorite failed: \(error.localizedDescription, privacy: .public)")
+                actionError = error.localizedDescription
             }
         }
+    }
+
+    // MARK: - Bulk actions (multi-selection)
+
+    /// Sets or clears Favorite on every item. The repository has no batch update, so items are
+    /// saved one by one; the first failure stops the run and is reported.
+    func setFavorite(_ favorite: Bool, ids: [String]) async {
+        guard allowMutation() else { return }
+        for id in ids {
+            guard let current = item(withID: id), current.isFavorite != favorite else { continue }
+            var draft = DraftVaultItem(current)
+            draft.isFavorite = favorite
+            do { _ = try await vault.update(draft) } catch {
+                logger.error("Bulk favorite failed: \(error.localizedDescription, privacy: .public)")
+                actionError = error.localizedDescription
+                break
+            }
+        }
+        refreshItems()
+        refreshItemSelection()
+        refreshCounts()
+    }
+
+    /// Moves every item to Trash, one request each; stops at the first failure.
+    func moveToTrash(ids: [String]) async {
+        guard allowMutation() else { return }
+        var removed: Set<String> = []
+        // Items in read-only collections are skipped up front and reported, not attempted.
+        let blocked = ids.filter { id in item(withID: id).map { !permissions(for: $0).delete } ?? false }
+        for id in ids where !blocked.contains(id) {
+            do {
+                try await deleteUseCase.execute(id: id)
+                removed.insert(id)
+            } catch {
+                logger.error("Bulk move to Trash failed: \(error.localizedDescription, privacy: .public)")
+                actionError = error.localizedDescription
+                break
+            }
+        }
+        if !blocked.isEmpty, actionError == nil {
+            actionError = blocked.count == 1
+                ? "1 item was not moved to Trash: \(ItemPermissions.readOnlyReason.lowercased())."
+                : "\(blocked.count) items were not moved to Trash: \(ItemPermissions.readOnlyReason.lowercased())."
+        }
+        selectedItemIDs.subtract(removed)
+        if let id = itemSelection?.id, removed.contains(id) { itemSelection = nil }
+        refreshItems()
+        refreshCounts()
     }
 
     // MARK: - Delete / Restore / Empty Trash
@@ -384,19 +942,16 @@ final class VaultBrowserViewModel: ObservableObject {
     /// selected in the detail pane, it is deselected so the empty-state appears.
     /// Errors are surfaced via `actionError` for the Presentation layer to show as an alert.
     func performSoftDelete(id: String) async {
+        guard allowMutation() else { return }
         do {
             try await deleteUseCase.execute(id: id)
             logger.info("Item soft-deleted: \(id, privacy: .public)")
             if itemSelection?.id == id {
-                let idx = displayedItems.firstIndex(where: { $0.id == id })
+                let index = displayedItems.firstIndex { $0.id == id } ?? 0
+                let remaining = displayedItems.filter { $0.id != id }
+                itemSelection = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)]
+                displayedItems = remaining
                 refreshItems()
-                if let idx {
-                    itemSelection = displayedItems.indices.contains(idx) ? displayedItems[idx]
-                        : displayedItems.indices.contains(idx - 1) ? displayedItems[idx - 1]
-                        : nil
-                } else {
-                    itemSelection = nil
-                }
             } else {
                 refreshItems()
             }
@@ -412,6 +967,7 @@ final class VaultBrowserViewModel: ObservableObject {
     /// On success refreshes the list and sidebar counts. If the restored item was selected
     /// in the detail pane, deselects it (it has moved to the active vault).
     func performRestore(id: String) async {
+        guard allowMutation() else { return }
         do {
             try await restoreUseCase.execute(id: id)
             logger.info("Item restored: \(id, privacy: .public)")
@@ -430,6 +986,7 @@ final class VaultBrowserViewModel: ObservableObject {
     /// via `PermanentDeleteVaultItemUseCase`, which permanently removes the cipher from the server.
     /// The caller is responsible for showing a confirmation alert before invoking this method.
     func performPermanentDelete(id: String) async {
+        guard allowMutation() else { return }
         do {
             try await permanentDeleteUseCase.execute(id: id)
             logger.info("Item permanently deleted: \(id, privacy: .public)")
@@ -445,6 +1002,7 @@ final class VaultBrowserViewModel: ObservableObject {
     // MARK: - Folder CRUD
 
     func createFolder(name: String) {
+        guard allowMutation() else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Task {
@@ -460,6 +1018,7 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     func renameFolder(id: String, name: String) {
+        guard allowMutation() else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Task {
@@ -474,6 +1033,7 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     func deleteFolder(id: String) {
+        guard allowMutation() else { return }
         Task {
             do {
                 let wasSelected = if case .folder(let fid) = sidebarSelection { fid == id } else { false }
@@ -489,7 +1049,9 @@ final class VaultBrowserViewModel: ObservableObject {
         }
     }
 
-    func moveItemsToFolder(itemIds: [String], folderId: String) {
+    /// `folderId` nil moves the items out of any folder.
+    func moveItemsToFolder(itemIds: [String], folderId: String?) {
+        guard allowMutation() else { return }
         Task {
             do {
                 if itemIds.count == 1, let id = itemIds.first {
@@ -498,6 +1060,7 @@ final class VaultBrowserViewModel: ObservableObject {
                     try await moveItemUseCase.execute(itemIds: itemIds, folderId: folderId)
                 }
                 refreshItems()
+                refreshItemSelection()
                 refreshCounts()
             } catch {
                 logger.error("Move to folder failed: \(error.localizedDescription, privacy: .public)")
@@ -509,10 +1072,13 @@ final class VaultBrowserViewModel: ObservableObject {
     // MARK: - Refresh
 
     func refreshFolders() {
+        let generation = lockGeneration
         Task { [weak self] in
             guard let self else { return }
             do {
-                folders = try await vault.folders()
+                let loaded = try await vault.folders()
+                guard generation == lockGeneration else { return }
+                folders = loaded
             } catch {
                 logger.error("Failed to load folders: \(error.localizedDescription, privacy: .public)")
             }
@@ -520,11 +1086,15 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     func refreshOrganizations() {
+        let generation = lockGeneration
         Task { [weak self] in
             guard let self else { return }
             do {
-                organizations = try await vault.organizations()
-                collections   = try await vault.collections()
+                let loadedOrganizations = try await vault.organizations()
+                let loadedCollections = try await vault.collections()
+                guard generation == lockGeneration else { return }
+                organizations = loadedOrganizations
+                collections = loadedCollections
             } catch {
                 logger.error("Failed to load organizations: \(error.localizedDescription, privacy: .public)")
             }
@@ -534,6 +1104,7 @@ final class VaultBrowserViewModel: ObservableObject {
     // MARK: - Collection CRUD
 
     func createCollection(name: String, organizationId: String) {
+        guard allowMutation() else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Task {
@@ -549,6 +1120,7 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     func renameCollection(id: String, organizationId: String, name: String) {
+        guard allowMutation() else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Task {
@@ -565,6 +1137,7 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     func deleteCollection(id: String, organizationId: String) {
+        guard allowMutation() else { return }
         Task {
             do {
                 let wasSelected = if case .collection(let cid) = sidebarSelection { cid == id } else { false }

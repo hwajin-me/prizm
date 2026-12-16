@@ -83,6 +83,27 @@ final class VaultRepositoryImplTests: XCTestCase {
 
     // MARK: - allItems
 
+    func testTemplateFiltersAndCountsExcludeTrash() async throws {
+        for template in ItemTemplate.allCases {
+            let fields = [CustomField(name: "prizm:template", value: template.rawValue, type: .text, linkedId: nil)]
+            let content: ItemContent = template.isIdentity
+                ? .identity(IdentityContent(title: nil, firstName: nil, middleName: nil, lastName: nil,
+                    address1: nil, address2: nil, address3: nil, city: nil, state: nil, postalCode: nil,
+                    country: nil, company: nil, email: nil, phone: nil, ssn: nil, username: nil,
+                    passportNumber: nil, licenseNumber: nil, notes: nil, customFields: fields))
+                : .secureNote(SecureNoteContent(notes: nil, customFields: fields))
+            let item = VaultItem(id: template.rawValue, name: template.title, isFavorite: false,
+                isDeleted: false, creationDate: .now, revisionDate: .now, content: content)
+            let trashed = VaultItem(id: "trash", name: "Trash", isFavorite: false,
+                isDeleted: true, creationDate: .now, revisionDate: .now, content: content)
+            await sut.populate(items: [item, trashed], folders: [], organizations: [], collections: [], syncedAt: .now)
+            let filtered = try await sut.items(for: .template(template))
+            let counts = try await sut.itemCounts()
+            XCTAssertEqual(filtered.map(\.id), [item.id])
+            XCTAssertEqual(counts[.template(template)], 1)
+        }
+    }
+
     func testAllItems_empty_returnsEmpty() async throws {
         let result = try await sut.allItems()
         XCTAssertTrue(result.isEmpty)

@@ -38,3 +38,7 @@ nonisolated struct Attachment: Identifiable, Equatable, Hashable {
     /// a missing URL indicates the blob was never received.
     let isUploadIncomplete: Bool
 }
+
+nonisolated extension Attachment {
+    var isItemIcon: Bool { fileName == "prizm-icon.png" }
+}

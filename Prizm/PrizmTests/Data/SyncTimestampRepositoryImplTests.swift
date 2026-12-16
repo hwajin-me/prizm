@@ -10,13 +10,11 @@ final class SyncTimestampRepositoryImplTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        defaults = UserDefaults(suiteName: "SyncTimestampRepositoryImplTests")!
+        defaults = InMemoryDefaults()
         // Clean slate before each test.
-        defaults.removePersistentDomain(forName: "SyncTimestampRepositoryImplTests")
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: "SyncTimestampRepositoryImplTests")
         defaults = nil
         try await super.tearDown()
     }
@@ -30,6 +28,16 @@ final class SyncTimestampRepositoryImplTests: XCTestCase {
     func testLastSyncDate_isNil_beforeFirstSync() {
         let sut = makeSUT()
         XCTAssertNil(sut.lastSyncDate)
+    }
+
+    func testClearAllRemovesEveryAccountAndNothingElse() {
+        makeSUT().recordSuccessfulSync()
+        makeSUT(email: "bob@example.com").recordSuccessfulSync()
+        defaults.set(16, forKey: "pwgen.length")
+        SyncTimestampRepositoryImpl.clearAll(in: defaults)
+        XCTAssertNil(makeSUT().lastSyncDate)
+        XCTAssertNil(makeSUT(email: "bob@example.com").lastSyncDate)
+        XCTAssertEqual(defaults.integer(forKey: "pwgen.length"), 16)
     }
 
     // MARK: - 2. Read-back after write

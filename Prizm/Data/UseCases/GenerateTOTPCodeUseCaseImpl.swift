@@ -8,8 +8,8 @@ import Foundation
 ///   vault. Nothing is stored; the HMAC itself is done by `PrizmCryptoService` (CryptoKit),
 ///   never hand-rolled here (Constitution §III).
 /// - Intentionally NOT done: no clock correction (the device clock is the time source), no
-///   caching of seeds or parsed configurations, no logging of seeds or codes.
-nonisolated final class GenerateTOTPCodeUseCaseImpl: GenerateTOTPCodeUseCase, Sendable {
+///   logging of seeds or codes. The caller owns any unlocked configuration cache.
+nonisolated final class GenerateTOTPCodeUseCaseImpl: PreparedTOTPCodeUseCase, Sendable {
 
     private let crypto: any PrizmCryptoService
 
@@ -18,7 +18,10 @@ nonisolated final class GenerateTOTPCodeUseCaseImpl: GenerateTOTPCodeUseCase, Se
     }
 
     func execute(seed: String, at date: Date) async throws -> TOTPCode {
-        let config = try TOTPSeedParser.parse(seed)
+        try await execute(configuration: TOTPSeedParser.parse(seed), at: date)
+    }
+
+    func execute(configuration config: TOTPConfiguration, at date: Date) async throws -> TOTPCode {
 
         // Memory hardening (Constitution §III): work on a private copy of the secret and
         // overwrite it when done. Best effort only: `config.secret` and the HMAC's own key
@@ -64,6 +67,6 @@ nonisolated final class GenerateTOTPCodeUseCaseImpl: GenerateTOTPCodeUseCase, Se
 
     /// Overwrites `buffer` with zeros. Exposed to tests; see the best-effort note above.
     static func wipe(_ buffer: inout Data) {
-        buffer.resetBytes(in: 0..<buffer.count)
+        buffer.wipe()
     }
 }

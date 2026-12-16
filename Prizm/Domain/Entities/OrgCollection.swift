@@ -10,4 +10,8 @@ nonisolated struct OrgCollection: Identifiable, Equatable, Hashable {
     let id: String
     let organizationId: String
     let name: String
+    /// The user may read but not change items reached through this collection.
+    var readOnly: Bool = false
+    /// Passwords of items reached only through this collection are not shown to the user.
+    var hidePasswords: Bool = false
 }

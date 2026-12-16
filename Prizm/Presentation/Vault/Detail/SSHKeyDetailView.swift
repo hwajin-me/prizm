@@ -17,18 +17,18 @@ struct SSHKeyDetailView: View {
     let onCopy: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Group {
 
-                DetailSectionCard("Key") {
+                NativeDetailSection("Key") {
                     // Public key — visible
                     if let publicKey = sshKey.publicKey {
                         FieldRowView(
                             label:  "Public Key",
                             value:  publicKey,
                             itemId: item.id,
+                            isMultiLine: true,
                             onCopy: onCopy
                         )
-                        Divider()
                     }
 
                     // Fingerprint — visible; "[No fingerprint]" placeholder (FR-047)
@@ -38,7 +38,7 @@ struct SSHKeyDetailView: View {
                         label:  "Fingerprint",
                         value:  fingerprint,
                         itemId: item.id,
-                        onCopy: hasFingerprint ? onCopy : { _ in }
+                        onCopy: hasFingerprint ? onCopy : nil
                     )
 
                     // Private key — masked by default.
@@ -46,7 +46,6 @@ struct SSHKeyDetailView: View {
                     // masking prevents accidental shoulder-surfing and screen-capture exposure.
                     // The user must explicitly tap the reveal button to view the raw key.
                     if let privateKey = sshKey.privateKey {
-                        Divider()
                         FieldRowView(
                             label:    "Private Key",
                             value:    privateKey,
@@ -58,14 +57,14 @@ struct SSHKeyDetailView: View {
                 }
 
                 if let notes = sshKey.notes, !notes.isEmpty {
-                    DetailSectionCard("Notes") {
-                        FieldRowView(label: "", value: notes, itemId: item.id, isMultiLine: true, onCopy: onCopy)
+                    NativeDetailSection("Notes") {
+                        FieldRowView(label: "Notes", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }
 
-                if !sshKey.customFields.isEmpty {
-                    DetailSectionCard("Custom Fields") {
-                        CustomFieldsSection(fields: sshKey.customFields, itemId: item.id, onCopy: onCopy)
+                if !CustomFieldsSection.visibleFields(sshKey.customFields).isEmpty {
+                    NativeDetailSection("Custom Fields") {
+                        CustomFieldsSection(fields: sshKey.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
                     }
                 }
             }

@@ -85,6 +85,33 @@ final class UnlockViewModelTests: XCTestCase {
         XCTAssertNotNil(sut.errorMessage, "An error message must be shown on failed unlock")
     }
 
+    func testUnlock_syncFailureWithoutCache_locksKeys() async {
+        mockSync.executeError = SyncError.networkUnavailable
+        sut.password = "secret"
+        let failed = expectation(description: "sync failure")
+        sut.$errorMessage.compactMap { $0 }.first()
+            .sink { _ in failed.fulfill() }.store(in: &cancellables)
+        sut.unlock()
+        await fulfillment(of: [failed], timeout: 2)
+        XCTAssertEqual(mockAuth.lockVaultCalledCount, 1)
+    }
+
+    func testUnlock_invalidatedModel_doesNotStartUnlock() async {
+        sut.invalidate()
+        sut.unlock()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(mockSync.executeCalled)
+        XCTAssertEqual(sut.flowState, .unlock)
+    }
+
+    func testPasswordAndBiometricUnlockDoNotRunTogether() async {
+        sut.password = "secret"
+        sut.unlock()
+        sut.unlockWithBiometrics()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(mockAuth.unlockWithBiometricsCalled)
+    }
+
     // MARK: - email property
 
     /// email property returns the stored account's email address.

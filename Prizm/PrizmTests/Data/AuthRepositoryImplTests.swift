@@ -272,6 +272,7 @@ final class AuthRepositoryImplTests: XCTestCase {
 
     /// unlockWithPassword derives master key locally, decrypts vault key, unlocks crypto service.
     func testUnlockWithPassword_validPassword_unlocksCrypto() async throws {
+        mockAPI.refreshShouldThrow = SyncError.networkUnavailable
         let userId = "user-001"
         let env    = ServerEnvironment(base: URL(string: "https://vault.example.com")!, overrides: nil)
         let kdf    = KdfParams(type: .pbkdf2, iterations: 600_000, memory: nil, parallelism: nil)
@@ -367,7 +368,11 @@ final class AuthRepositoryImplTests: XCTestCase {
             mockKeychain.seed(key: "bw.macos:\(userId):\(suffix)", value: "value")
         }
 
+        // Launch has already loaded the account; sign-out must not read secrets.
+        _ = sut.storedAccount()
+        let readsBefore = mockKeychain.readKeys.count
         try await sut.signOut()
+        XCTAssertEqual(mockKeychain.readKeys.count, readsBefore)
 
         for suffix in ["accessToken", "refreshToken", "encUserKey", "kdfParams",
                        "email", "name", "serverEnvironment"] {

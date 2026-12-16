@@ -12,32 +12,33 @@ struct SSHKeyEditForm: View {
     @Binding var draft: DraftSSHKeyContent
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        Group {
+            Group {
 
-                DetailSectionCard("SSH Key") {
+                Section("SSH Key") {
                     // Private key is sensitive — masked by default with reveal toggle.
                     MaskedEditFieldRow(label: "Private Key", value: $draft.privateKey)
-                    Divider()
+
                     OptionalEditFieldRow(label: "Public Key", value: $draft.publicKey)
-                    Divider()
+
                     // Key fingerprint is server-derived; shown for reference only.
                     readOnlyFingerprintRow
                 }
 
-                DetailSectionCard("Notes") {
+                Section("Notes") {
                     OptionalEditFieldRow(label: "Notes", value: $draft.notes)
                 }
 
                 CustomFieldsEditSection(fields: $draft.customFields)
             }
         }
+
     }
 
     @ViewBuilder
     private var readOnlyFingerprintRow: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Spacing.compact) {
                 Text("Key Fingerprint")
                     .font(Typography.fieldLabel)
                     .foregroundStyle(.secondary)
@@ -47,7 +48,5 @@ struct SSHKeyEditForm: View {
             }
             Spacer()
         }
-        .padding(.vertical, Spacing.rowVertical)
-        .padding(.horizontal, Spacing.rowHorizontal)
     }
 }

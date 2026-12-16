@@ -1,43 +1,106 @@
 import AppKit
+import ImageIO
 import os.log
 
 // MARK: - FaviconLoader
 
-/// Loads favicon images from the Bitwarden icon service.
+/// Loads website icons for list rows from the icon service of the signed-in server.
 ///
-/// URL format: `{ICONS_BASE}/{domain}/icon.png`
-/// Default icons base: `https://icons.bitwarden.net`
-/// Override via `ServerEnvironment.overrides.icons`.
-///
-/// Caching: `URLCache` provides HTTP-level caching (`returnCacheDataElseLoad`).
-/// In-memory `NSCache<NSString, NSImage>` provides session-level deduplication.
-/// Failures are silent — callers fall back to the appropriate SF Symbol (FR-009).
-///
-/// Thread safety: `actor` isolation guarantees the in-memory cache is mutation-safe.
+/// - Privacy: an icon request reveals a saved site's host name to the icon service. So the
+///   service is the user's own server (`<server>/icons/<host>/icon.png`, or the environment's
+///   icons URL override), and Bitwarden's `icons.bitwarden.net` / `.eu` only for Bitwarden cloud
+///   accounts. Until `setServer` is called (after sign-in or unlock), no request is made at all.
+///   A server reachable only over plain HTTP gets no icon requests.
+/// - Only public DNS names are looked up: never IP addresses, single labels, `.local` or other
+///   private names (`PublicAddressPolicy.isPublicDomainName`).
+/// - No cookies or stored credentials are sent (`defaultSession`).
+/// - Limits: bodies are streamed and cut off at `maximumBytes`, with or without Content-Length;
+///   at most `FaviconFetchGate` parallel requests, with a bounded waiting list that drops the
+///   oldest waiter first (scrolling through 5,000 rows favours the rows now on screen); the
+///   list of hosts without an icon is bounded too.
+/// - Caching: `URLCache.shared` at HTTP level (cleared on lock with the session images) and an
+///   in-memory `NSCache` of small thumbnails. Server or account changes clear both lists.
+/// - Failures are silent; callers fall back to an SF Symbol (FR-009).
 actor FaviconLoader {
+
+    static let bitwardenCloudIcons = URL(string: "https://icons.bitwarden.net")!
+    static let bitwardenEUIcons = URL(string: "https://icons.bitwarden.eu")!
+    /// Icon service images are small; anything bigger is not an icon.
+    static let maximumBytes = 512 * 1024
+    static let maximumMissingEntries = 2_000
+
+    /// Shared HTTP cache, no cookies, no credential storage.
+    static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.httpCookieStorage = nil
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = .shared
+        configuration.timeoutIntervalForRequest = 10
+        return URLSession(configuration: configuration)
+    }()
 
     // MARK: - Dependencies
 
-    private let session:  URLSession
-    private let iconsBase: URL
+    private let session: URLSession
+    private var iconsBase: URL?
+    private let gate = FaviconFetchGate(limit: 6, queueLimit: 48)
     private let logger = Logger(subsystem: "com.prizm", category: "FaviconLoader")
 
     // MARK: - In-memory cache
 
     private let cache = NSCache<NSString, NSImage>()
+    /// Rows for the same domain share one request.
+    private var inFlight: [String: Task<Outcome, Never>] = [:]
+    private var generation = 0
+    /// Domains without an icon, so scrolling does not ask again every time a row appears.
+    private var missing: [String: Date] = [:]
+    private static let missingLifetime: TimeInterval = 600
+
+    private enum Outcome: Sendable {
+        case image(NSImage)
+        /// The service has no icon (or the answer was unusable): remember for a while.
+        case missing
+        /// Not attempted (row scrolled away, cancelled, server changed): ask again next time.
+        case skipped
+    }
 
     // MARK: - Init
 
     /// - Parameters:
-    ///   - iconsBase: Override for the icons service base URL.
-    ///                Defaults to `https://icons.bitwarden.net`.
-    ///   - session:   `URLSession` to use; defaults to a shared cache-enabled session.
-    init(
-        iconsBase: URL = URL(string: "https://icons.bitwarden.net")!,
-        session: URLSession = .shared
-    ) {
+    ///   - iconsBase: Icon service to use from the start; normally nil until `setServer`.
+    ///   - session:   Tests pass a stubbed session.
+    init(iconsBase: URL? = nil, session: URLSession = FaviconLoader.defaultSession) {
         self.iconsBase = iconsBase
-        self.session   = session
+        self.session = session
+        cache.totalCostLimit = 4 * 1024 * 1024
+    }
+
+    // MARK: - Server
+
+    /// The icon service for an account's server, or nil when icons must not be requested.
+    nonisolated static func iconsBase(for environment: ServerEnvironment) -> URL? {
+        let base: URL
+        if let override = environment.overrides?.icons {
+            base = override
+        } else {
+            switch environment.base.host?.lowercased() {
+            case "bitwarden.com", "vault.bitwarden.com", "api.bitwarden.com": base = bitwardenCloudIcons
+            case "bitwarden.eu", "vault.bitwarden.eu", "api.bitwarden.eu": base = bitwardenEUIcons
+            default: base = environment.iconsURL
+            }
+        }
+        return base.scheme?.lowercased() == "https" ? base : nil
+    }
+
+    /// Call when the signed-in account is known (sign-in, unlock) and with nil on sign-out.
+    /// A different server clears every cache, so no icon crosses accounts.
+    func setServer(_ environment: ServerEnvironment?) {
+        let base = environment.flatMap(Self.iconsBase(for:))
+        guard base != iconsBase else { return }
+        iconsBase = base
+        clearCache()
     }
 
     // MARK: - Public API
@@ -46,36 +109,156 @@ actor FaviconLoader {
     ///
     /// - Parameter domain: Bare domain (e.g. `"github.com"`), no scheme or path.
     func favicon(for domain: String) async -> NSImage? {
-        let key = domain as NSString
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
+        let host = PublicAddressPolicy.normalized(domain)
+        guard iconsBase != nil, PublicAddressPolicy.isPublicDomainName(host) else { return nil }
+        let key = host as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        if let since = missing[host], Date().timeIntervalSince(since) < Self.missingLifetime { return nil }
+        if let task = inFlight[host] { return Self.image(of: await task.value) }
 
-        let url = iconsBase
-            .appendingPathComponent(domain)
-            .appendingPathComponent("icon.png")
-
-        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        request.timeoutInterval = 10
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                return nil
-            }
-            guard let image = NSImage(data: data) else {
-                return nil
-            }
-            cache.setObject(image, forKey: key)
-            return image
-        } catch {
-            logger.debug("Favicon fetch failed for \(domain, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            return nil
-        }
+        let requestGeneration = generation
+        let task = Task { await self.fetch(host, generation: requestGeneration) }
+        inFlight[host] = task
+        let outcome = await task.value
+        guard requestGeneration == generation else { return nil }
+        inFlight[host] = nil
+        if case .missing = outcome { rememberMissing(host) }
+        return Self.image(of: outcome)
     }
 
     /// Clears the in-memory cache (e.g. on sign-out or low-memory warning).
     func clearCache() {
+        generation += 1
+        inFlight.values.forEach { $0.cancel() }
+        inFlight.removeAll()
         cache.removeAllObjects()
+        missing.removeAll()
+        Task { [gate] in await gate.cancelAll() }
+    }
+
+    // MARK: - Private
+
+    private func fetch(_ host: String, generation requestGeneration: Int) async -> Outcome {
+        guard await gate.acquire() else { return .skipped }
+        let outcome = await load(host, generation: requestGeneration)
+        await gate.release()
+        return outcome
+    }
+
+    private func load(_ host: String, generation requestGeneration: Int) async -> Outcome {
+        guard requestGeneration == generation, !Task.isCancelled, let base = iconsBase else { return .skipped }
+        let url = base.appendingPathComponent(host).appendingPathComponent("icon.png")
+        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        request.timeoutInterval = 10
+        request.httpShouldHandleCookies = false
+        do {
+            guard let data = try await Self.download(request, session: session),
+                  let thumbnail = Self.thumbnail(data) else { return .missing }
+            let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+            guard requestGeneration == generation, !Task.isCancelled else { return .skipped }
+            cache.setObject(image, forKey: host as NSString, cost: thumbnail.bytesPerRow * thumbnail.height)
+            return .image(image)
+        } catch {
+            if Task.isCancelled { return .skipped }
+            logger.debug("Favicon fetch failed: \(String(describing: type(of: error)), privacy: .public)")
+            return .missing
+        }
+    }
+
+    /// Streams the body off the actor and stops at `maximumBytes`; nil when the answer is not
+    /// a 200 response within the limit.
+    @concurrent private static func download(_ request: URLRequest, session: URLSession) async throws -> Data? {
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.expectedContentLength <= Int64(maximumBytes) else {
+            bytes.task.cancel()
+            return nil
+        }
+        var data = Data()
+        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
+        for try await byte in bytes {
+            // Content-Length may be absent or wrong: the cap applies to what arrives.
+            guard data.count < maximumBytes else {
+                bytes.task.cancel()
+                return nil
+            }
+            data.append(byte)
+        }
+        return data
+    }
+
+    private nonisolated static func thumbnail(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 64,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+    }
+
+    private static func image(of outcome: Outcome) -> NSImage? {
+        if case .image(let image) = outcome { return image }
+        return nil
+    }
+
+    /// Bounded: expired entries go first, then the oldest.
+    private func rememberMissing(_ host: String) {
+        let now = Date()
+        if missing.count >= Self.maximumMissingEntries {
+            missing = missing.filter { now.timeIntervalSince($0.value) < Self.missingLifetime }
+            if missing.count >= Self.maximumMissingEntries,
+               let oldest = missing.min(by: { $0.value < $1.value })?.key {
+                missing[oldest] = nil
+            }
+        }
+        missing[host] = now
+    }
+}
+
+// MARK: - FaviconFetchGate
+
+/// Admits at most `limit` icon requests at once. Further requests wait in a bounded list;
+/// when it is full the oldest waiter is turned away (`false`), and a freed slot goes to the
+/// newest waiter, which is most likely a row the user can see now.
+actor FaviconFetchGate {
+    private let limit: Int
+    private let queueLimit: Int
+    private(set) var running = 0
+    private var waiters: [CheckedContinuation<Bool, Never>] = []
+
+    init(limit: Int, queueLimit: Int) {
+        self.limit = max(1, limit)
+        self.queueLimit = max(0, queueLimit)
+    }
+
+    /// `true`: a slot is held and must be returned with `release()`. `false`: give up.
+    func acquire() async -> Bool {
+        if running < limit {
+            running += 1
+            return true
+        }
+        guard queueLimit > 0 else { return false }
+        if waiters.count >= queueLimit {
+            waiters.removeFirst().resume(returning: false)
+        }
+        return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if let next = waiters.popLast() {
+            next.resume(returning: true)   // The slot passes on; `running` is unchanged.
+        } else {
+            running = max(0, running - 1)
+        }
+    }
+
+    /// Turns every waiter away (server change, sign-out). Running requests keep their slots.
+    func cancelAll() {
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume(returning: false) }
     }
 }

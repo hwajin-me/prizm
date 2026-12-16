@@ -92,4 +92,4 @@ Accessibility was tested with:
 
 ## Contact
 
-To report an accessibility issue, [open an issue](https://github.com/b0x42/prizm/issues) with the "accessibility" label.
+To report an accessibility issue, [open an issue](https://github.com/hwajin-me/prizm/issues) with the "accessibility" label.

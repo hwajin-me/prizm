@@ -11,15 +11,18 @@ nonisolated struct DraftLoginURI: Equatable, Identifiable {
     let id = UUID()
     var uri: String
     var matchType: URIMatchType?
+    let sourceIndex: Int?
 
     init(uri: String = "", matchType: URIMatchType? = nil) {
         self.uri = uri
         self.matchType = matchType
+        self.sourceIndex = nil
     }
 
     init(_ source: LoginURI) {
         self.uri = source.uri
         self.matchType = source.matchType
+        self.sourceIndex = source.sourceIndex
     }
 
     // Exclude `id` from equality — two drafts with the same content are equal regardless of identity.
@@ -32,17 +35,21 @@ nonisolated struct DraftLoginURI: Equatable, Identifiable {
 
 /// Mutable mirror of `CustomField` used exclusively within the edit flow.
 ///
-/// Field `name` and `type` are intentionally kept as `let` because renaming a custom field or
-/// changing its type is out of scope for v1 editing (structural changes are deferred). Only
-/// `value` can be mutated by the user.
+/// Names and values are editable; existing types and linked IDs are preserved.
 nonisolated struct DraftCustomField: Equatable {
-    /// Read-only: field names are structural and not editable in v1.
-    let name: String
+    var name: String
     var value: String?
     /// Read-only: field type changes are out of scope for v1 editing.
     let type: CustomFieldType
     /// Non-nil only when `type == .linked`.
     let linkedId: LinkedFieldId?
+
+    init(name: String, type: CustomFieldType) {
+        self.name = name
+        self.value = type == .boolean ? "false" : nil
+        self.type = type
+        self.linkedId = nil
+    }
 
     init(_ source: CustomField) {
         self.name = source.name
@@ -58,16 +65,18 @@ nonisolated struct DraftCustomField: Equatable {
 ///
 /// See `DraftVaultItem` for the rationale behind the mutable mirror pattern.
 nonisolated struct DraftLoginContent: Equatable {
+    let passkeys: [PasskeySummary]
     var username: String?
     var password: String?
     var uris: [DraftLoginURI]
-    /// TOTP seed is carried through unchanged; it is not editable here, and it is never displayed or copied.
-    let totp: String?
+    /// Editable TOTP seed; editor masks and validates it before saving.
+    var totp: String?
     var notes: String?
     /// Custom field values are editable; adding/removing/reordering is out of scope.
     var customFields: [DraftCustomField]
 
     init(_ source: LoginContent) {
+        self.passkeys = source.passkeys
         self.username = source.username
         self.password = source.password
         self.uris = source.uris.map(DraftLoginURI.init)
@@ -219,6 +228,7 @@ nonisolated enum DraftItemContent: Equatable {
 /// 3. Passed to `EditVaultItemUseCase.execute(draft:)` on save.
 /// 4. Cleared from memory when the sheet is dismissed (Constitution §III plaintext minimisation).
 nonisolated struct DraftVaultItem: Equatable {
+    let updateContext: CipherUpdateContext?
     /// Immutable — item identity cannot change during an edit.
     let id: String
     var folderId: String?
@@ -265,7 +275,9 @@ nonisolated struct DraftVaultItem: Equatable {
     /// Memberwise initialiser for programmatic construction (blank drafts, tests).
     init(id: String, folderId: String? = nil, name: String, isFavorite: Bool, isDeleted: Bool,
          creationDate: Date, revisionDate: Date, content: DraftItemContent, reprompt: Int,
-         organizationId: String? = nil, collectionIds: [String] = []) {
+         organizationId: String? = nil, collectionIds: [String] = [],
+         updateContext: CipherUpdateContext? = nil) {
+        self.updateContext = updateContext
         self.id = id
         self.folderId = folderId
         self.name = name
@@ -281,6 +293,7 @@ nonisolated struct DraftVaultItem: Equatable {
 
     /// Converts an immutable `VaultItem` into a mutable draft ready for editing.
     init(_ item: VaultItem) {
+        self.updateContext = item.content.updateContext
         self.id = item.id
         self.folderId = item.folderId
         self.name = item.name
@@ -322,23 +335,26 @@ extension VaultItem {
         self.reprompt = draft.reprompt
         self.organizationId = draft.organizationId
         self.collectionIds = draft.collectionIds
+        // Permissions come from the server copy, never from an edit draft.
+        self.access = .unrestricted
         // Drafts do not carry attachment state — attachments are managed via
         // AttachmentRepository and written back through the server response, not through
         // the edit draft. Preserve an empty list here; the actual attachments come from
         // the fresh VaultItem returned by PUT /ciphers/{id}.
         self.attachments = []
-        self.content = {
+        var content: ItemContent = {
             switch draft.content {
             case .login(let c):
                 return .login(LoginContent(
-                    username: c.username,
-                    password: c.password,
-                    uris: c.uris.map { LoginURI(uri: $0.uri, matchType: $0.matchType) },
+                    username: c.username.flatMap { $0.isEmpty ? nil : $0 },
+                    password: c.password.flatMap { $0.isEmpty ? nil : $0 },
+                    uris: c.uris.filter { !$0.uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { LoginURI(uri: $0.uri, matchType: $0.matchType, sourceIndex: $0.sourceIndex) },
                     totp: c.totp,
                     notes: c.notes,
                     customFields: c.customFields.map {
                         CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
-                    }
+                    },
+                    passkeys: c.passkeys
                 ))
             case .secureNote(let c):
                 return .secureNote(SecureNoteContent(
@@ -377,7 +393,7 @@ extension VaultItem {
                     email: c.email,
                     phone: c.phone,
                     ssn: c.ssn,
-                    username: c.username,
+                    username: c.username.flatMap { $0.isEmpty ? nil : $0 },
                     passportNumber: c.passportNumber,
                     licenseNumber: c.licenseNumber,
                     notes: c.notes,
@@ -397,5 +413,7 @@ extension VaultItem {
                 ))
             }
         }()
+        content.updateContext = draft.updateContext
+        self.content = content
     }
 }

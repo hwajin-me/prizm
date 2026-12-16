@@ -3,7 +3,26 @@ import XCTest
 
 // MARK: - Mocks
 
-private final class MockAttachmentRepository: AttachmentRepository {
+private final class MockAttachmentRepository: AttachmentTransferRepository {
+    var lastFileURL: URL?
+    var progressSent = false
+
+    func upload(cipherId: String, fileName: String, fileURL: URL, cipherKey: Data,
+                progress: TransferProgress?) async throws -> Attachment {
+        uploadCalled = true
+        lastFileURL = fileURL
+        progress?(1)
+        progressSent = progress != nil
+        return try uploadResult.get()
+    }
+    func download(cipherId: String, attachment: Attachment, cipherKey: Data,
+                  progress: TransferProgress?) async throws -> Data {
+        downloadCalled = true
+        progress?(1)
+        progressSent = progress != nil
+        return try downloadResult.get()
+    }
+
     var uploadCalled = false
     var uploadResult: Result<Attachment, Error> = .success(
         Attachment(id: "att-1", fileName: "file.txt", encryptedKey: "2.x|y|z",
@@ -57,6 +76,15 @@ final class UploadAttachmentUseCaseTests: XCTestCase {
         _ = try await sut.execute(cipherId: "cipher-1", fileName: "photo.jpg", data: Data())
         XCTAssertTrue(mockKeyService.cipherKeyCalled, "VaultKeyService must be called internally")
         XCTAssertTrue(mockRepo.uploadCalled)
+    }
+
+    func test_executeWithFileURL_passesURLAndProgressToRepository() async throws {
+        let url = URL(fileURLWithPath: "/tmp/never-read.txt")
+        _ = try await sut.execute(cipherId: "cipher-1", fileName: "never-read.txt", fileURL: url,
+                                  progress: { _ in })
+        XCTAssertTrue(mockKeyService.cipherKeyCalled)
+        XCTAssertEqual(mockRepo.lastFileURL, url, "The repository, not the main actor, reads the file")
+        XCTAssertTrue(mockRepo.progressSent)
     }
 
     func test_execute_doesNotExposeKeyInSignature() async throws {

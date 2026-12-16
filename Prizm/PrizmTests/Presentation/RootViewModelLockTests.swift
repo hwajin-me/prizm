@@ -40,6 +40,62 @@ final class RootViewModelLockTests: XCTestCase {
         }
     }
 
+    func testVaultScreenRefreshDoesNotUnblockSafariDuringLock() async throws {
+        sut.screen = .vault
+        sut.lockVault()
+        // No actor suspension: the lock task has not yet cleared the vault.
+        sut.screen = .vault
+        XCTAssertTrue(sut.safariBlocked)
+        try await waitUntil { if case .vault = self.sut.screen { return false }; return true }
+    }
+
+    func testRepeatedLockKeepsSafariBlockedUntilVaultReopens() async throws {
+        mockAuth.stubbedStoredAccount = stubAccount
+        sut.screen = .vault
+        sut.lockVault()
+        sut.lockVault()
+        try await waitUntil { self.mockAuth.lockVaultCalledCount == 2 && self.sut.unlockVM != nil }
+        XCTAssertEqual(mockAuth.lockVaultCalledCount, 2)
+        XCTAssertTrue(sut.safariBlocked)
+        guard case .unlock = sut.screen else { return XCTFail("Expected unlock") }
+        let model = sut.unlockVM
+        sut.lockVault()
+        try await waitUntil { self.sut.unlockVM !== model }
+        XCTAssertTrue(sut.safariBlocked)
+        sut.screen = .vault
+        XCTAssertFalse(sut.safariBlocked)
+    }
+
+    func testLockThenSignOutCannotRestoreUnlockModel() async throws {
+        mockAuth.stubbedStoredAccount = stubAccount
+        sut.screen = .vault
+        sut.lockVault()
+        sut.signOut()
+        try await waitUntil { if case .login = self.sut.screen { return true }; return false }
+        guard case .login = sut.screen else { return XCTFail("Expected login") }
+        XCTAssertNil(sut.unlockVM)
+        XCTAssertTrue(sut.safariBlocked)
+        XCTAssertTrue(mockAuth.signOutCalled)
+    }
+
+    func testLaunchRestoresAccountWithoutLoginFlash() async throws {
+        mockAuth.stubbedStoredAccount = stubAccount
+        let model = RootViewModel(container: MockRootDependencies(auth: mockAuth, vault: mockVault), restoreSession: true)
+        guard case .starting = model.screen else { return XCTFail("Expected neutral launch state") }
+        model.lockVault()
+        try await waitUntil { if case .unlock = model.screen { return true }; return false }
+        guard case .unlock = model.screen else { return XCTFail("Expected unlock") }
+        XCTAssertNotNil(model.unlockVM)
+    }
+
+    func testLaunchWithoutAccountGoesToLogin() async throws {
+        let model = RootViewModel(container: MockRootDependencies(auth: mockAuth, vault: mockVault), restoreSession: true)
+        guard case .starting = model.screen else { return XCTFail("Expected neutral launch state") }
+        try await waitUntil { if case .login = model.screen { return true }; return false }
+        guard case .login = model.screen else { return XCTFail("Expected login") }
+        XCTAssertNil(model.unlockVM)
+    }
+
     // MARK: - 1.1 lockVault() transitions screen to .unlock
 
     func testLockVault_transitionsToUnlock() async throws {
@@ -68,13 +124,16 @@ final class RootViewModelLockTests: XCTestCase {
         }
     }
 
-    func testLockVault_noOpWhenUnlock() async throws {
+    func testLockVault_rebuildsModelWhenAlreadyOnUnlock() async throws {
+        mockAuth.stubbedStoredAccount = stubAccount
         sut.screen = .unlock
         sut.lockVault()
         // Fixed sleep (not polling) because this is a no-op test — there is no positive
         // state change to poll for. 50ms is enough for the guard-return fast path.
         try await Task.sleep(for: .milliseconds(50))
 
+        XCTAssertEqual(mockAuth.lockVaultCalledCount, 1)
+        XCTAssertNotNil(sut.unlockVM)
         guard case .unlock = sut.screen else {
             return XCTFail("Expected .unlock, got \(sut.screen)")
         }

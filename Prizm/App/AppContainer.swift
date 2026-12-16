@@ -17,6 +17,9 @@ final class AppContainer: ObservableObject {
     let keychain:      KeychainServiceImpl
     let biometricKeychain: BiometricKeychainServiceImpl
     let vaultStore:    VaultRepositoryImpl
+    let itemHistory:   any ItemHistoryRepository
+    /// Rebuilds the system AutoFill index when the login order or priority field changed.
+    let refreshAutoFillRanks: () async -> Void
     let faviconLoader: FaviconLoader
     /// In-memory cache mapping cipher ID → 64-byte effective key.
     /// Populated at sync time by `SyncRepositoryImpl`; cleared on vault lock alongside
@@ -25,21 +28,32 @@ final class AppContainer: ObservableObject {
     /// In-memory cache mapping organization ID → unwrapped 64-byte symmetric key.
     /// Populated at sync time; cleared on vault lock alongside `vaultKeyCache` (Constitution §III).
     let orgKeyCache: OrgKeyCache
+    /// Security confirmations and warnings raised by sign-in and sync, shown by `PrizmApp`.
+    let securityPrompts: SecurityPrompts
 
     // MARK: - Domain repositories (Data implementations)
 
     let authRepository: AuthRepositoryImpl
     let syncRepository: SyncRepositoryImpl
+    let settingsSyncRepository: SettingsSyncRepositoryImpl
+    let settingsSyncViewModel: SettingsSyncViewModel
+    let metadataIconLoader = MetadataIconLoader()
+    let softwareUpdate: SoftwareUpdateViewModel
+    let settingsNavigation = SettingsNavigation()
+    let quickAccessStatus = QuickAccessShortcutStatus()
+    private var settingsSubscriptions = Set<AnyCancellable>()
 
     // MARK: - Domain use cases
 
     let syncUseCase:                     SyncUseCaseImpl
     let loginUseCase:                    LoginUseCaseImpl
     let unlockUseCase:                   UnlockUseCaseImpl
-    let searchVaultUseCase:              SearchVaultUseCaseImpl
+    let searchVaultUseCase:              RankedSearchVaultUseCaseImpl
     let generateTOTPCodeUseCase:         GenerateTOTPCodeUseCaseImpl
+    let removePasskeyUseCase: RemovePasskeyUseCaseImpl
     let editVaultItemUseCase:            EditVaultItemUseCaseImpl
     let createVaultItemUseCase:          CreateVaultItemUseCaseImpl
+    let safariSaves:                     SafariSaveCoordinator
     let deleteVaultItemUseCase:          DeleteVaultItemUseCaseImpl
     let permanentDeleteVaultItemUseCase: PermanentDeleteVaultItemUseCaseImpl
     let restoreVaultItemUseCase:         RestoreVaultItemUseCaseImpl
@@ -67,40 +81,125 @@ final class AppContainer: ObservableObject {
 
     // MARK: - Init
 
+    let vaultAccessState: VaultAccessState
+    let credentialExchange: CredentialExchangeViewModel
+    /// Links of the two-way Apple Passwords sync; cleared on sign-out.
+    let appleSyncStore: any AppleSyncStateStore
+
+    static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
+
+    /// Update checks use their own ephemeral session; the save panel is the user's
+    /// approval to write outside the sandbox container.
+    static func makeSoftwareUpdate() -> SoftwareUpdateViewModel {
+        let model = SoftwareUpdateViewModel(service: GitHubSoftwareUpdateService(),
+                                            currentVersion: SoftwareUpdateViewModel.runningVersion())
+        model.chooseDestination = { suggestedName in
+            let panel = NSSavePanel()
+            panel.title = "Save New Version of Prizm"
+            panel.message = "Choose a folder such as Downloads. Prizm cannot replace itself while it is running."
+            panel.nameFieldStringValue = suggestedName
+            panel.canCreateDirectories = true
+            panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            NSApp.activate(ignoringOtherApps: true)
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+        model.reveal = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+        return model
+    }
+
+    static func makeSettingsStore() -> any SettingsKeyValueStore {
+        isRunningTests ? InMemorySettingsStore() : UbiquitousSettingsStore()
+    }
+
     init() {
+        let settings = SettingsSyncRepositoryImpl(store: Self.makeSettingsStore(),
+            defaults: AppDefaults.store)
+        self.settingsSyncRepository = settings
+        self.settingsSyncViewModel = SettingsSyncViewModel(repository: settings)
+        self.softwareUpdate = Self.makeSoftwareUpdate()
         let api           = PrizmAPIClientImpl()
         let crypto        = PrizmCryptoServiceImpl()
         let keychain      = KeychainServiceImpl()
         let biometricKeychain = BiometricKeychainServiceImpl()
         let keyCache      = VaultKeyCache()
+        let offlineCache = EncryptedVaultCache()
+        let accessState = VaultAccessState()
+        self.vaultAccessState = accessState
         let orgKeyCache   = OrgKeyCache()
-        let vault         = VaultRepositoryImpl(apiClient: api, crypto: crypto, orgKeyCache: orgKeyCache)
+        let itemHistory = ItemHistoryRepositoryImpl(crypto: crypto, accountID: {
+            String(data: try keychain.read(key: KeychainKey.activeUserId), encoding: .utf8)
+        })
+        self.itemHistory = itemHistory
+        let vault = VaultRepositoryImpl(apiClient: api, crypto: crypto, orgKeyCache: orgKeyCache,
+                                        accessState: accessState, vaultKeyCache: keyCache,
+                                        itemHistory: itemHistory)
         let vaultKeyService = VaultKeyServiceImpl(cache: keyCache, crypto: crypto)
 
+        // Parsed off the main actor now, so the first AutoFill or Safari match does not wait for it.
+        PublicSuffixList.shared.prewarm()
+        let credentialIdentities = CredentialIdentitySync(priorityFieldNames: {
+            FieldIntegrations.current.readNames(.priority)
+        })
         let auth = AuthRepositoryImpl(
             apiClient: api,
             crypto:    crypto,
             keychain:  keychain,
-            biometricKeychain: biometricKeychain
+            biometricKeychain: biometricKeychain,
+            offlineCache: offlineCache,
+            itemHistory: itemHistory,
+            credentialIdentities: credentialIdentities
         )
+        auth.onVaultLocked = { await vault.clearVault() }
+        // Keeps the system AutoFill index in step with local edits between syncs.
+        // `vault` is held weakly because it owns this handler.
+        Task {
+            await vault.setOnItemsChanged { [weak vault] in
+                guard let vault else { return }
+                await credentialIdentities.vaultItemsChanged { try await vault.allItems() }
+            }
+        }
         let sync = SyncRepositoryImpl(
             apiClient:       api,
             crypto:          crypto,
             vaultRepository: vault,
             vaultKeyCache:   keyCache,
-            orgKeyCache:     orgKeyCache
+            orgKeyCache:     orgKeyCache,
+            offlineCache: offlineCache,
+            accountIDProvider: {
+                String(data: try keychain.read(key: KeychainKey.activeUserId), encoding: .utf8)
+            },
+            accessState: accessState,
+            serverURLProvider: { auth.serverEnvironment?.base },
+            credentialIdentities: credentialIdentities,
+            refreshAuthentication: { try await auth.refreshSessionToken() },
+            organizationKeyPins: OrganizationKeyPins(
+                read: { try keychain.read(key: $0) },
+                write: { try keychain.write(data: $0, key: $1) })
         )
+        let prompts = SecurityPrompts()
+        auth.confirmSecurityChange = { [weak prompts] request in await prompts?.ask(request) ?? false }
+        auth.showSecurityWarning = { [weak prompts] message in prompts?.warning = message }
+        Task {
+            await sync.setOnOrganizationKeysChanged { [weak prompts] changes in
+                guard let prompts else { return }
+                Task { await prompts.confirmOrganizationKeys(changes, trust: { try await sync.trustOrganizationKeys($0) }) }
+            }
+        }
 
         let attachmentRepo = AttachmentRepositoryImpl(
             apiClient:       api,
             crypto:          crypto,
-            vaultRepository: vault
+            vaultRepository: vault,
+            accessState: accessState
         )
 
         // Resolve the stored account email for per-account timestamp scoping.
-        // Falls back to an empty string if no account is stored yet (first launch before login);
-        // the timestamp will be recorded under the correct key after login completes.
-        let accountEmail = auth.storedAccount()?.email ?? ""
+        // Defer account scoping to the successful login/unlock callback.
+        // Container construction must not perform a stored-account keychain read.
+        let accountEmail = ""
         let syncTimestamp = SyncTimestampRepositoryImpl(email: accountEmail)
 
         self.apiClient       = api
@@ -108,18 +207,66 @@ final class AppContainer: ObservableObject {
         self.keychain        = keychain
         self.biometricKeychain = biometricKeychain
         self.vaultStore      = vault
+        self.refreshAutoFillRanks = {
+            await credentialIdentities.preferencesChanged { try await vault.allItems() }
+        }
         self.faviconLoader   = FaviconLoader()
         self.vaultKeyCache   = keyCache
         self.orgKeyCache     = orgKeyCache
+        self.securityPrompts = prompts
         self.authRepository  = auth
         self.syncRepository  = sync
         self.syncUseCase                     = SyncUseCaseImpl(sync: sync)
         self.loginUseCase                    = LoginUseCaseImpl(auth: auth, sync: sync)
         self.unlockUseCase                   = UnlockUseCaseImpl(auth: auth, sync: sync)
-        self.searchVaultUseCase              = SearchVaultUseCaseImpl(vault: vault)
+        self.searchVaultUseCase              = RankedSearchVaultUseCaseImpl(repository: vault)
         self.generateTOTPCodeUseCase         = GenerateTOTPCodeUseCaseImpl(crypto: crypto)
+        self.removePasskeyUseCase = RemovePasskeyUseCaseImpl(repository: vault)
         self.editVaultItemUseCase            = EditVaultItemUseCaseImpl(repository: vault)
         self.createVaultItemUseCase          = CreateVaultItemUseCaseImpl(repository: vault)
+        let verifyMaster = VerifyMasterPasswordUseCaseImpl(auth: auth)
+        self.safariSaves = SafariSaveCoordinator(.init(
+            items: { try await vault.allItems() },
+            currentGeneration: { await vault.sessionGeneration },
+            accessMode: { await accessState.mode },
+            create: CreateVaultItemUseCaseImpl(repository: vault),
+            edit: EditVaultItemUseCaseImpl(repository: vault),
+            verifyPassword: { try await verifyMaster.execute($0) }
+        ))
+        let exchangeService = CredentialExchangeServiceImpl(vault: vault)
+        let exchangeDestination: @MainActor () -> CredentialExchangeDestination? = { [weak auth] in
+            auth?.storedAccount().map { account in
+                let base = account.serverEnvironment.base
+                return CredentialExchangeDestination(server: base.host ?? base.absoluteString, account: account.email,
+                                                     scope: base.absoluteString + "\n" + account.userId)
+            }
+        }
+        let appleSyncStore = AppleSyncStateStoreImpl(keychain: keychain)
+        self.appleSyncStore = appleSyncStore
+        let appleSync = AppleSyncViewModel(
+            vault: vault,
+            service: exchangeService,
+            exporter: ExportCredentialsUseCaseImpl(service: exchangeService, vault: vault),
+            create: CreateVaultItemUseCaseImpl(repository: vault),
+            merger: vault,
+            store: appleSyncStore,
+            destination: exchangeDestination,
+            verifyPassword: { try await verifyMaster.execute($0) },
+            reminders: AppleSyncReminderScheduler()
+        )
+        self.credentialExchange = CredentialExchangeViewModel(
+            vault: vault,
+            importer: ImportCredentialsUseCaseImpl(service: exchangeService, vault: vault),
+            exporter: ExportCredentialsUseCaseImpl(service: exchangeService, vault: vault),
+            create: CreateVaultItemUseCaseImpl(repository: vault),
+            onePassword: OnePasswordImportUseCaseImpl(vault: vault),
+            history: CredentialTransferHistoryStoreImpl(),
+            destination: exchangeDestination,
+            availability: { CredentialExchangeAvailability.problem() },
+            merger: vault,
+            verifyPassword: { try await verifyMaster.execute($0) },
+            appleSync: appleSync
+        )
         self.deleteVaultItemUseCase          = DeleteVaultItemUseCaseImpl(repository: vault)
         self.permanentDeleteVaultItemUseCase = PermanentDeleteVaultItemUseCaseImpl(repository: vault)
         self.restoreVaultItemUseCase         = RestoreVaultItemUseCaseImpl(repository: vault)
@@ -137,7 +284,50 @@ final class AppContainer: ObservableObject {
         self.uploadAttachmentUseCase   = UploadAttachmentUseCaseImpl(repository: attachmentRepo, vaultKeyService: vaultKeyService)
         self.downloadAttachmentUseCase = DownloadAttachmentUseCaseImpl(repository: attachmentRepo, vaultKeyService: vaultKeyService)
         self.deleteAttachmentUseCase   = DeleteAttachmentUseCaseImpl(repository: attachmentRepo)
+        AttachmentIconService.shared.upload = uploadAttachmentUseCase
+        AttachmentIconService.shared.download = downloadAttachmentUseCase
+        AttachmentIconService.shared.delete = deleteAttachmentUseCase
+        AttachmentIconService.shared.urlLoader = metadataIconLoader
         self.tempFileManager           = AttachmentTempFileManager()
+        // Each copy follows the policy in force when it was made (see SecretClipboard).
+        settingsSyncViewModel.$settings
+            .map(SecretClipboardPolicy.init(settings:))
+            .removeDuplicates()
+            .sink { SecretClipboard.shared.policy = $0 }
+            .store(in: &settingsSubscriptions)
+        settingsSyncViewModel.canApplyServer = { [weak self] in self?.authRepository.storedAccount() == nil }
+        settingsSyncViewModel.writeActiveServer = { [weak self] settings in
+            guard let self else { return }
+            try await Self.applyServer(settings, to: self.authRepository)
+        }
+        auth.onAccountChanged = { [weak self] in self?.mirrorActiveAccount() }
+        if !Self.isRunningTests { mirrorActiveAccount() }
+    }
+
+    static func applyServer(_ settings: AppSettings, to auth: any AuthRepository) async throws {
+        try settings.validate()
+        guard let base = URL(string: settings.serverURL) else { throw AuthError.invalidURL }
+        let environment = ServerEnvironment(base: base, overrides: ServerURLOverrides(
+            api: URL(string: settings.apiURL), identity: URL(string: settings.identityURL),
+            icons: URL(string: settings.iconsURL)))
+        try await auth.setServerEnvironment(environment)
+    }
+
+    private func mirrorActiveAccount() {
+        let account = authRepository.storedAccount()
+        // Site icons come only from the signed-in server, so host names reach no third party.
+        let server = account?.serverEnvironment
+        Task { [faviconLoader] in await faviconLoader.setServer(server) }
+        metadataIconLoader.setTrustedServer(server)
+        guard let account else { return }
+        let environment: ServerEnvironment? = account.serverEnvironment
+        var active = settingsSyncViewModel.settings
+        active.serverURL = environment?.base.absoluteString ?? ""
+        active.apiURL = environment?.overrides?.api?.absoluteString ?? ""
+        active.identityURL = environment?.overrides?.identity?.absoluteString ?? ""
+        active.iconsURL = environment?.overrides?.icons?.absoluteString ?? ""
+        active.accountEmail = account.email
+        settingsSyncViewModel.mirrorActiveServer(active)
     }
 
     // MARK: - Factories
@@ -155,12 +345,33 @@ final class AppContainer: ObservableObject {
 
     /// Creates a `LoginViewModel` pre-wired with the container's login use case.
     func makeLoginViewModel() -> LoginViewModel {
-        LoginViewModel(loginUseCase: loginUseCase)
+        let vm = LoginViewModel(loginUseCase: loginUseCase)
+        vm.serverURL = settingsSyncViewModel.settings.serverURL
+        vm.email = settingsSyncViewModel.settings.accountEmail
+        settingsSyncViewModel.canApplyServer = { [weak self] in self?.authRepository.storedAccount() == nil }
+        settingsSyncViewModel.onSettingsChanged = { [weak vm, weak self] settings in
+            vm?.serverURL = settings.serverURL
+            vm?.email = settings.accountEmail
+            self?.objectWillChange.send()
+        }
+        vm.$flowState.sink { [weak self, weak vm] state in
+            guard case .vault = state, let self, let vm else { return }
+            mirrorActiveAccount()
+        }.store(in: &settingsSubscriptions)
+        return vm
     }
 
     /// Creates an `UnlockViewModel` for a returning user with a stored session.
     func makeUnlockViewModel(account: Account) -> UnlockViewModel {
         UnlockViewModel(auth: authRepository, sync: syncUseCase, account: account, embeddedBiometric: authRepository)
+    }
+
+    /// Everything the Security Check screen reads. The breach check only runs on request.
+    func makeSecurityCheckDependencies() -> SecurityCheckDependencies {
+        let vault = vaultStore
+        return SecurityCheckDependencies(items: { try await vault.allItems() },
+                                         collections: { try await vault.collections() },
+                                         breachCheck: CheckBreachedPasswordsUseCaseImpl())
     }
 
     /// Creates the once-per-second tracker that keeps displayed TOTP codes current.
@@ -170,7 +381,7 @@ final class AppContainer: ObservableObject {
 
     /// Creates a `VaultBrowserViewModel` backed by the live vault store.
     func makeVaultBrowserViewModel() -> VaultBrowserViewModel {
-        VaultBrowserViewModel(
+        let model = VaultBrowserViewModel(
             vault:            vaultStore,
             search:           searchVaultUseCase,
             delete:           deleteVaultItemUseCase,
@@ -184,8 +395,15 @@ final class AppContainer: ObservableObject {
             renameCollection: renameCollectionUseCase,
             deleteCollection: deleteCollectionUseCase,
             syncTimestamp:    syncTimestampRepository,
-            getLastSyncDate:  getLastSyncDateUseCase
+            getLastSyncDate:  getLastSyncDateUseCase,
+            textSend: TextSendUseCaseImpl(api: apiClient, crypto: crypto, accessState: vaultAccessState,
+                webVaultURL: { [authRepository] in
+                    await MainActor.run { authRepository.serverEnvironment?.webVaultURL }
+                })
         )
+        let verifyMasterPassword = VerifyMasterPasswordUseCaseImpl(auth: authRepository)
+        model.verifyPassword = { password in try await verifyMasterPassword.execute(password) }
+        return model
     }
 
     /// Creates an `ItemEditViewModel` for the given item, wired with the live edit use case.
@@ -196,14 +414,16 @@ final class AppContainer: ObservableObject {
                                folders: [Folder] = [],
                                organizations: [Organization] = [],
                                collections: [OrgCollection] = []) -> ItemEditViewModel {
-        ItemEditViewModel(item: item, useCase: editVaultItemUseCase,
+        let model = ItemEditViewModel(item: item, useCase: editVaultItemUseCase,
                           folders: folders, organizations: organizations, collections: collections)
+        model.removePasskeyUseCase = removePasskeyUseCase
+        return model
     }
 
     /// Creates an `ItemEditViewModel` in create mode for the given item type.
     /// Pass `collectionId` to pre-fill the collection when creating from a collection context (task 5.9 / 7.2).
     /// Pass the cached `folders`, `organizations`, and `collections` from `VaultBrowserViewModel`.
-    func makeItemCreateViewModel(for type: ItemType, folderId: String? = nil,
+    func makeItemCreateViewModel(for type: ItemType, template: ItemTemplate? = nil, folderId: String? = nil,
                                  collectionId: String? = nil,
                                  folders: [Folder] = [],
                                  organizations: [Organization] = [],
@@ -217,9 +437,10 @@ final class AppContainer: ObservableObject {
             colIds = [colId]
         }
         return ItemEditViewModel(
-            type: type, useCase: createVaultItemUseCase, folders: folders,
+            type: type, template: template, useCase: createVaultItemUseCase, folders: folders,
             folderId: folderId, organizationId: orgId, collectionIds: colIds,
-            organizations: organizations, collections: collections
+            organizations: organizations, collections: collections,
+            editUseCase: editVaultItemUseCase // Stores icon metadata after the first save.
         )
     }
 
@@ -300,5 +521,57 @@ final class AppContainer: ObservableObject {
             retryFilePicker: Self.defaultRetryOpenPanel,
             fileOpener:      Self.defaultFileOpener
         )
+    }
+}
+
+/// Isolates the unit-test host from iCloud, including synchronization notifications.
+@MainActor
+final class InMemorySettingsStore: SettingsKeyValueStore {
+    var onExternalChange: (@MainActor () -> Void)?
+    private var values: [String: Data] = [:]
+    func data(forKey key: String) -> Data? { values[key] }
+    func set(_ data: Data, forKey key: String) { values[key] = data }
+    func synchronize() -> Bool { true }
+}
+
+// MARK: - SecurityPrompts
+
+/// Bridges security decisions from the Data layer (weaker KDF, changed organization key)
+/// to one alert in the main window. A newer request answers an older one with "no", so a
+/// caller can never wait forever behind a prompt that was replaced.
+@MainActor
+final class SecurityPrompts: ObservableObject {
+    @Published private(set) var pending: SecurityConfirmation?
+    @Published var warning: String?
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    func ask(_ request: SecurityConfirmation) async -> Bool {
+        answer(false)
+        return await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            pending = request
+        }
+    }
+
+    func answer(_ confirmed: Bool) {
+        let waiting = continuation
+        continuation = nil
+        pending = nil
+        waiting?.resume(returning: confirmed)
+    }
+
+    func confirmOrganizationKeys(_ changes: [OrganizationKeyChange],
+                                 trust: @escaping @Sendable (Set<String>) async throws -> Void) async {
+        let names = changes.map { $0.name.isEmpty ? "an organization" : "\u{201C}\($0.name)\u{201D}" }
+            .joined(separator: ", ")
+        let request = SecurityConfirmation(
+            title: "Organization Key Changed",
+            message: "The server sent a different encryption key for \(names). This is expected only "
+                + "after an administrator rotated the organization key. If nobody did, the server may be "
+                + "trying to read items you save. Saving into this organization is blocked until you trust the new key.",
+            confirmTitle: "Trust New Key")
+        guard await ask(request) else { return }
+        do { try await trust(Set(changes.map(\.id))) }
+        catch { warning = "Prizm could not trust the new organization key: \(error.localizedDescription)" }
     }
 }

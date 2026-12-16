@@ -11,7 +11,7 @@ No package managers required. Dependencies are vendored under `LocalPackages/`.
 ## Cloning and Setup
 
 ```bash
-git clone https://github.com/b0x42/prizm.git
+git clone https://github.com/hwajin-me/prizm.git
 cd prizm
 ```
 
@@ -56,6 +56,27 @@ xcodebuild -project "Prizm/Prizm.xcodeproj" \
            -configuration Debug \
            build
 ```
+
+## Keychain access and signing
+
+The app bundle identifier is `us.myong.prizm`; signing uses `DEVELOPMENT_TEAM`
+from the git-ignored `Prizm/LocalConfig.xcconfig`, with no target-level override.
+The keychain access group is `$(AppIdentifierPrefix)us.myong.prizm`. Keep the same
+Team ID across builds so entitlement-based access remains stable.
+
+Repeated Keychain Access “Always Allow” prompts disappear only for builds signed
+with a stable Team ID (Apple Development or Developer ID) and the matching
+keychain entitlement. Unsigned/ad-hoc builds use the legacy login keychain:
+its ACL trusts the binary's code signature and is cdhash-bound, so a rebuild may
+prompt again. “Always Allow” cannot make that identity stable. Release builds
+must be Developer ID signed and notarized.
+
+When the data-protection keychain is available, reads migrate legacy items lazily,
+one account at a time on a modern-keychain miss. The first migration can still
+request access to the old item. Prizm copies and reads back the new item before
+deleting the legacy copy; a failure preserves the legacy item. Biometric items
+retain their biometric gate during migration. No bulk keychain scan runs at launch.
+Service names remain unchanged so existing stored credentials can be found.
 
 ## Running Tests
 
@@ -110,23 +131,63 @@ To explore or propose a change, use the `/opsx:` skills in Claude Code.
 5. All icon-only buttons must have an `accessibilityLabel`; see `ACCESSIBILITY.md` for conformance details
 6. Open a pull request with a clear description
 
-## GitHub Secrets (Release Signing)
+## Releasing
 
-The release workflow (`.github/workflows/release.yml`) requires the following secrets configured in GitHub Settings → Secrets and variables → Actions:
+Releases are built, signed, notarized and published from a Mac. CI only builds and tests; it holds no signing secrets.
 
-| Secret | Description | How to obtain |
-|---|---|---|
-| `CERT_P12` | Developer ID Application certificate, base64-encoded `.p12` file | Xcode → Settings → Accounts → Manage Certificates → export Developer ID Application cert |
-| `CERT_PASSWORD` | Password used when exporting the `.p12` | Set during export |
-| `NOTARYTOOL_KEY` | App Store Connect API key (`.p8` file), base64-encoded | [App Store Connect](https://appstoreconnect.apple.com) → Users and Access → Integrations → App Store Connect API → generate key with Developer role |
-| `NOTARYTOOL_KEY_ID` | App Store Connect API key ID (10-character string) | Shown next to the key in App Store Connect |
-| `NOTARYTOOL_ISSUER_ID` | App Store Connect Issuer ID (UUID) | Shown at the top of the API Keys page in App Store Connect |
-| `TEAM_ID` | Your 10-character Apple Developer Team ID | developer.apple.com → Account → Membership |
+Once per Mac:
 
-Base64-encode a file for use as a secret:
+1. Put your Team ID in `Prizm/LocalConfig.xcconfig` (git-ignored) and install a *Developer ID Application* certificate.
+2. `xcrun notarytool store-credentials prizm` — asks for the Apple ID, Team ID and an app-specific password, and keeps them in the keychain.
+3. `Scripts/make-profiles.sh` — creates the provisioning profiles and stores them outside the repository.
 
-```bash
-base64 -i YourCert.p12 | pbcopy   # copies to clipboard
+For each release:
+
+1. Bump `MARKETING_VERSION` (every entry), and commit on `main`.
+2. `Scripts/publish-release.sh` — checks that nothing private would be pushed, runs `Scripts/release.sh` (sign, notarize, staple), pushes `main`, creates the GitHub release with `Prizm-<version>.zip` and updates `Casks/prizm.rb`.
+
+This repository is its own Homebrew tap, so `brew upgrade` and the in-app update check both see the release once it is published.
+
+## Local signing notes
+
+### Repeated login-keychain prompts during local development
+
+An ad-hoc/linker-signed app has no stable designated requirement. The legacy
+login keychain cannot retain a trusted-application ACL across those builds, so
+“Always Allow” can be requested again after every rebuild. Deleting and recreating
+items also discards their ACL; legacy writes therefore update existing items.
+
+Use the installed team's signing identity without configuring an Xcode account:
+
+```sh
+Scripts/dev-install.sh
+# Preview only; no build, signing, quit, or installation:
+DRY_RUN=1 INSTALL_DIR=/tmp/prizm-preview Scripts/dev-install.sh
 ```
 
-Without these secrets, the signing and notarization steps will fail. For local development, you only need `LocalConfig.xcconfig` — no secrets required.
+The script builds unsigned Release under `.build/dev`, signs frameworks,
+extensions and the app inside out with Apple Development (Developer ID Application
+fallback), enables hardened runtime and verifies a stable bundle-ID/team designated
+requirement before replacing `/Applications/Prizm.app`. `INSTALL_DIR` overrides
+that destination. Signing is offline; this local build is not notarized.
+Without profiles, only sandbox, outgoing network and user-selected file access
+entitlements are retained. App Groups, cloud preferences and credential-provider
+integration require profiles and are unavailable in this fallback build.
+
+Set `PRIZM_APP_PROFILE` and `PRIZM_EXT_PROFILE` to matching provisioning profiles
+to embed them and retain full entitlements. The complete distribution fix is a
+Developer ID identity **and Developer ID profiles** for both bundle IDs, followed
+by the signing/notarization process in `Scripts/release.sh`. This enables the
+data-protection keychain, whose entitlement-based access eliminates legacy ACL
+password prompts after migration (the first legacy migration may still ask).
+
+Launch audit: AppContainer's timestamp scoping and PrizmApp's session restoration
+each reconstruct the stored account (active user ID, email, optional name, server
+environment: four reads per reconstruction, eight before unlock for a stored
+account). Later settings/account scoping can request the same metadata again.
+The KeychainService session cache coalesces these to four successful metadata
+reads; device identifier reads are also coalesced. Sync's account provider runs
+when syncing, rather than during dependency construction. Tokens, vault keys,
+KDF parameters and encrypted keys are never cached by this metadata cache.
+Cache entries are invalidated on writes/deletes. The backend entitlement probe
+remains one add/delete pair at service initialization, independent of these reads.

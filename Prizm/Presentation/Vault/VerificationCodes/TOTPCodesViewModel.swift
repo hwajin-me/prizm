@@ -21,8 +21,8 @@ enum TOTPCodeState: Equatable {
 /// the view disappears, the app is hidden or minimized, or the vault locks. `stop()` clears
 /// every published code, so nothing stale is left to show on return.
 ///
-/// Security: the seed lives in the already-decrypted `VaultItem`. It is read, handed to the
-/// use case, and dropped on each pass; this type caches no seeds and logs no seeds or codes.
+/// Security: parsed seeds and codes live only in memory and are cleared on stop or lock.
+/// Neither seeds nor codes are logged.
 @MainActor
 final class TOTPCodesViewModel: ObservableObject {
 
@@ -39,6 +39,15 @@ final class TOTPCodesViewModel: ObservableObject {
 
     // MARK: - Loop state
 
+    private struct Entry {
+        let seed: String
+        let configuration: TOTPConfiguration?
+        let code: TOTPCode
+        let step: Int64
+    }
+    private var cached: [String: Entry] = [:]
+    private var generation = 0
+    private var lockObserver: AnyCancellable?
     private var loop: Task<Void, Never>?
     /// Set only by `stop()` and cleared by `start(items:)`. While set, passes are ignored so a
     /// late in-flight pass cannot repopulate codes after the view has gone away.
@@ -55,6 +64,9 @@ final class TOTPCodesViewModel: ObservableObject {
     init(generate: any GenerateTOTPCodeUseCase, now: @escaping @MainActor () -> Date = { Date() }) {
         self.generate = generate
         self.now = now
+        lockObserver = NotificationCenter.default.publisher(for: .vaultDidLock).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.stop() }
+        }
     }
 
     deinit {
@@ -66,6 +78,7 @@ final class TOTPCodesViewModel: ObservableObject {
     /// Starts (or restarts) the once-per-second refresh for `items`.
     func start(items: [VaultItem]) {
         loop?.cancel()
+        generation += 1
         isStopped = false
         passBaseline = passCount
         loop = Task { [weak self] in
@@ -77,8 +90,15 @@ final class TOTPCodesViewModel: ObservableObject {
         }
     }
 
+    /// Visibility is independent of key-window activity or occlusion by another app.
+    func setVisible(_ visible: Bool, items: [VaultItem]) {
+        if visible { start(items: items) } else { stop() }
+    }
+
     /// Stops refreshing and removes every published code.
     func stop() {
+        generation += 1
+        cached.removeAll()
         isStopped = true
         loop?.cancel()
         loop = nil
@@ -97,7 +117,10 @@ final class TOTPCodesViewModel: ObservableObject {
     /// Exposed (not private) so tests can drive passes without waiting for the loop.
     func refreshNow(items: [VaultItem]) async {
         guard !isStopped else { return }
+        let currentGeneration = generation
         let moment = now()
+        let seconds = max(0, Int64(moment.timeIntervalSince1970.rounded(.down)))
+        var nextCache: [String: Entry] = [:]
         var next: [String: TOTPCodeState] = [:]
         var unavailable = 0
 
@@ -107,7 +130,24 @@ final class TOTPCodesViewModel: ObservableObject {
                   !seed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
             do {
-                next[item.id] = .code(try await generate.execute(seed: seed, at: moment))
+                let previous = cached[item.id].flatMap { $0.seed == seed ? $0 : nil }
+                let code: TOTPCode
+                let configuration: TOTPConfiguration?
+                if let previous, seconds / Int64(previous.code.period) == previous.step {
+                    configuration = previous.configuration
+                    code = TOTPCode(digits: previous.code.digits, period: previous.code.period,
+                        secondsRemaining: previous.code.period - Int(seconds % Int64(previous.code.period)))
+                } else if let prepared = generate as? any PreparedTOTPCodeUseCase {
+                    let parsed = try previous?.configuration ?? TOTPSeedParser.parse(seed)
+                    configuration = parsed
+                    code = try await prepared.execute(configuration: parsed, at: moment)
+                } else {
+                    configuration = nil
+                    code = try await generate.execute(seed: seed, at: moment)
+                }
+                next[item.id] = .code(code)
+                nextCache[item.id] = Entry(seed: seed, configuration: configuration, code: code,
+                    step: seconds / Int64(code.period))
             } catch {
                 next[item.id] = .unavailable
                 unavailable += 1
@@ -115,8 +155,16 @@ final class TOTPCodesViewModel: ObservableObject {
         }
 
         // The task may have been cancelled or stopped while we awaited the use case.
-        guard !isStopped, !Task.isCancelled else { return }
-        if next != states { states = next }
+        guard !isStopped, !Task.isCancelled, generation == currentGeneration else { return }
+        cached = nextCache
+        let changed = next.keys != states.keys || next.contains { id, value in
+            switch (states[id], value) {
+            case (.code(let old)?, .code(let new)): return old.digits != new.digits || old.period != new.period
+            case (.unavailable?, .unavailable): return false
+            default: return true
+            }
+        }
+        if changed { states = next }
         passCount += 1
 
         // Count only, never seeds or codes (Constitution §III, §V). Logged on change to avoid

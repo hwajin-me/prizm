@@ -15,6 +15,7 @@ import os.log
 /// so no vault data is exposed between retry attempts.
 final class UnlockUseCaseImpl: UnlockUseCase {
 
+    private(set) var latestSyncResult: SyncResult?
     private let auth: any AuthRepository
     private let sync: any SyncRepository
 
@@ -32,7 +33,7 @@ final class UnlockUseCaseImpl: UnlockUseCase {
 
         // Step 2: Re-sync vault — in-memory store is empty after every app launch.
         logger.info("Unlock succeeded — re-syncing vault for \(account.userId, privacy: .private)")
-        _ = try await sync.sync(progress: { _ in })
+        latestSyncResult = try await sync.sync(progress: { _ in })
 
         return account
     }

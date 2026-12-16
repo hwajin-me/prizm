@@ -25,15 +25,24 @@ final class AttachmentRepositoryImplTests: XCTestCase {
     private let plainFileName = "document.pdf"
     private let plainData     = Data("Hello from Prizm integration test".utf8)
 
+    private var scratchRoot: URL!
+
+    override func tearDown() async throws {
+        if let scratchRoot { try? FileManager.default.removeItem(at: scratchRoot) }
+    }
+
     override func setUp() async throws {
         apiClient  = MockPrizmAPIClient()
         vaultRepo  = MockVaultRepository()
         crypto     = PrizmCryptoServiceImpl()
 
+        // Scratch files go to a per-test folder, never the app's own scratch space.
+        scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("prizm-scratch-\(UUID().uuidString)")
         sut = AttachmentRepositoryImpl(
             apiClient:       apiClient,
             crypto:          crypto,
-            vaultRepository: vaultRepo
+            vaultRepository: vaultRepo,
+            scratch:         TransferScratch(root: scratchRoot)
         )
 
         // Seed vault with a cipher so updateAttachments can find it
@@ -419,9 +428,16 @@ final class AttachmentRepositoryImplTests: XCTestCase {
         XCTAssertEqual(attachment.id, attachmentId)
     }
 
+    /// Downloads are decrypted by the real streamed decryptor (the mock only unwraps the
+    /// key), so the blob must be a genuine ciphertext under the sliced attachment key. Both
+    /// the key and the blob are slices with non-zero start indices.
     func test_download_slicedKeyAndBlob_doesNotCrash() async throws {
-        let (repo, _) = makeSlicedSUT()
-        apiClient.downloadBlobResult = Data((0..<192).map { UInt8($0 & 0xFF) })[96..<160]
+        let (repo, mock) = makeSlicedSUT()
+        let sliceKey = mock.stubbedDecAttachmentKey
+        XCTAssertNotEqual(sliceKey.startIndex, 0)
+        let ciphertext = try PrizmCryptoServiceImpl().encryptData(plainData, attachmentKey: sliceKey)
+        let padded = Data(repeating: 0xEE, count: 7) + ciphertext
+        apiClient.downloadBlobResult = padded[7..<padded.endIndex]
         let attachment = Attachment(
             id: attachmentId, fileName: plainFileName, encryptedKey: "2.stubEncKey|stub|stub",
             size: plainData.count, sizeName: "32 B",

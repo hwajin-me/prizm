@@ -8,15 +8,24 @@ struct PasswordGeneratorView: View {
     @Binding var targetValue: String?
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var revealTimeout = SecretDisplay.revealTimeoutSeconds
+    @AppStorage(SecretVisibility.defaultsKey, store: AppDefaults.store) private var visibleByDefault = false
+    @Environment(\.scenePhase) private var scenePhase
+    /// Follows Settings > Security like every other secret: starts revealed only when secrets
+    /// are visible by default, hides again after the reveal timeout, and returns to the
+    /// default whenever the app stops being active.
+    @State private var revealed = SecretVisibility.initiallyRevealed(
+        visibleByDefault: AppDefaults.store.bool(forKey: SecretVisibility.defaultsKey))
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
 
             // Mode picker
             Picker("Mode", selection: $viewModel.mode) {
                 Text("Password").tag(PasswordGeneratorConfig.Mode.password)
                 Text("Passphrase").tag(PasswordGeneratorConfig.Mode.passphrase)
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.radioGroup)
             .accessibilityIdentifier(AccessibilityID.Generator.modePicker)
 
             Divider()
@@ -33,26 +42,36 @@ struct PasswordGeneratorView: View {
 
             // Preview area
             previewArea
+            LabeledContent("Strength estimate", value: viewModel.strengthLabel)
+            ProgressView(value: viewModel.strengthFraction)
+                .accessibilityLabel("Estimated strength")
+                .accessibilityValue(viewModel.strengthLabel)
 
             Divider()
 
             // Action row
             actionRow
         }
+        .onExitCommand { dismiss() }
+        .task(id: revealed) {
+            guard revealed,
+                  let delay = SecretVisibility.autoHideDelay(visibleByDefault: visibleByDefault, timeout: revealTimeout)
+            else { return }
+            do { try await Task.sleep(for: .seconds(delay)); revealed = false }
+            catch { /* Concealment timer cancelled when visibility changes. */ }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { revealed = SecretVisibility.initiallyRevealed(visibleByDefault: visibleByDefault) }
+        }
         .padding()
-        .frame(width: 320)
+        .frame(minWidth: ControlMetrics.compactSheetWidth, idealWidth: ControlMetrics.codesColumnIdeal)
     }
 
     // MARK: - Password controls
 
     @ViewBuilder
     private var passwordControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Length: \(viewModel.length)")
-                    .font(Typography.fieldLabel)
-                Spacer()
-            }
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
             Slider(
                 value: Binding(
                     get: { Double(viewModel.length) },
@@ -61,21 +80,24 @@ struct PasswordGeneratorView: View {
                 in: 5...128,
                 step: 1
             )
+            .accessibilityLabel("Password length")
+            .accessibilityValue("\(viewModel.length) characters")
             .accessibilityIdentifier(AccessibilityID.Generator.lengthSlider)
+            Stepper("Length: \(viewModel.length) characters", value: $viewModel.length, in: 5...128)
 
-            Toggle("Uppercase (A–Z)", isOn: $viewModel.includeUppercase)
+            NativeToggle(title: "Uppercase (A–Z)", isOn: $viewModel.includeUppercase)
                 .disabled(isLastEnabledSet(\.includeUppercase))
                 .accessibilityIdentifier(AccessibilityID.Generator.uppercaseToggle)
-            Toggle("Lowercase (a–z)", isOn: $viewModel.includeLowercase)
+            NativeToggle(title: "Lowercase (a–z)", isOn: $viewModel.includeLowercase)
                 .disabled(isLastEnabledSet(\.includeLowercase))
                 .accessibilityIdentifier(AccessibilityID.Generator.lowercaseToggle)
-            Toggle("Digits (0–9)", isOn: $viewModel.includeDigits)
+            NativeToggle(title: "Digits (0–9)", isOn: $viewModel.includeDigits)
                 .disabled(isLastEnabledSet(\.includeDigits))
                 .accessibilityIdentifier(AccessibilityID.Generator.digitsToggle)
-            Toggle("Symbols (!@#$…)", isOn: $viewModel.includeSymbols)
+            NativeToggle(title: "Symbols (!@#$…)", isOn: $viewModel.includeSymbols)
                 .disabled(isLastEnabledSet(\.includeSymbols))
                 .accessibilityIdentifier(AccessibilityID.Generator.symbolsToggle)
-            Toggle("Avoid ambiguous characters", isOn: $viewModel.avoidAmbiguous)
+            NativeToggle(title: "Avoid ambiguous characters", isOn: $viewModel.avoidAmbiguous)
                 .accessibilityIdentifier(AccessibilityID.Generator.avoidAmbiguousToggle)
         }
     }
@@ -84,20 +106,19 @@ struct PasswordGeneratorView: View {
 
     @ViewBuilder
     private var passphraseControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
             Stepper("Words: \(viewModel.wordCount)", value: $viewModel.wordCount, in: 3...10)
                 .accessibilityIdentifier(AccessibilityID.Generator.wordCountStepper)
-            HStack {
-                Text("Separator")
-                    .font(Typography.fieldLabel)
-                TextField("Separator", text: $viewModel.separator)
+            LabeledContent("Separator") {
+                TextField("Separator", text: $viewModel.separator, prompt: Text("-"))
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 60)
+                    .frame(width: ControlMetrics.shortFieldWidth)
                     .accessibilityIdentifier(AccessibilityID.Generator.separatorField)
             }
-            Toggle("Capitalize each word", isOn: $viewModel.capitalize)
+            NativeToggle(title: "Capitalize each word", isOn: $viewModel.capitalize)
                 .accessibilityIdentifier(AccessibilityID.Generator.capitalizeToggle)
-            Toggle("Include number", isOn: $viewModel.includeNumber)
+            NativeToggle(title: "Include number", isOn: $viewModel.includeNumber)
                 .accessibilityIdentifier(AccessibilityID.Generator.includeNumberToggle)
         }
     }
@@ -108,51 +129,54 @@ struct PasswordGeneratorView: View {
     private var previewArea: some View {
         HStack {
             if let error = viewModel.errorMessage {
-                Text(error)
-                    .font(Typography.fieldValue)
-                    .foregroundStyle(.red)
+                InlineNotice(message: error, isError: true)
             } else {
-                Text(viewModel.generatedValue)
+                Text(revealed ? viewModel.generatedValue : "••••••••••••")
                     .font(Typography.fieldValue.monospaced())
                     .lineLimit(3)
-                    .textSelection(.enabled)
+                    .privacySensitive()
                     .accessibilityIdentifier(AccessibilityID.Generator.preview)
             }
             Spacer()
+            Toggle("Reveal generated value", isOn: $revealed).toggleStyle(.button)
             Button {
                 viewModel.generate()
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
             .help("Generate new")
             .accessibilityLabel("Generate new password")
             .accessibilityIdentifier(AccessibilityID.Generator.refreshButton)
         }
-        .frame(minHeight: 40)
+        .frame(minHeight: ControlMetrics.generatorPreviewMinHeight)
     }
 
     // MARK: - Actions
 
     @ViewBuilder
     private var actionRow: some View {
-        HStack {
-            Button("Copy") {
-                viewModel.copyToClipboard()
-            }
-            .disabled(viewModel.errorMessage != nil)
-            .accessibilityHint("Copies to clipboard")
-            .accessibilityIdentifier(AccessibilityID.Generator.copyButton)
+        Group {
+            HStack {
+                Button("Copy") {
+                    viewModel.copyToClipboard()
+                }
+                .disabled(viewModel.errorMessage != nil)
+                .accessibilityHint("Copies to clipboard")
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier(AccessibilityID.Generator.copyButton)
 
-            Spacer()
+                Spacer()
 
-            Button(viewModel.mode == .password ? "Use Password" : "Use Passphrase") {
-                targetValue = viewModel.generatedValue
-                dismiss()
+                Button(viewModel.mode == .password ? "Use Password" : "Use Passphrase") {
+                    targetValue = viewModel.generatedValue
+                    dismiss()
+                }
+                .disabled(viewModel.errorMessage != nil)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier(AccessibilityID.Generator.useButton)
             }
-            .disabled(viewModel.errorMessage != nil)
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier(AccessibilityID.Generator.useButton)
         }
     }
 
@@ -167,5 +191,22 @@ struct PasswordGeneratorView: View {
             viewModel.includeSymbols
         ].filter { $0 }.count
         return enabled == 1 && viewModel[keyPath: keyPath]
+    }
+}
+
+// MARK: - Randomness injection
+
+/// The CSPRNG behind the generator, injected by the App layer so Presentation never names the
+/// Data-layer type. Nil (previews, tests without one) hides the generator buttons rather than
+/// falling back to a weaker source.
+nonisolated private struct RandomnessProviderKey: EnvironmentKey {
+    // Computed, so no shared stored default has to be Sendable.
+    static var defaultValue: (any RandomnessProvider)? { nil }
+}
+
+extension EnvironmentValues {
+    var randomnessProvider: (any RandomnessProvider)? {
+        get { self[RandomnessProviderKey.self] }
+        set { self[RandomnessProviderKey.self] = newValue }
     }
 }

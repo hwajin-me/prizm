@@ -1,0 +1,182 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+import Combine
+import os.log
+
+/// AppKit is required for activation policy, application reopen events and the
+/// close-to-background behaviour of ⌘Q.
+///
+/// Termination: Prizm never cancels or delays `terminate`. ⌘Q is remapped to
+/// `closeToBackground()`, so every remaining `terminate` is deliberate: Quit Prizm
+/// Completely (after its own confirmation), the Dock's Quit, or a quit Apple event sent by
+/// logout, restart, shutdown (`kAEQuitReason`) or an installer. Implementing
+/// `applicationShouldTerminate` to ask about unsaved edits would block those system quits,
+/// so the question is asked before calling `terminate` instead.
+@MainActor
+final class AppVisibilityController: NSObject, NSApplicationDelegate, ObservableObject {
+    var settingsProvider: (() -> AppSettings)?
+    /// True while an item editor holds changes that closing its window would discard.
+    var hasUnsavedEdit: (() -> Bool)?
+    private var windowObservers: [NSObjectProtocol] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        isLoginLaunch = isLoginLaunch || loginEventReader()
+        observeWindows()
+        if let settings = settingsProvider?() { Self.apply(settings) }
+        if isLoginLaunch {
+            // SwiftUI may already have created its default window before this event. Close it
+            // (not just order it out) so reopening creates one window, not a second.
+            // It may not be visible yet, so this does not use `appWindows`.
+            NSApp.windows.filter { $0.canBecomeMain && !($0 is NSPanel) }.forEach { $0.close() }
+            Self.scheduleActivationPolicyRefresh()
+        }
+    }
+    func applicationWillTerminate(_ notification: Notification) { SecretClipboard.shared.clear() }
+    var openMainWindow: (() -> Void)?
+    static let openNotification = Notification.Name("PrizmOpenMainWindow")
+    @Published private(set) var isLoginLaunch = false
+    private var capturedLaunch = false
+    var loginEventReader: () -> Bool = {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem)?.booleanValue == true
+            || (event?.eventID == kAEOpenApplication && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem)
+            || ProcessInfo.processInfo.arguments.contains("--background")
+    }
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard !capturedLaunch else { return }
+        capturedLaunch = true
+        isLoginLaunch = loginEventReader()
+    }
+    static func consentToHideAll() { AppDefaults.store.set(true, forKey: "local.hideAllConsent") }
+    static func consentToLogin() { AppDefaults.store.set(true, forKey: "local.loginConsent") }
+
+    /// Finder, Spotlight and the Dock send a reopen event; it always shows the main window,
+    /// which is the way back when both the Dock and menu bar icons are hidden.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Self.showMainWindow(open: openMainWindow)
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // MARK: - Windows
+
+    /// Document-style windows (main, Settings, About); excludes the menu bar panel and
+    /// status item windows, which never become main.
+    static var appWindows: [NSWindow] {
+        NSApp.windows.filter { ($0.isVisible || $0.isMiniaturized) && $0.canBecomeMain && !($0 is NSPanel) }
+    }
+
+    private static func isMainWindow(_ window: NSWindow) -> Bool {
+        // SwiftUI names WindowGroup windows "<id>-AppWindow-<n>".
+        window.identifier?.rawValue.hasPrefix("main") == true
+    }
+
+    /// Brings an existing main window forward instead of opening a second one.
+    static func showMainWindow(open: (() -> Void)?) {
+        if let window = appWindows.first(where: isMainWindow) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            open?()
+        }
+        refreshActivationPolicy()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func observeWindows() {
+        guard windowObservers.isEmpty, !AppContainer.isRunningTests else { return }
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification,
+                     NSWindow.didMiniaturizeNotification] {
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                // A closing window is still visible during willClose; look again afterwards.
+                MainActor.assumeIsolated { Self.scheduleActivationPolicyRefresh() }
+            })
+        }
+    }
+
+    private static func scheduleActivationPolicyRefresh() {
+        Task { @MainActor in refreshActivationPolicy() }
+    }
+
+    /// ⌘Q: closes Prizm's windows and keeps it running in the background (auto-lock,
+    /// sync, Quick Access). Asks first when that would discard an open sheet or edit.
+    func closeToBackground() {
+        guard confirmDiscardingEdits(actionTitle: "Close Windows") else { return }
+        Self.appWindows.forEach { $0.close() }
+        Self.scheduleActivationPolicyRefresh()
+    }
+
+    /// ⌥⌘Q and the menu bar menu: ends the process after the same confirmation.
+    func quitCompletely() {
+        guard confirmDiscardingEdits(actionTitle: "Quit") else { return }
+        NSApp.terminate(nil)
+    }
+
+    private func confirmDiscardingEdits(actionTitle: String) -> Bool {
+        let sheetWindow = Self.appWindows.first { $0.attachedSheet != nil }
+        guard AppVisibilityPolicy.needsDiscardConfirmation(hasSheet: sheetWindow != nil,
+                                                          hasUnsavedEdit: hasUnsavedEdit?() == true) else { return true }
+        (sheetWindow ?? Self.appWindows.first(where: Self.isMainWindow))?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved changes?"
+        alert.informativeText = "A sheet is open in Prizm. Changes you have not saved there will be lost."
+        alert.addButton(withTitle: actionTitle).hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    // MARK: - Settings
+
+    private(set) static var loginError: String?
+    private static var lastLoginPreference: Bool?
+    private static var lastSettings: AppSettings?
+
+    static func apply(_ settings: AppSettings) {
+        guard !AppContainer.isRunningTests else { return }
+        lastSettings = settings
+        // App-wide appearance covers every window, including Settings, About and the menu
+        // bar panel. `preferredColorScheme(nil)` alone does not revert a window to System.
+        let appearance: NSAppearance? = switch settings.appearance {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+        if NSApp.appearance?.name != appearance?.name { NSApp.appearance = appearance }
+        if lastLoginPreference != settings.launchAtLogin {
+            let consented = AppDefaults.store.bool(forKey: "local.loginConsent")
+            let action = AppVisibilityPolicy.loginItemAction(wanted: settings.launchAtLogin, consented: consented,
+                                                             registered: SMAppService.mainApp.status == .enabled)
+            loginError = nil
+            do {
+                switch action {
+                case .register: try SMAppService.mainApp.register()
+                case .unregister: try SMAppService.mainApp.unregister()
+                case .none: break
+                }
+            } catch {
+                loginError = error.localizedDescription
+                Logger(subsystem: "com.prizm", category: "Startup").error("Login item preference could not be applied: \(error.localizedDescription, privacy: .public)")
+            }
+            // Remember the applied preference (also after a failure, which is shown in
+            // Settings) so unrelated settings changes do not retry it. Without consent it
+            // stays unapplied, so consenting later registers it.
+            if !settings.launchAtLogin || consented { lastLoginPreference = settings.launchAtLogin }
+        }
+        refreshActivationPolicy()
+    }
+
+    /// The Dock icon is shown while any Prizm window is open (so ⌘Tab and the Dock reach
+    /// it) and, with no window open, only when the setting asks for it.
+    static func refreshActivationPolicy() {
+        guard !AppContainer.isRunningTests, let settings = lastSettings else { return }
+        let showDock = AppVisibilityPolicy.showsDockIcon(
+            hideDockIcon: settings.hideDockIcon, hideMenuBarIcon: settings.hideMenuBarIcon,
+            hideAllConsent: AppDefaults.store.bool(forKey: "local.hideAllConsent"),
+            hasOpenWindow: !appWindows.isEmpty)
+        let policy: NSApplication.ActivationPolicy = showDock ? .regular : .accessory
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+    }
+}

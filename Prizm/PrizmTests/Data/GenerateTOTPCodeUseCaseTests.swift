@@ -19,18 +19,21 @@ final class GenerateTOTPCodeUseCaseTests: XCTestCase {
     func test_counter_isFloorOfTimeOverPeriod_bigEndian8Bytes() async throws {
         crypto.stubbedHMAC = Data(repeating: 0, count: 20)
         _ = try await sut.execute(seed: seed, at: Date(timeIntervalSince1970: 59))
-        XCTAssertEqual(crypto.lastHMACMessage, Data([0, 0, 0, 0, 0, 0, 0, 1]))
+        let observedlastHMACMessage = crypto.lastHMACMessage
+        XCTAssertEqual(observedlastHMACMessage, Data([0, 0, 0, 0, 0, 0, 0, 1]))
 
         _ = try await sut.execute(seed: seed, at: Date(timeIntervalSince1970: 1_111_111_109))
         var expected = UInt64(1_111_111_109 / 30).bigEndian
-        XCTAssertEqual(crypto.lastHMACMessage, Data(bytes: &expected, count: 8))
+        let observedLaterMessage = crypto.lastHMACMessage
+        XCTAssertEqual(observedLaterMessage, Data(bytes: &expected, count: 8))
     }
 
     func test_customPeriod_changesCounter() async throws {
         crypto.stubbedHMAC = Data(repeating: 0, count: 20)
         _ = try await sut.execute(
             seed: "otpauth://totp/x?secret=\(seed)&period=60", at: Date(timeIntervalSince1970: 120))
-        XCTAssertEqual(crypto.lastHMACMessage, Data([0, 0, 0, 0, 0, 0, 0, 2]))
+        let observedlastHMACMessage = crypto.lastHMACMessage
+        XCTAssertEqual(observedlastHMACMessage, Data([0, 0, 0, 0, 0, 0, 0, 2]))
     }
 
     func test_secondsRemaining_withinPeriod() async throws {
@@ -70,7 +73,8 @@ final class GenerateTOTPCodeUseCaseTests: XCTestCase {
         crypto.stubbedHMAC = Data(repeating: 0, count: 32)
         _ = try await sut.execute(
             seed: "otpauth://totp/x?secret=\(seed)&algorithm=SHA256", at: Date(timeIntervalSince1970: 0))
-        XCTAssertEqual(crypto.lastHMACAlgorithm, .sha256)
+        let observedlastHMACAlgorithm = crypto.lastHMACAlgorithm
+        XCTAssertEqual(observedlastHMACAlgorithm, .sha256)
     }
 
     func test_parserErrors_propagate() async {

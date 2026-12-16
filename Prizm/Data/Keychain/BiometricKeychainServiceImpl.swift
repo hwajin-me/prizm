@@ -11,7 +11,7 @@ import os.log
 /// - The item is invalidated if the user adds or removes a fingerprint.
 ///
 /// Uses `kSecUseDataProtectionKeychain: true` so the access group is inferred from
-/// the `keychain-access-groups` entitlement (`$(AppIdentifierPrefix)com.prizm`),
+/// the `keychain-access-groups` entitlement (`$(AppIdentifierPrefix)us.myong.prizm`),
 /// ensuring the item is not accessible to other apps or processes
 /// (Constitution Security Requirement property 3).
 ///
@@ -25,7 +25,10 @@ final class BiometricKeychainServiceImpl: BiometricKeychainService {
     private let logger = Logger(subsystem: "com.prizm", category: "BiometricKeychain")
     private let useDataProtectionKeychain: Bool
 
-    init(useDataProtectionKeychain: Bool = true) {
+    private let client: any SecItemClient
+
+    init(useDataProtectionKeychain: Bool = true, client: any SecItemClient = SystemSecItemClient()) {
+        self.client = client
         self.useDataProtectionKeychain = useDataProtectionKeychain
     }
 
@@ -56,8 +59,8 @@ final class BiometricKeychainServiceImpl: BiometricKeychainService {
             .biometryCurrentSet,
             &error
         ) else {
-            let cfError = error?.takeRetainedValue()
-            logger.error("SecAccessControl creation failed: \(String(describing: cfError), privacy: .public)")
+            _ = error?.takeRetainedValue()
+            logger.error("SecAccessControl creation failed: status \(errSecParam)")
             throw KeychainError.unexpectedStatus(errSecParam)
         }
         return access
@@ -72,22 +75,22 @@ final class BiometricKeychainServiceImpl: BiometricKeychainService {
         }
         query[kSecValueData] = data
 
-        let addStatus = SecItemAdd(query as CFDictionary, nil)
+        let addStatus = client.add(query)
 
         if addStatus == errSecSuccess {
-            logger.debug("Biometric keychain write: \(key, privacy: .public)")
+            logger.debug("Biometric keychain write: status \(errSecSuccess)")
             return
         }
 
         if addStatus == errSecDuplicateItem {
             // Delete + re-add because SecItemUpdate cannot change access control flags.
             try deleteBiometric(key: key)
-            let retryStatus = SecItemAdd(query as CFDictionary, nil)
+            let retryStatus = client.add(query)
             guard retryStatus == errSecSuccess else {
                 logger.error("Biometric keychain retry write failed: status \(retryStatus)")
                 throw KeychainError.unexpectedStatus(retryStatus)
             }
-            logger.debug("Biometric keychain write (replaced): \(key, privacy: .public)")
+            logger.debug("Biometric keychain write (replaced): status \(errSecSuccess)")
             return
         }
 
@@ -122,21 +125,7 @@ final class BiometricKeychainServiceImpl: BiometricKeychainService {
             query[kSecUseAuthenticationContext] = context
         }
 
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data else {
-                throw KeychainError.invalidData
-            }
-            return data
-        case errSecItemNotFound:
-            throw KeychainError.itemNotFound
-        default:
-            logger.error("Biometric keychain read failed: status \(status)")
-            throw KeychainError.unexpectedStatus(status)
-        }
+        return try readStored(query: query)
     }
 
     func readBiometric(key: String, context: LAContext) async throws -> Data {
@@ -160,28 +149,34 @@ final class BiometricKeychainServiceImpl: BiometricKeychainService {
         query[kSecReturnData] = true
         query[kSecUseAuthenticationContext] = context
 
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return try readStored(query: query)
+    }
 
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data else { throw KeychainError.invalidData }
-            return data
-        case errSecItemNotFound:
-            throw KeychainError.itemNotFound
-        default:
-            logger.error("Biometric keychain read (context) failed: status \(status)")
-            throw KeychainError.unexpectedStatus(status)
+    /// Migrates only after biometric evaluation; the destination retains biometryCurrentSet.
+    /// Apple's SecAccessControl is used instead of a plain accessibility attribute, so
+    /// migration cannot turn a gated vault key into an ambient-authority secret.
+    private func readStored(query: [CFString: Any]) throws -> Data {
+        do {
+            return try KeychainMigration.read(client: client, query: query) {
+                [kSecAttrAccessControl: try makeBiometricAccessControl()]
+            }
+        } catch {
+            if case KeychainError.unexpectedStatus(let status) = error {
+                logger.error("Biometric keychain read/migration failed: status \(status)")
+            } else if case KeychainError.invalidData = error {
+                logger.error("Biometric keychain read/migration failed: status \(errSecDecode)")
+            }
+            throw error
         }
     }
 
     // MARK: - Delete
 
     func deleteBiometric(key: String) throws {
-        let status = SecItemDelete(baseQuery(for: key) as CFDictionary)
+        let status = client.delete(baseQuery(for: key))
         switch status {
         case errSecSuccess, errSecItemNotFound:
-            logger.debug("Biometric keychain delete: \(key, privacy: .public)")
+            logger.debug("Biometric keychain delete: status \(errSecSuccess)")
             return
         default:
             logger.error("Biometric keychain delete failed: status \(status)")

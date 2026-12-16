@@ -15,12 +15,12 @@ struct TOTPPromptView: View {
     @FocusState private var codeFieldFocused: Bool
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: Spacing.authCardGap) {
             // MARK: Header
-            VStack(spacing: 4) {
+            VStack(spacing: Spacing.readOnlyField) {
                 Image(systemName: "key.2.on.ring.fill")
                     .font(Typography.screenIcon)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(AccentStyle.text)
                     .accessibilityHidden(true)
                 Text("Two-step login")
                     .font(Typography.screenHeading)
@@ -30,18 +30,21 @@ struct TOTPPromptView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            .padding(.top, 24)
+            .padding(.top, Spacing.authCardGap)
 
             // MARK: Code field
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Spacing.readOnlyField) {
                 Text("Authentication code")
                     .font(Typography.fieldLabelProminent)
                     .foregroundStyle(.secondary)
                 TextField("000000", text: $totpCode)
+                    .accessibilityLabel("Authentication code")
+                    .textContentType(.oneTimeCode)
                     .textFieldStyle(.roundedBorder)
                     .focused($codeFieldFocused)
-                    .frame(width: 200)
+                    .frame(width: Spacing.authContentWidth)
                     .accessibilityIdentifier(AccessibilityID.TOTP.codeField)
+                    .disabled(viewModel.flowState == .loading)
                     .onChange(of: totpCode) { _, new in
                         // Enforce 6 digits.
                         totpCode = String(new.filter(\.isNumber).prefix(6))
@@ -51,33 +54,25 @@ struct TOTPPromptView: View {
 
             // MARK: Remember device — FR-050
             Toggle("Remember this device", isOn: $rememberDevice)
-                .frame(width: 200, alignment: .leading)
+                .frame(width: Spacing.authContentWidth, alignment: .leading)
                 .accessibilityIdentifier(AccessibilityID.TOTP.rememberToggle)
 
             // MARK: Error message
             if let error = viewModel.errorMessage {
-                Text(error)
+                InlineNotice(message: error, isError: true)
                     .font(Typography.screenBody)
-                    .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
+                    .frame(maxWidth: Spacing.authContentWidth)
                     .accessibilityIdentifier(AccessibilityID.TOTP.errorMessage)
             }
 
             // MARK: Submit button
             Button(action: submitIfReady) {
-                if case .loading = viewModel.flowState {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 200)
-                } else {
-                    Text("Continue")
-                        .frame(width: 200)
-                }
+                AuthPrimaryLabel(title: "Continue", loading: viewModel.flowState == .loading)
             }
             .buttonStyle(.borderedProminent)
             .disabled(isSubmitDisabled)
-            .keyboardShortcut(.return, modifiers: [])
+            .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier(AccessibilityID.TOTP.continueButton)
 
             // MARK: Cancel button
@@ -88,13 +83,18 @@ struct TOTPPromptView: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
+            .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier(AccessibilityID.TOTP.cancelButton)
 
-            Spacer()
         }
-        .padding(.horizontal, Spacing.screenHorizontal)
-        .padding(.bottom, 32)
-        .frame(minWidth: 480, minHeight: 360)
+        .padding(Spacing.authCardPadding)
+        .frame(width: Spacing.authCardWidth)
+        .modifier(AuthCardSurface())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
+        .toolbarVisibility(.hidden, for: .windowToolbar)
+        .frame(minWidth: Spacing.authWindowWidth, minHeight: Spacing.authWindowHeight)
+        .onDisappear { totpCode = "" }
         .onAppear { codeFieldFocused = true }
     }
 

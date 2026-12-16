@@ -20,7 +20,7 @@ final class ToggleFavoriteTests: XCTestCase {
         let syncRepo = MockSyncTimestampRepository(storedDate: nil)
         sut = VaultBrowserViewModel(
             vault:           vault,
-            search:          SearchVaultUseCaseImpl(vault: vault),
+            search:          RepositorySearchVaultUseCase(vault: vault),
             delete:          StubDelete(),
             permanentDelete: StubPermanentDelete(),
             restore:         StubRestore(),

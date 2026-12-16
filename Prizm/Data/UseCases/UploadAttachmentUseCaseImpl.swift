@@ -7,16 +7,25 @@ import Foundation
 /// `AttachmentRepository.upload` which performs all encryption and network I/O.
 final class UploadAttachmentUseCaseImpl: UploadAttachmentUseCase {
 
-    private let repository:      any AttachmentRepository
+    private let repository:      any AttachmentTransferRepository
     private let vaultKeyService: any VaultKeyService
 
-    init(repository: any AttachmentRepository, vaultKeyService: any VaultKeyService) {
+    init(repository: any AttachmentTransferRepository, vaultKeyService: any VaultKeyService) {
         self.repository      = repository
         self.vaultKeyService = vaultKeyService
     }
 
     func execute(cipherId: String, fileName: String, data: Data) async throws -> Attachment {
-        let cipherKey = try await vaultKeyService.cipherKey(for: cipherId)
+        var cipherKey = try await vaultKeyService.cipherKey(for: cipherId)
+        defer { cipherKey.wipe() }
         return try await repository.upload(cipherId: cipherId, fileName: fileName, data: data, cipherKey: cipherKey)
+    }
+
+    func execute(cipherId: String, fileName: String, fileURL: URL,
+                 progress: TransferProgress?) async throws -> Attachment {
+        var cipherKey = try await vaultKeyService.cipherKey(for: cipherId)
+        defer { cipherKey.wipe() }
+        return try await repository.upload(cipherId: cipherId, fileName: fileName, fileURL: fileURL,
+                                           cipherKey: cipherKey, progress: progress)
     }
 }

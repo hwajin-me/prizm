@@ -20,6 +20,7 @@ struct TrashView: View {
     // Confirmation alert state for single-item permanent delete.
     @State private var itemToDelete:    VaultItem? = nil
     @State private var showDeleteAlert: Bool       = false
+    @Environment(\.vaultReadOnly) private var readOnly
 
     var body: some View {
         Group {
@@ -29,19 +30,31 @@ struct TrashView: View {
                 List(items, id: \.id, selection: $selection) { item in
                     ItemRowView(item: item, faviconLoader: faviconLoader)
                         .tag(item)
+                        .listRowSeparator(.hidden)
                         .accessibilityIdentifier(AccessibilityID.ItemList.row(item.id))
                         .contextMenu {
-                            Button("Restore") {
+                            Button("Restore", systemImage: "arrow.uturn.backward") {
                                 Task { await onRestore(item.id) }
                             }
+                            .vaultMutationControl()
                             Divider()
-                            Button("Delete Permanently", role: .destructive) {
+                            Button("Delete Permanently…", systemImage: "trash", role: .destructive) {
                                 itemToDelete    = item
                                 showDeleteAlert = true
                             }
+                            .vaultMutationControl()
                             .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
                         }
                 }
+                .listStyle(.inset)
+                .environment(\.defaultMinListRowHeight, ControlMetrics.listRowMinHeight)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .onDeleteCommand {
+                    guard !readOnly, let item = selection else { return }
+                    itemToDelete = item
+                    showDeleteAlert = true
+                }
+                .accessibilityLabel("Trash")
             }
         }
         // Confirmation alert: single permanent delete.

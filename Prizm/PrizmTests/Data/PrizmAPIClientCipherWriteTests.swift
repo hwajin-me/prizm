@@ -85,6 +85,41 @@ final class PrizmAPIClientCipherWriteTests: XCTestCase {
         XCTAssertNotNil(body["collectionIds"])
     }
 
+    func testShareCipher_sendsWrappedCipherAndCollections() async throws {
+        let client = await makeClient(token: makeToken(subject: userId))
+        _ = try await client.shareCipher(id: "c1", cipher: makeCipher(), collectionIds: ["collection"])
+        XCTAssertEqual(StubURLProtocol.lastRequest?.httpMethod, "PUT")
+        XCTAssertEqual(StubURLProtocol.lastRequest?.url?.path, "/api/ciphers/c1/share")
+        let body = try sentBody()
+        XCTAssertEqual(body["collectionIds"] as? [String], ["collection"])
+        let cipher = try XCTUnwrap(body["cipher"] as? [String: Any])
+        XCTAssertEqual(cipher["encryptedFor"] as? String, userId)
+        XCTAssertEqual(cipher["name"] as? String, "2.AAAA|BBBB|CCCC")
+    }
+
+    func testSendRequestContracts() async throws {
+        let client = await makeClient(token: makeToken(subject: userId))
+        let json = #"{"id":"send","accessId":"access","type":0,"name":"encrypted-name","key":"wrapped-seed","text":{"text":"encrypted-text","hidden":false},"deletionDate":"2026-12-23T00:00:00Z","disabled":false,"hideEmail":true}"#
+        StubURLProtocol.requestHandler = { _, _ in (200, Data(json.utf8)) }
+        let send = try JSONDecoder().decode(RawSend.self, from: Data(json.utf8))
+        _ = try await client.createSend(send)
+        XCTAssertEqual(StubURLProtocol.lastRequest?.url?.path, "/api/sends")
+        XCTAssertEqual(StubURLProtocol.lastRequest?.httpMethod, "POST")
+        let body = try sentBody()
+        XCTAssertEqual(body["name"] as? String, "encrypted-name")
+        XCTAssertEqual(body["key"] as? String, "wrapped-seed")
+        XCTAssertEqual((body["text"] as? [String: Any])?["text"] as? String, "encrypted-text")
+        let listJSON = "{\"data\":[" + json + "]}"
+        StubURLProtocol.requestHandler = { _, _ in (200, Data(listJSON.utf8)) }
+        let listed = try await client.listSends()
+        XCTAssertEqual(listed.first?.id, "send")
+        XCTAssertEqual(StubURLProtocol.lastRequest?.httpMethod, "GET")
+        StubURLProtocol.requestHandler = { _, _ in (204, Data()) }
+        try await client.deleteSend(id: "send")
+        XCTAssertEqual(StubURLProtocol.lastRequest?.httpMethod, "DELETE")
+        XCTAssertEqual(StubURLProtocol.lastRequest?.url?.path, "/api/sends/send")
+    }
+
     func testCreateCipher_withoutAccessToken_doesNotInventEncryptedFor() async throws {
         let client = await makeClient(token: nil)
 

@@ -26,6 +26,94 @@ final class SyncRepositoryImplTests: XCTestCase {
         )
     }
 
+    func testLegacySnapshotRequiresOnlineUnlock() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EncryptedVaultCache(location: PendingPasskeyChangeTests.Location(directory: directory))
+        mockCrypto._isUnlocked = true
+        let keys = try await mockCrypto.currentKeys()
+        let name = try EncString.encrypt(data: Data("folder".utf8), keys: keys).toString()
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "profile": ["id": "pid", "email": "test@example.com", "key": "2.k=="],
+            "ciphers": [], "folders": [["id": "folder", "name": name]]
+        ])
+        try await cache.write(EncryptedVaultSnapshot(accountID: "pid", revisionDate: Date(), payload: payload))
+        let repository = SyncRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
+            vaultRepository: mockVault, vaultKeyCache: VaultKeyCache(), offlineCache: cache,
+            accountIDProvider: { "pid" })
+        let restored = try await repository.restoreSnapshot()
+        XCTAssertNil(restored)
+    }
+
+    func testRefreshingVaultRejectsWrites() async throws {
+        let state = VaultAccessState()
+        await state.setMode(.refreshing)
+        do {
+            try await state.requireWritable()
+            XCTFail("Refreshing snapshots must be read-only")
+        } catch { XCTAssertTrue(error is VaultAccessError) }
+    }
+
+    func testBoundSnapshotRejectsAnotherServerAndRestoresWithoutNetwork() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EncryptedVaultCache(location: PendingPasskeyChangeTests.Location(directory: directory))
+        mockCrypto._isUnlocked = true
+        let keys = try await mockCrypto.currentKeys()
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "profile": ["id": "pid", "email": "test@example.com", "key": "2.k=="],
+            "ciphers": []
+        ])
+        struct Binding: Encodable { let accountID: String; let server: String; let payload: Data }
+        let envelope = try EncString.encrypt(data: JSONEncoder().encode(
+            Binding(accountID: "pid", server: "https://vault.example.com", payload: payload)), keys: keys).toString()
+        try await cache.write(EncryptedVaultSnapshot(authenticatedEnvelope: envelope,
+            accountID: "pid", revisionDate: Date(), payload: payload))
+        mockAPI.syncShouldThrow = URLError(.notConnectedToInternet)
+        let state = VaultAccessState()
+        let repository = SyncRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
+            vaultRepository: mockVault, vaultKeyCache: VaultKeyCache(), offlineCache: cache,
+            accountIDProvider: { "pid" }, accessState: state,
+            serverURLProvider: { URL(string: "https://VAULT.example.com:443/") })
+        let restored = try await repository.restoreSnapshot()
+        XCTAssertNotNil(restored)
+        let mode = await state.mode
+        XCTAssertEqual(mode, .refreshing)
+        let other = SyncRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto,
+            vaultRepository: mockVault, vaultKeyCache: VaultKeyCache(), offlineCache: cache,
+            accountIDProvider: { "pid" }, serverURLProvider: { URL(string: "https://other.example.com") })
+        let rejected = try await other.restoreSnapshot()
+        XCTAssertNil(rejected)
+    }
+
+    func testSyncQuarantinedPasskeyIsNonBlockingAndCanBeDiscarded() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EncryptedVaultCache(location: PendingPasskeyChangeTests.Location(directory: directory))
+        let queue = await cache.pendingPasskeyQueue()
+        mockCrypto._isUnlocked = true
+        let keys = try await mockCrypto.currentKeys()
+        let cipher = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject:
+            ["id": "rejected", "type": 1, "name": try EncString.encrypt(data: Data("n".utf8), keys: keys).toString(), "favorite": false, "login": [:]]))
+        try await queue.enqueue(cipher: cipher, credentialID: Data([1]), kind: .passkeyAdded, expectedGeneration: Data(), isNewCipher: true, accountID: makeSyncResponse(cipherCount: 0).profile.id)
+        var response = makeSyncResponse(cipherCount: 0)
+        response.encryptedPayload = Data("{}".utf8)
+        mockAPI.syncResponse = response
+        mockAPI.createCipherShouldThrow = APIError.httpError(statusCode: 403, body: "")
+        let accountID = response.profile.id
+        sut = SyncRepositoryImpl(apiClient: mockAPI, crypto: mockCrypto, vaultRepository: mockVault,
+            vaultKeyCache: VaultKeyCache(), offlineCache: cache, accountIDProvider: { accountID })
+        let result = try await sut.sync(progress: { _ in })
+        XCTAssertEqual(result.pendingPasskeyIssues.count, 1)
+        let again = try await sut.sync(progress: { _ in })
+        XCTAssertEqual(again.pendingPasskeyIssues.count, 1)
+        XCTAssertEqual(mockAPI.createCipherCallCount, 1)
+        let useCase = SyncUseCaseImpl(sync: sut)
+        try await useCase.discardPendingPasskeyChange(XCTUnwrap(result.pendingPasskeyIssues.first).id)
+        let remaining = try await queue.records()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     // MARK: - T025: sync()
 
     /// sync() fires at least one progress message containing "Syncing" and one containing "Decrypt".
@@ -106,15 +194,15 @@ final class SyncRepositoryImplTests: XCTestCase {
         _ = try await firstTask.value
     }
 
-    /// GET /sync returning an unauthorized error propagates as SyncError.unauthorized.
-    func testSync_propagatesUnauthorizedError() async throws {
+    /// A resource 401 without refresh-token verification must preserve the session.
+    func testSync_unverified401PreservesSession() async throws {
         mockAPI.syncShouldThrow = APIError.httpError(statusCode: 401, body: "")
 
         let sut = self.sut!
         await XCTAssertThrowsErrorAsync(
             try await sut.sync(progress: { _ in })
         ) { error in
-            XCTAssertEqual(error as? SyncError, .unauthorized)
+            XCTAssertEqual(error as? SyncError, .networkUnavailable)
         }
     }
 

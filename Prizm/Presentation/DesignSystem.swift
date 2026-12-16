@@ -1,4 +1,6 @@
+import Observation
 import SwiftUI
+import Synchronization
 
 // MARK: - Typography
 //
@@ -14,51 +16,56 @@ import SwiftUI
 //   .subheadline 11 · .footnote 10 · .caption 10
 enum Typography {
     /// Item name in the detail pane — the largest text on screen.
-    static let pageTitle: Font     = .largeTitle.bold()
+    static var pageTitle: Font { InterfaceAppearance.font(.largeTitle.bold(), points: 26, weight: .bold) }
 
     /// Card section headings ("Credentials", "Websites") — clearly above body text.
-    static let sectionHeader: Font = .title3
+    static var sectionHeader: Font { InterfaceAppearance.font(.title3, points: 15) }
 
     /// Primary field content — the value the user cares about.
-    static let fieldValue: Font    = .body
+    static var fieldValue: Font { InterfaceAppearance.font(.body, points: 13) }
 
     /// Small label rendered above a field value.
-    static let fieldLabel: Font    = .subheadline
+    static var fieldLabel: Font { InterfaceAppearance.font(.subheadline, points: 11) }
 
     /// Utility text: COPY button, footer dates, metadata.
-    static let utility: Font       = .caption
+    static var utility: Font { InterfaceAppearance.font(.caption, points: 10) }
 
     /// Item name in the list pane.
-    static let listTitle: Font     = .body
+    static var listTitle: Font { InterfaceAppearance.font(.body, points: 13) }
 
     /// Secondary subtitle in the list pane (username, last 4 digits, etc.).
-    static let listSubtitle: Font  = .footnote
+    static var listSubtitle: Font { InterfaceAppearance.font(.footnote, points: 10) }
 
     /// Status banner text (e.g. "This item is in Trash.") — slightly larger than utility/caption.
-    static let bannerText: Font    = .callout
+    static var bannerText: Font { InterfaceAppearance.font(.callout, points: 12) }
 
     /// Prominent status label on loading/syncing screens (e.g. "Fetching vault…").
     /// Semibold weight distinguishes it from regular body copy in loading contexts.
-    static let progressLabel: Font = .headline
+    static var progressLabel: Font { InterfaceAppearance.font(.headline, points: 13, weight: .semibold) }
 
     /// Inline field label shown above a form input (e.g. "Authentication code").
     /// Slightly heavier than `fieldLabel` to visually separate it from body content.
-    static let fieldLabelProminent: Font = .callout.weight(.medium)
+    static var fieldLabelProminent: Font { InterfaceAppearance.font(.callout.weight(.medium), points: 12, weight: .medium) }
 
     /// Top-level sidebar rows (All Items, Favorites, item types, Trash).
-    static let sidebarRow: Font = .system(size: 14, weight: .regular)
+    /// `.body` matches the system "Medium" sidebar size; Prizm's own sidebar applies no font at
+    /// all so the user's Sidebar icon size preference wins. Kept for other sidebars.
+    static var sidebarRow: Font { InterfaceAppearance.font(.body, points: 13) }
 
     /// Child sidebar rows (user-created folders).
-    static let sidebarChildRow: Font = .body
+    static var sidebarChildRow: Font { InterfaceAppearance.font(.body, points: 13) }
 
     /// Large icon on the Login, TOTP, and Unlock screens (keyhole / app symbol).
-    static let screenIcon: Font    = .system(size: 48)
+    static var screenIcon: Font { InterfaceAppearance.font(.system(size: 48), points: 48) }
 
     /// Primary heading on the Login, TOTP, and Unlock screens ("Welcome to Prizm").
-    static let screenHeading: Font = .title.bold()
+    static var screenHeading: Font { InterfaceAppearance.font(.title.bold(), points: 22, weight: .bold) }
 
     /// Secondary body copy on the Login, TOTP, and Unlock screens.
-    static let screenBody: Font    = .callout
+    static var screenBody: Font { InterfaceAppearance.font(.callout, points: 12) }
+
+    /// One character per cell in Large Type.
+    static var largeType: Font { InterfaceAppearance.font(.system(size: 48, weight: .medium, design: .monospaced), points: 48, weight: .medium, design: .monospaced) }
 }
 
 // MARK: - Spacing
@@ -68,59 +75,595 @@ enum Typography {
 // Prefer these over inline CGFloat literals so that layout rhythm
 // stays consistent and tweaks propagate everywhere at once.
 enum Spacing {
+    static let none: CGFloat = 0
+    /// Top and bottom padding of a vault list row; follows List density as well as size.
+    static var listRowVertical: CGFloat { InterfaceAppearance.listPoints(4) }
+    static var compact: CGFloat { InterfaceAppearance.points(2) }
+    static var small: CGFloat { InterfaceAppearance.points(4) }
+    static var compactControlGap: CGFloat { InterfaceAppearance.points(2) }
+    static var pickerWidth: CGFloat { InterfaceAppearance.points(440) }
+    static var pickerHeight: CGFloat { InterfaceAppearance.points(480) }
+    static var pickerMinWidth: CGFloat { InterfaceAppearance.points(400) }
+    static var pickerMinHeight: CGFloat { InterfaceAppearance.points(380) }
     /// Horizontal margin at the left and right edges of the detail pane.
-    static let pageMargin:    CGFloat = 20
-
+    static var pageMargin: CGFloat { InterfaceAppearance.points(20) }
     /// Top padding above the item title / page header.
-    static let pageTop:       CGFloat = 28
-
+    static var pageTop: CGFloat { InterfaceAppearance.points(28) }
     /// Bottom padding below the item title before the first section card.
-    static let pageHeaderBottom: CGFloat = 12
-
+    static var pageHeaderBottom: CGFloat { InterfaceAppearance.points(12) }
     /// Vertical padding above a section card (between cards or from the top).
-    static let cardTop:       CGFloat = 12
-
+    static var cardTop: CGFloat { InterfaceAppearance.points(12) }
     /// Vertical padding below a section card.
-    static let cardBottom:    CGFloat = 18
-
+    static var cardBottom: CGFloat { InterfaceAppearance.points(18) }
     /// Gap between a section header label and the card below it.
-    static let headerGap:     CGFloat = 8
-
+    static var headerGap: CGFloat { InterfaceAppearance.points(8) }
     /// Vertical padding inside a field row (top and bottom).
-    static let rowVertical:   CGFloat = 9
-
+    static var rowVertical: CGFloat { InterfaceAppearance.points(9) }
     /// Horizontal padding inside a field row (left and right).
-    static let rowHorizontal: CGFloat = 12
-
+    static var rowHorizontal: CGFloat { InterfaceAppearance.points(12) }
     /// Uniform padding inside the item metadata footer (created / updated dates).
-    static let footerPadding: CGFloat = 12
-
+    static var footerPadding: CGFloat { InterfaceAppearance.points(12) }
     /// Horizontal padding inside status banners (sync error, trash banner).
-    static let bannerHorizontal: CGFloat = 12
-
+    static var bannerHorizontal: CGFloat { InterfaceAppearance.points(12) }
     /// Horizontal padding for sidebar footer elements (e.g. sync status label).
     /// Matches the visual inset of sidebar section headers.
-    static let sidebarHorizontal: CGFloat = 20
-
+    static var sidebarHorizontal: CGFloat { InterfaceAppearance.points(20) }
     /// Bottom padding for the sidebar sync status label — slightly more than `rowVertical`
     /// to give the footer visual breathing room above the window edge.
-    static let sidebarStatusBottom: CGFloat = 14
-
+    static var sidebarStatusBottom: CGFloat { InterfaceAppearance.points(14) }
+    /// Space between an item icon and its text in the native list row.
+    static var itemRowGap: CGFloat { InterfaceAppearance.points(10) }
+    /// Favicon/type symbol dimension in the item list.
+    static var itemRowIconSize: CGFloat { InterfaceAppearance.points(26) }
+    /// Vertical gap between title and subtitle in an item row.
+    static var itemRowTextGap: CGFloat { InterfaceAppearance.points(3) }
     /// Vertical padding inside status banners.
-    static let bannerVertical: CGFloat = 8
-
+    static var bannerVertical: CGFloat { InterfaceAppearance.points(8) }
+    /// Gap between wrapped tags (type, folder, collection) under the item title.
+    nonisolated static var tagGap: CGFloat { InterfaceAppearance.points(6) }
     /// Inner padding for read-only display fields (e.g. the email chip on UnlockView).
-    static let readOnlyField: CGFloat = 6
-
+    static var readOnlyField: CGFloat { InterfaceAppearance.points(6) }
     /// Horizontal inner padding for inline badge labels (e.g. org membership badge on item rows).
-    static let badgeHorizontal: CGFloat = 5
-
+    static var badgeHorizontal: CGFloat { InterfaceAppearance.points(5) }
     /// Vertical inner padding for inline badge labels.
-    static let badgeVertical: CGFloat = 1
-
+    static var badgeVertical: CGFloat { InterfaceAppearance.points(1) }
     /// Corner radius for inline badge labels.
-    static let badgeCornerRadius: CGFloat = 4
-
+    static var badgeCornerRadius: CGFloat { InterfaceAppearance.points(4) }
     /// Horizontal padding on full-screen auth/sync flows (Login, TOTP, Unlock, SyncProgress).
-    static let screenHorizontal: CGFloat = 40
+    static var screenHorizontal: CGFloat { InterfaceAppearance.points(40) }
+    /// Width shared by the centered Login and Unlock cards, including their inner padding.
+    static var authCardWidth: CGFloat { InterfaceAppearance.points(440) }
+    /// Breathing room around the fields in centered authentication cards.
+    static var authCardPadding: CGFloat { InterfaceAppearance.points(40) }
+    /// Native-glass outline and opaque accessibility fallback use the same shape.
+    static var authCardCornerRadius: CGFloat { InterfaceAppearance.points(28) }
+    /// Vertical rhythm between authentication header, fields, errors, and actions.
+    static var authCardGap: CGFloat { InterfaceAppearance.points(24) }
+    /// Compact spacing inside an authentication header or loading indicator.
+    static var authHeaderGap: CGFloat { InterfaceAppearance.points(6) }
+    /// Width of the unlock password field and progress indicator.
+    static var unlockFieldWidth: CGFloat { InterfaceAppearance.points(200) }
+    /// Width of the sign-in fields and descriptive authentication text.
+    static var authContentWidth: CGFloat { InterfaceAppearance.points(360) }
+    /// App icon size on the unlock card.
+    static var unlockIconSize: CGFloat { InterfaceAppearance.points(80) }
+    /// Touch ID badge size and its offset from the app icon edge.
+    static var biometricBadgeSize: CGFloat { InterfaceAppearance.points(32) }
+    static var biometricBadgeOffset: CGFloat { InterfaceAppearance.points(6) }
+    /// Minimum window dimensions for authentication flows.
+    static var authWindowWidth: CGFloat { InterfaceAppearance.points(480) }
+    static var authWindowHeight: CGFloat { InterfaceAppearance.points(400) }
+}
+
+/// Authentication contains text fields, so its surface stays opaque and system-colored.
+/// Reserve Liquid Glass for the separate navigation and action layer.
+struct AuthCardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(Color(nsColor: .windowBackgroundColor),
+                           in: RoundedRectangle(cornerRadius: Spacing.authCardCornerRadius))
+    }
+}
+
+/// Floating actions keep familiar opaque button styles when glass is inaccessible.
+struct FloatingActionStyle: ViewModifier {
+    var prominent = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            if prominent { content.buttonStyle(.borderedProminent) }
+            else { content.buttonStyle(.bordered) }
+        } else {
+            if prominent { content.buttonStyle(.glassProminent) }
+            else { content.buttonStyle(.glass) }
+        }
+    }
+}
+
+/// Sensitive QR codes use the same bounded reveal policy throughout template details.
+enum TemplateDisplay {
+    static var qrSize: CGFloat { InterfaceAppearance.points(224) }
+    static let secretRevealSeconds: Double = SecretDisplay.revealTimeoutSeconds
+}
+
+/// Shared default; callers may configure the reveal duration through AppStorage.
+nonisolated enum SecretDisplay {
+    static let revealTimeoutSeconds: Double = 30
+}
+
+/// Dimensions shared by native form accessories; controls otherwise size to system metrics.
+enum ControlMetrics {
+    /// Main window minimum: sidebar, list and a readable detail pane side by side.
+    static var mainWindowMinWidth: CGFloat { InterfaceAppearance.points(900) }
+    static var mainWindowMinHeight: CGFloat { InterfaceAppearance.points(560) }
+    static var iconSmall: CGFloat { InterfaceAppearance.points(16) }
+    static var iconRegular: CGFloat { InterfaceAppearance.points(32) }
+    static var iconLarge: CGFloat { InterfaceAppearance.points(48) }
+    static var notesMinimumHeight: CGFloat { InterfaceAppearance.points(96) }
+    static var previewWidth: CGFloat { InterfaceAppearance.points(480) }
+    /// Menu bar quick access panel.
+    static var quickAccessWidth: CGFloat { InterfaceAppearance.points(360) }
+    static var quickAccessListHeight: CGFloat { InterfaceAppearance.points(320) }
+    /// Compact sheets and popovers (master password re-prompt, sync issues).
+    static var compactSheetWidth: CGFloat { InterfaceAppearance.points(360) }
+    /// Item editor sheet: wide enough for label + value rows, tall enough for a login.
+    static var editorMinWidth: CGFloat { InterfaceAppearance.points(480) }
+    static var editorIdealWidth: CGFloat { InterfaceAppearance.points(600) }
+    static var editorMinHeight: CGFloat { InterfaceAppearance.points(520) }
+    static var editorIdealHeight: CGFloat { InterfaceAppearance.points(760) }
+    /// Grouped cards and drop zones share one corner radius.
+    static var cardCornerRadius: CGFloat { InterfaceAppearance.points(10) }
+    /// Hairline card border.
+    static let cardBorderWidth: CGFloat = 0.5
+    /// Outline of a drop zone while a file is dragged over it.
+    static let dropOutlineWidth: CGFloat = 2
+    /// Import & Export window: room for the review table and its toolbar.
+    static var exchangeMinWidth: CGFloat { InterfaceAppearance.points(620) }
+    static var exchangeMinHeight: CGFloat { InterfaceAppearance.points(460) }
+    /// Import review table: a few rows visible before the window grows.
+    static var reviewTableMinHeight: CGFloat { InterfaceAppearance.points(200) }
+    /// Checkbox column of a review table.
+    static var checkColumnWidth: CGFloat { InterfaceAppearance.points(60) }
+    /// Single-task sheets (attachment upload, share to organization).
+    static var sheetMinWidth: CGFloat { InterfaceAppearance.points(440) }
+    static var sheetIdealWidth: CGFloat { InterfaceAppearance.points(500) }
+    static var sheetMinHeight: CGFloat { InterfaceAppearance.points(360) }
+    /// Sheets holding a list (collections to share into).
+    static var listSheetMinHeight: CGFloat { InterfaceAppearance.points(440) }
+    static var listSheetIdealHeight: CGFloat { InterfaceAppearance.points(660) }
+    /// File list of the batch upload sheet: shows a few rows, scrolls past a screenful.
+    static var batchListMinHeight: CGFloat { InterfaceAppearance.points(80) }
+    static var batchListMaxHeight: CGFloat { InterfaceAppearance.points(400) }
+    /// Per-file progress bar and status column in the batch upload sheet.
+    static var batchProgressWidth: CGFloat { InterfaceAppearance.points(120) }
+    static var batchStatusMaxWidth: CGFloat { InterfaceAppearance.points(220) }
+    /// Generated value preview: room for two monospaced lines without the row jumping.
+    static var generatorPreviewMinHeight: CGFloat { InterfaceAppearance.points(40) }
+    /// Full-window progress (first sync).
+    static var progressWindowMinWidth: CGFloat { InterfaceAppearance.points(480) }
+    static var progressWindowMinHeight: CGFloat { InterfaceAppearance.points(320) }
+    /// Item list rows hold a 26 pt icon plus two text lines.
+    static var listRowMinHeight: CGFloat { InterfaceAppearance.listPoints(52) }
+    /// Middle column. Codes rows carry name, code and countdown on one line, so they need more.
+    static var listColumnMin: CGFloat { InterfaceAppearance.points(220) }
+    static var listColumnIdeal: CGFloat { InterfaceAppearance.points(280) }
+    static var codesColumnMin: CGFloat { InterfaceAppearance.points(360) }
+    static var codesColumnIdeal: CGFloat { InterfaceAppearance.points(420) }
+    static var sidebarColumnMin: CGFloat { InterfaceAppearance.points(180) }
+    static var sidebarColumnIdeal: CGFloat { InterfaceAppearance.points(210) }
+    /// Countdown ring next to a one-time code.
+    static var countdownRing: CGFloat { InterfaceAppearance.points(26) }
+    /// Minimum cell width in Large Type.
+    static var largeTypeCell: CGFloat { InterfaceAppearance.points(44) }
+    /// One- or two-character inputs (password separator).
+    static var shortFieldWidth: CGFloat { InterfaceAppearance.points(60) }
+    /// Monogram tile corner radius, proportional to the 26 pt list icon.
+    static var monogramCornerRadius: CGFloat { InterfaceAppearance.points(6) }
+}
+
+/// Transient feedback (the "Copied" capsule) shown over the window content.
+enum FeedbackTiming {
+    static let copiedVisible: Duration = .milliseconds(1500)
+    static let inlineCopied: Duration = .milliseconds(800)
+}
+
+// SwiftUI has no titlebarSeparatorStyle modifier
+// for a view (including sheet windows). Keep this small AppKit bridge shared by
+// production scenes and the offscreen window tests.
+@MainActor
+enum PrizmWindowChrome {
+    static func apply(to window: NSWindow) {
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+        window.titlebarSeparatorStyle = .none
+        // Only the top bar region drags the window. Dragging from content would steal
+        // text selection and attachment drops.
+        window.isMovableByWindowBackground = false
+    }
+}
+
+private struct PrizmWindowAccessor: NSViewRepresentable {
+    final class WindowView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { PrizmWindowChrome.apply(to: window) }
+        }
+    }
+    func makeNSView(context: Context) -> WindowView { WindowView() }
+    func updateNSView(_ view: WindowView, context: Context) {
+        if let window = view.window { PrizmWindowChrome.apply(to: window) }
+    }
+}
+
+extension View {
+    func prizmWindowChrome() -> some View {
+        self.background { PrizmWindowAccessor().frame(width: 0, height: 0) }
+            .toolbar(removing: .title)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            // Every window and sheet root passes here, so Settings > Appearance reaches all of them.
+            .interfaceAppearance()
+    }
+}
+
+// MARK: - Interface appearance
+//
+// Settings > Appearance. Every token above is computed from one shared scale, so a size
+// change reaches every window at once: SwiftUI records the read of `InterfaceAppearance`
+// in each body that uses a token (Observation) and redraws exactly those views. At the
+// default size the tokens return today's values and the system text styles unchanged.
+//
+// This file is compiled into the app, the AutoFill provider and the Safari extension. The
+// extensions read the app's choices from the App Group (`InterfaceAppearance.sharedChoices`).
+
+/// Interface size. macOS ignores Dynamic Type for text styles, so the design system scales.
+nonisolated enum InterfaceSize: String, CaseIterable, Identifiable, Sendable {
+    case small
+    case standard = "default"
+    case large
+    case extraLarge
+
+    var id: Self { self }
+
+    var scale: CGFloat {
+        switch self {
+        case .small: 0.9
+        case .standard: 1
+        case .large: 1.15
+        case .extraLarge: 1.3
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .small: "Small"
+        case .standard: "Default"
+        case .large: "Large"
+        case .extraLarge: "Extra Large"
+        }
+    }
+
+    /// Native control size to pair with the text size; nil keeps the default untouched.
+    var controlSize: ControlSize? {
+        switch self {
+        case .small: .small
+        case .standard: nil
+        case .large: .large
+        case .extraLarge: .extraLarge
+        }
+    }
+
+    var larger: InterfaceSize? { Self.allCases.firstIndex(of: self).flatMap { Self.allCases.indices.contains($0 + 1) ? Self.allCases[$0 + 1] : nil } }
+    var smaller: InterfaceSize? { Self.allCases.firstIndex(of: self).flatMap { $0 > 0 ? Self.allCases[$0 - 1] : nil } }
+}
+
+/// Row height of vault lists (items, codes, Trash, Security Check, quick access).
+nonisolated enum ListDensity: String, CaseIterable, Identifiable, Sendable {
+    case compact
+    case standard = "default"
+    case comfortable
+
+    var id: Self { self }
+
+    var factor: CGFloat {
+        switch self {
+        case .compact: 0.75
+        case .standard: 1
+        case .comfortable: 1.25
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .compact: "Compact"
+        case .standard: "Default"
+        case .comfortable: "Comfortable"
+        }
+    }
+}
+
+/// Accent theme. System keeps the accent color chosen in System Settings.
+nonisolated enum AppTheme: String, CaseIterable, Identifiable, Sendable {
+    case system, graphite, blue, indigo, green, orange, rose
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .system: "System Accent"
+        case .graphite: "Graphite"
+        case .blue: "Blue"
+        case .indigo: "Indigo"
+        case .green: "Green"
+        case .orange: "Orange"
+        case .rose: "Rose"
+        }
+    }
+
+    /// Two roles per appearance. Text: accent-colored text and icons reach 4.5:1 on window and
+    /// content backgrounds (7:1 with Increase Contrast). Fill: white labels on prominent
+    /// buttons and selection reach 4.5:1 (7:1 with Increase Contrast). In light mode one value
+    /// does both; dark mode needs a darker fill. `InterfaceAppearanceTests` computes each ratio.
+    var palette: ThemePalette? {
+        switch self {
+        case .system: nil
+        case .graphite: ThemePalette(light: 0x646975, dark: 0x969CA6, increasedLight: 0x494D55, increasedDark: 0xBEC1C8,
+                                       darkFill: 0x6E7581, increasedDarkFill: 0x535862)
+        case .blue: ThemePalette(light: 0x1067CB, dark: 0x559EF1, increasedLight: 0x0C4C95, increasedDark: 0x9AC5F7,
+                                       darkFill: 0x1272E0, increasedDarkFill: 0x0E55A7)
+        case .indigo: ThemePalette(light: 0x5858D5, dark: 0x9595E4, increasedLight: 0x3333CC, increasedDark: 0xBEBEEF,
+                                       darkFill: 0x6666D9, increasedDarkFill: 0x4343D0)
+        case .green: ThemePalette(light: 0x1E783C, dark: 0x2CB159, increasedLight: 0x16582C, increasedDark: 0x62D889,
+                                       darkFill: 0x218542, increasedDarkFill: 0x196432)
+        case .orange: ThemePalette(light: 0xA55109, dark: 0xF37B12, increasedLight: 0x793C06, increasedDark: 0xF8B377,
+                                       darkFill: 0xB85B0A, increasedDarkFill: 0x8A4407)
+        case .rose: ThemePalette(light: 0xC7234C, dark: 0xE77994, increasedLight: 0x961A39, increasedDark: 0xF1B1C1,
+                                       darkFill: 0xDA2F5A, increasedDarkFill: 0xA91E41)
+        }
+    }
+}
+
+/// One accent in its four system appearances (sRGB, 0xRRGGBB): `light`, `dark` and the
+/// `increased` values are the text role; the fill role differs only in dark mode.
+nonisolated struct ThemePalette: Equatable, Sendable {
+    let light: UInt32
+    let dark: UInt32
+    let increasedLight: UInt32
+    let increasedDark: UInt32
+    let darkFill: UInt32
+    let increasedDarkFill: UInt32
+
+    var lightFill: UInt32 { light }
+    var increasedLightFill: UInt32 { increasedLight }
+
+    /// Window (#ECECEC) and content (#FFFFFF) backgrounds in light mode.
+    static let lightBackgrounds: [UInt32] = [0xECECEC, 0xFFFFFF]
+    /// Window (#323232) and content (#1E1E1E) backgrounds in dark mode.
+    static let darkBackgrounds: [UInt32] = [0x323232, 0x1E1E1E]
+
+    /// Fill role (the window tint: prominent buttons, selection, switches), resolved by AppKit
+    /// for the current appearance including Increase Contrast.
+    var color: Color {
+        Self.dynamic(light: lightFill, dark: darkFill, increasedLight: increasedLightFill, increasedDark: increasedDarkFill)
+    }
+
+    /// Text role: accent-colored text and icons (`AccentStyle.text`).
+    var textColor: Color {
+        Self.dynamic(light: light, dark: dark, increasedLight: increasedLight, increasedDark: increasedDark)
+    }
+
+    private static func dynamic(light: UInt32, dark: UInt32, increasedLight: UInt32, increasedDark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
+                                                    .accessibilityHighContrastDarkAqua])
+            let value = switch match {
+            case .darkAqua?: dark
+            case .accessibilityHighContrastAqua?: increasedLight
+            case .accessibilityHighContrastDarkAqua?: increasedDark
+            default: light
+            }
+            return ThemePalette.nsColor(value)
+        })
+    }
+
+    static func nsColor(_ value: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
+    /// WCAG 2.2 contrast ratio between two sRGB colors (1...21).
+    static func contrast(_ first: UInt32, _ second: UInt32) -> Double {
+        let a = luminance(first), b = luminance(second)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// WCAG 2.2 relative luminance.
+    static func luminance(_ value: UInt32) -> Double {
+        func channel(_ shift: UInt32) -> Double {
+            let c = Double((value >> shift) & 0xFF) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+}
+
+/// The shared appearance every token reads. Observable by hand (not `@Observable`) so it can
+/// be read from any thread: `tagGap` is used by nonisolated layout code.
+nonisolated final class InterfaceAppearance: Observable, Sendable {
+    nonisolated struct Values: Equatable, Sendable {
+        var size: InterfaceSize = .standard
+        var density: ListDensity = .standard
+        var theme: AppTheme = .system
+
+        init(size: InterfaceSize = .standard, density: ListDensity = .standard, theme: AppTheme = .system) {
+            self.size = size
+            self.density = density
+            self.theme = theme
+        }
+    }
+
+    static let shared = InterfaceAppearance()
+
+    private let registrar = ObservationRegistrar()
+    private let state = Mutex(Values())
+
+    /// Reading this inside a view body makes the view follow changes.
+    var values: Values {
+        registrar.access(self, keyPath: \.values)
+        return state.withLock { $0 }
+    }
+
+    /// Redraws the views that read a token; a no-op when nothing changed.
+    func update(_ next: Values) {
+        guard state.withLock({ $0 }) != next else { return }
+        registrar.withMutation(of: self, keyPath: \.values) {
+            state.withLock { $0 = next }
+        }
+    }
+
+    // MARK: Token helpers
+
+    static func points(_ base: CGFloat) -> CGFloat {
+        let scale = shared.values.size.scale
+        return scale == 1 ? base : (base * scale).rounded(toPlaces: 1)
+    }
+
+    static func listPoints(_ base: CGFloat) -> CGFloat {
+        let values = shared.values
+        let factor = values.size.scale * values.density.factor
+        return factor == 1 ? base : (base * factor).rounded(toPlaces: 1)
+    }
+
+    /// The system text style at the default size (exactly as before); a fixed size scaled
+    /// from the style's macOS point size otherwise.
+    static func font(_ base: Font, points: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
+        let scale = shared.values.size.scale
+        guard scale != 1 else { return base }
+        return .system(size: (points * scale).rounded(toPlaces: 1), weight: weight ?? .regular, design: design ?? .default)
+    }
+
+    // MARK: Sharing with the extensions
+
+    /// App Group keys; the extensions cannot read the synced settings.
+    nonisolated enum SharedKey {
+        static let size = "appearance.interfaceSize"
+        static let density = "appearance.listDensity"
+        static let theme = "appearance.theme"
+        static let colorScheme = "appearance.colorScheme"
+    }
+
+    /// App only: publishes the choices for the AutoFill provider and the Safari popover.
+    static func publish(_ values: Values, colorScheme: String, to store: UserDefaults? = SharedPreferences.store) {
+        guard let store else { return }
+        store.set(values.size.rawValue, forKey: SharedKey.size)
+        store.set(values.density.rawValue, forKey: SharedKey.density)
+        store.set(values.theme.rawValue, forKey: SharedKey.theme)
+        store.set(colorScheme, forKey: SharedKey.colorScheme)
+    }
+
+    /// What the app published; unknown or missing values fall back to the defaults.
+    static func sharedChoices(in store: UserDefaults? = SharedPreferences.store) -> (values: Values, colorScheme: ColorScheme?) {
+        guard let store else { return (Values(), nil) }
+        let values = Values(size: store.string(forKey: SharedKey.size).flatMap(InterfaceSize.init(rawValue:)) ?? .standard,
+                            density: store.string(forKey: SharedKey.density).flatMap(ListDensity.init(rawValue:)) ?? .standard,
+                            theme: store.string(forKey: SharedKey.theme).flatMap(AppTheme.init(rawValue:)) ?? .system)
+        let scheme: ColorScheme? = switch store.string(forKey: SharedKey.colorScheme) {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+        return (values, scheme)
+    }
+}
+
+private extension CGFloat {
+    /// Keeps scaled sizes on tenths of a point so layout does not jitter.
+    nonisolated func rounded(toPlaces places: Int) -> CGFloat {
+        let factor = pow(10, CGFloat(places))
+        return (self * factor).rounded() / factor
+    }
+}
+
+/// Root modifier for every window, panel, popover and sheet root: default font and control
+/// size for views without a token, and the theme accent. At the default size and System
+/// accent it changes nothing.
+struct InterfaceAppearanceModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        let values = InterfaceAppearance.shared.values
+        content
+            .transformEnvironment(\.font) { font in
+                if values.size != .standard { font = Typography.fieldValue }
+            }
+            .transformEnvironment(\.controlSize) { size in
+                if let control = values.size.controlSize { size = control }
+            }
+            .tint(values.theme.palette?.color)
+    }
+}
+
+/// Accent-colored text and icons. The window tint is the theme's fill role, which is too
+/// dark for text on dark backgrounds, so text uses this instead of `.tint`. System Accent:
+/// the system accent color, as before.
+enum AccentStyle {
+    static var text: Color { InterfaceAppearance.shared.values.theme.palette?.textColor ?? .accentColor }
+}
+
+extension InterfaceSize {
+    /// Sidebar rows use the system's own small/medium/large row sizes (text, icon and height
+    /// together). `nil` at the default size: the user's Sidebar icon size in System Settings wins.
+    var sidebarRowSize: SidebarRowSize? {
+        switch self {
+        case .small: .small
+        case .standard: nil
+        case .large, .extraLarge: .large
+        }
+    }
+}
+
+extension View {
+    /// Makes a sidebar list follow Settings > Appearance > Interface size.
+    func interfaceSidebar() -> some View {
+        transformEnvironment(\.sidebarRowSize) { size in
+            if let preferred = InterfaceAppearance.shared.values.size.sidebarRowSize { size = preferred }
+        }
+    }
+
+    /// A text-only button in the theme's accent. `.link` always draws the system link blue.
+    func accentLinkButton() -> some View {
+        buttonStyle(.borderless).tint(AccentStyle.text).foregroundStyle(AccentStyle.text)
+    }
+
+    /// Applies Settings > Appearance; attach once per window root.
+    func interfaceAppearance() -> some View { modifier(InterfaceAppearanceModifier()) }
+
+    /// Extension roots (AutoFill provider, Safari popover): the app's choices from the App
+    /// Group, read when the view is made and again whenever `trigger` changes.
+    func sharedInterfaceAppearance<Trigger: Equatable>(reloadingOn trigger: Trigger) -> some View {
+        modifier(SharedInterfaceAppearanceModifier(trigger: trigger))
+    }
+}
+
+extension InterfaceAppearance {
+    /// Applies the published choices to this process and returns the light or dark choice.
+    @discardableResult
+    static func loadShared(from store: UserDefaults? = SharedPreferences.store) -> ColorScheme? {
+        let choices = sharedChoices(in: store)
+        shared.update(choices.values)
+        return choices.colorScheme
+    }
+}
+
+struct SharedInterfaceAppearanceModifier<Trigger: Equatable>: ViewModifier {
+    let trigger: Trigger
+    // Read before the first frame, so the popover opens at the right size.
+    @State private var colorScheme: ColorScheme? = InterfaceAppearance.loadShared()
+
+    func body(content: Content) -> some View {
+        content
+            .interfaceAppearance()
+            .preferredColorScheme(colorScheme)
+            .onChange(of: trigger) { colorScheme = InterfaceAppearance.loadShared() }
+    }
 }

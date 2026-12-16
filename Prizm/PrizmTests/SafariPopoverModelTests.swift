@@ -1,0 +1,247 @@
+import XCTest
+@testable import Prizm
+
+/// A page with a login form, answering like prizm-page.js would; nothing touches Safari.
+@MainActor
+private final class FakePage: SafariFrameChannel {
+    var info: SafariPageInfo? = SafariPageInfo(url: URL(string: "https://shop.test/login")!, isPrivate: false, isActive: true)
+    var snapshotTimesOut = false
+    /// Runs while a snapshot request is outstanding (the popover may close meanwhile).
+    var onSnapshot: (@MainActor () -> Void)?
+    private(set) var snapshots = 0
+    private(set) var fills: [[String: SafariJSON]] = []
+    let tab = SafariTabID(rawValue: 7)
+
+    func activeTab() async -> SafariTabID? { tab }
+    func tabs(in window: SafariWindowID) async -> [SafariTabID] { [tab] }
+    func windows() async -> [SafariWindowID] { [SafariWindowID(rawValue: 1)] }
+    func window(of tab: SafariTabID) async -> SafariWindowID? { SafariWindowID(rawValue: 1) }
+    func info(of tab: SafariTabID) async -> SafariPageInfo? { info }
+    func events() -> AsyncStream<SafariPageEvent> { AsyncStream { $0.finish() } }
+
+    func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
+              expectedOrigin: String?, timeout: Duration) async throws -> [String: SafariJSON] {
+        switch name {
+        case SafariPageMessage.snapshot:
+            if snapshotTimesOut { throw SafariPageChannelError.timeout }
+            snapshots += 1
+            onSnapshot?()
+            return ["snapshot": Self.loginSnapshot(origin: info?.origin ?? "")]
+        case SafariPageMessage.fill:
+            fills.append(payload)
+            return ["status": .string("ok")]
+        default:
+            throw SafariPageChannelError.malformedReply
+        }
+    }
+    func broadcast(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
+                   expectedOrigin: String, window: Duration, expected: Int) async throws -> [[String: SafariJSON]] { [] }
+    func sendToDocument(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
+                        expectedOrigin: String, timeout: Duration) async throws -> [String: SafariJSON] {
+        throw SafariPageChannelError.noPage
+    }
+
+    static func loginSnapshot(origin: String) -> SafariJSON {
+        func field(_ element: Int, _ type: String, _ autocomplete: String) -> SafariJSON {
+            let rect: SafariJSON = .object(["x": .number(20), "y": .number(Double(20 + element * 40)), "width": .number(200), "height": .number(24)])
+            return .object(["element": .number(Double(element)), "tag": .string("input"), "type": .string(type),
+                            "autocomplete": .string(autocomplete), "form": .number(0), "disabled": .bool(false), "readOnly": .bool(false),
+                            "rect": rect,
+                            "visibility": .object(["rendered": .bool(true), "hiddenByStyle": .bool(false), "opacity": .number(1),
+                                                   "visibleRect": rect, "clipped": .bool(false), "sampledPoints": .number(9), "ownPoints": .number(9)])])
+        }
+        return .object(["document": .string("0123456789abcdef"), "sequence": .number(1), "scriptOrigin": .string(origin), "isTop": .bool(true),
+                        "viewport": .object(["x": .number(0), "y": .number(0), "width": .number(1000), "height": .number(800)]),
+                        "formCount": .number(1), "fields": .array([field(0, "text", "username"), field(1, "password", "current-password")])])
+    }
+}
+
+/// Stands in for Prizm's socket: answers summaries and fills, records every request.
+private final class FakeApp: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [[String: Any]] = []
+    var failure: SafariFillError?
+    var rows: [[String: Any]] = [["id": "a", "title": "Shop", "requestID": "r1"]]
+
+    var actions: [String] { lock.withLock { log.compactMap { $0["action"] as? String } } }
+    var requestIDs: [String] { lock.withLock { log.compactMap { $0["requestID"] as? String } } }
+    var privateFlags: [Bool] { lock.withLock { log.compactMap { $0["privateWindow"] as? Bool } } }
+    private var listings = 0
+
+    var client: SafariAppClient {
+        var client = SafariAppClient()
+        client.transport = { [self] data in
+            let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            let (failure, rows, listing): (SafariFillError?, [[String: Any]], Int) = lock.withLock {
+                log.append(request)
+                if request["action"] as? String == "summaries" { listings += 1 }
+                return (self.failure, self.rows, listings)
+            }
+            if let failure { throw failure }
+            // Every listing hands out new one-use grants, as the app does.
+            let granted = rows.map { row in row.merging(["requestID": "grant-\(listing)"]) { _, new in new } }
+            let reply: [String: Any] = request["action"] as? String == "fill"
+                ? ["version": 1, "status": "ok", "fields": ["username": "ann", "current-password": "pw"]]
+                : ["version": 1, "status": "ok", "items": granted]
+            return try JSONSerialization.data(withJSONObject: reply)
+        }
+        return client
+    }
+}
+
+@MainActor
+final class SafariPopoverModelTests: XCTestCase {
+    private var page: FakePage!
+    private var app: FakeApp!
+    private var used: [String] = []
+    private var clock = ContinuousClock.now
+
+    private func makeModel() -> SafariPopoverModel {
+        page = page ?? FakePage()
+        app = app ?? FakeApp()
+        return SafariPopoverModel(.init(channel: page, app: app.client, recordUse: { [weak self] in self?.used.append($0) },
+                                        defaults: AppDefaults.ephemeral(), retryInterval: .seconds(3600), retryLimit: .zero,
+                                        now: { [unowned self] in self.clock }))
+    }
+
+    func testNoAccessWhenSafariHidesThePage() async {
+        page = FakePage()
+        page.info = nil
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .noAccess)
+        model.close()
+    }
+
+    func testPageOpenedBeforeAccessNeedsReload() async {
+        page = FakePage()
+        page.snapshotTimesOut = true
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .needsReload)
+    }
+
+    func testAppNotRunning() async {
+        app = FakeApp()
+        app.failure = .unavailable
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .notRunning)
+        model.close()
+    }
+
+    func testSiblingSubdomainLoginIsListedButNotPreselected() async {
+        app = FakeApp()
+        app.rows = [["id": "s", "title": "Mail", "requestID": "r1", "host": "mail.shop.test", "sibling": true, "favorite": true],
+                    ["id": "e", "title": "Shop", "requestID": "r2"]]
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.rows.map(\.id), ["s", "e"])
+        XCTAssertEqual(model.rows.first?.savedHost, "mail.shop.test")
+        XCTAssertEqual(model.rows.first?.favorite, true)
+        XCTAssertNil(model.preselected)
+    }
+
+    func testChoosingALoginFillsThePlanAndRecordsUse() async throws {
+        let model = makeModel()
+        await model.refresh()
+        let row = try XCTUnwrap(model.rows.first)
+        await model.choose(row)
+        XCTAssertEqual(app.actions, ["summaries", "fill"])
+        let assignments = page.fills.first?["assignments"]?.array?.compactMap(\.object) ?? []
+        XCTAssertEqual(assignments.compactMap { $0["value"]?.string }, ["ann", "pw"])
+        XCTAssertEqual(used, ["a"])
+        // A listed row is a one-use grant.
+        await model.choose(row)
+        XCTAssertEqual(app.actions.count, 2)
+    }
+
+    func testPrivateWindowLeavesNoUsageTrace() async throws {
+        page = FakePage()
+        page.info = SafariPageInfo(url: URL(string: "https://shop.test/")!, isPrivate: true, isActive: true)
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertTrue(model.isPrivate)
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(page.fills.count, 1)
+        XCTAssertTrue(used.isEmpty)
+    }
+
+    func testLoginsAreNotFilledOverHTTP() async {
+        page = FakePage()
+        page.info = SafariPageInfo(url: URL(string: "http://shop.test/")!, isPrivate: false, isActive: true)
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(model.notice?.isError, true)
+    }
+
+    // MARK: - Review fixes
+
+    func testClosingWhileFillingDropsTheValuesUnwritten() async throws {
+        let model = makeModel()
+        await model.refresh()
+        let row = try XCTUnwrap(model.rows.first)
+        // Past the snapshot reuse window (but inside the grant's): the fill reads the page
+        // again, and the popover closes while it does.
+        clock = clock + .seconds(12)
+        page.onSnapshot = { model.close() }
+        await model.choose(row)
+        XCTAssertEqual(app.actions, ["summaries", "fill"])
+        XCTAssertTrue(page.fills.isEmpty, "Nothing is written after the popover closed")
+        XCTAssertTrue(used.isEmpty)
+        XCTAssertFalse(model.busy)
+    }
+
+    func testLateListingDoesNotRepopulateAClosedPopover() async {
+        page = FakePage()
+        let model = makeModel()
+        page.onSnapshot = { model.close() }
+        await model.refresh()
+        XCTAssertTrue(model.rows.isEmpty, "The list that answered after closing is dropped")
+        XCTAssertEqual(model.phase, .loading)
+    }
+
+    func testOldRowsRenewTheirGrantBeforeFilling() async throws {
+        let model = makeModel()
+        await model.refresh()
+        let row = try XCTUnwrap(model.rows.first)
+        XCTAssertEqual(row.requestID, "grant-1")
+        clock = clock + .seconds(30)
+        await model.choose(row)
+        XCTAssertEqual(app.actions, ["summaries", "summaries", "fill"])
+        XCTAssertEqual(app.requestIDs, ["grant-2"], "The fill uses the renewed grant")
+        XCTAssertEqual(page.fills.count, 1)
+    }
+
+    func testRequestsSayWhenTheWindowIsPrivate() async {
+        page = FakePage()
+        page.info = SafariPageInfo(url: URL(string: "https://shop.test/")!, isPrivate: true, isActive: true)
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertEqual(app.privateFlags, [true])
+    }
+
+    func testListingDoesNotWaitForThePageSnapshot() async throws {
+        // The app's list and the snapshot run together: one summaries request, one snapshot.
+        let model = makeModel()
+        await model.open()
+        XCTAssertEqual(app.actions, ["summaries"])
+        XCTAssertEqual(page.snapshots, 1, "The snapshot taken while listing is reused for the fill")
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(page.snapshots, 1)
+        XCTAssertEqual(page.fills.count, 1)
+    }
+
+    func testBridgeFailureIsNamed() async {
+        app = FakeApp()
+        app.failure = .unavailable
+        page = FakePage()
+        let model = SafariPopoverModel(.init(channel: page, app: app.client, defaults: AppDefaults.ephemeral(),
+                                             retryInterval: .seconds(3600), retryLimit: .zero, bridgeProblem: { true }))
+        await model.refresh()
+        XCTAssertEqual(model.phase, .bridgeFailed)
+        model.close()
+    }
+}

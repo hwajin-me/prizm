@@ -4,21 +4,30 @@ import os.log
 
 // MARK: - AttachmentTempFileManager
 
-/// Tracks temporary files written during attachment "Open" and cleans them up.
+/// Tracks the plaintext files written to open or preview attachments and removes them.
 ///
 /// Placed in the App layer because it imports `AppKit` (`NSApplication`) per the
 /// Clean Architecture constraint in CLAUDE.md (§II). `AttachmentRowViewModel` in the
 /// Presentation layer depends on the `TempFileManaging` protocol, never this concrete type.
 ///
-/// Cleanup strategy:
-/// - Each registered file has a 30-second deletion deadline.
-/// - `cleanup()` is called on every foreground transition (via `NSApplication.didBecomeActiveNotification`)
-///   and by a scheduled Task inside `AttachmentRowViewModel` 30 s after registration.
-/// - On cleanup, the file is overwritten with zeros then deleted (Constitution §III).
+/// - Security goal: limit how long decrypted attachments exist on disk.
+/// - Removal points:
+///   - Quick Look preview closes → `remove(url:)`.
+///   - Vault locks (`.vaultDidLock`) or the app quits → `removeAll()`.
+///   - Next launch → `init` purges the private folder, covering crashes and force quits.
+/// - What is NOT done: files opened in another app are not removed on a timer, because the
+///   other app may still be reading them (large PDFs and media are read lazily). They live
+///   until lock, quit or the next launch.
+/// - Each file is unlinked at once (so removal on preview close, lock and quit always
+///   completes without blocking the caller) and then overwritten with zeros on a background
+///   queue through a descriptor opened before the unlink. If the app exits first, the
+///   overwrite is skipped. Overwriting reduces, but cannot guarantee removal of, plaintext on
+///   APFS (copy-on-write may keep old blocks); FileVault is the real protection at rest.
 ///
-/// Thread safety: `entries` is protected by a `Lock` because `register` and `cleanup`
-/// may be called from background Tasks or notification callbacks.
-final class AttachmentTempFileManager: TempFileManaging, @unchecked Sendable {
+/// Thread safety: state is guarded by `lock`; notification callbacks may arrive on any thread.
+nonisolated final class AttachmentTempFileManager: TempFileManaging, @unchecked Sendable {
+
+    static let folderName = "PrizmOpenedAttachments"
 
     // MARK: - Types
 
@@ -29,89 +38,154 @@ final class AttachmentTempFileManager: TempFileManaging, @unchecked Sendable {
 
     // MARK: - State
 
+    /// Private folder inside the sandbox temporary directory; one random subfolder per file.
+    let directory: URL
+    /// Transfer scratch space purged together with this folder; tests pass their own.
+    private let transferScratch: TransferScratch
     private var entries: [Entry] = []
     private let lock = NSLock()
+    private var observers: [NSObjectProtocol] = []
 
     private let logger = Logger(subsystem: "com.prizm", category: "attachments")
 
     // MARK: - Init
 
-    init() {
-        // Register for foreground notification to trigger cleanup whenever the app
-        // comes to the front — catches the common case where the user switches back
-        // to Prizm after opening an attachment in another app.
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(appDidBecomeActive),
-            name: NSApplication.didBecomeActiveNotification,
-            object: nil
-        )
+    /// - Parameters:
+    ///   - directory: Folder for plaintext copies. Tests pass a temporary folder.
+    ///   - observeLifecycle: Registers for vault lock and app termination. Tests pass `false`.
+    init(directory: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(AttachmentTempFileManager.folderName, isDirectory: true),
+         observeLifecycle: Bool = true,
+         transferScratch: TransferScratch = .standard) {
+        self.directory = directory
+        self.transferScratch = transferScratch
+        purgeLeftovers()
+        guard observeLifecycle else { return }
+        let center = NotificationCenter.default
+        // Transfer scratch files (encrypted blobs and decrypted files not yet handed over)
+        // follow the same lifetime: launch, lock and quit remove them.
+        purgeTransferScratch()
+        observers.append(center.addObserver(forName: .vaultDidLock, object: nil, queue: nil) { [weak self] _ in
+            self?.removeAll()
+            self?.purgeTransferScratch()
+        })
+        observers.append(center.addObserver(forName: NSApplication.willTerminateNotification,
+                                            object: nil, queue: nil) { [weak self] _ in
+            self?.removeAll()
+            self?.purgeTransferScratch()
+        })
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     // MARK: - TempFileManaging
 
-    /// Records `url` with a 30-second deletion deadline.
-    func register(url: URL) {
-        register(url: url, deleteAfter: Date().addingTimeInterval(30))
+    func makeFile(named fileName: String, data: Data) async throws -> URL {
+        let url = try await TempFileWriter.write(data, named: fileName, in: directory)
+        register(url: url)
+        return url
     }
 
-    /// Records `url` with a custom deletion deadline.
-    ///
-    /// Exposed for testing — allows tests to register a file with a deadline in the past
-    /// without sleeping 30 seconds (Constitution §VI, YAGNI: no separate Clock injection).
+    /// Moves a decrypted scratch file in (no copy, no read into memory) and tracks it.
+    func adopt(_ file: DecryptedFile, named fileName: String) async throws -> URL {
+        let url = try await TempFileWriter.move(file.url, named: fileName, into: directory)
+        register(url: url)
+        return url
+    }
+
+    /// Tracks `url` until it is removed explicitly, on lock, on quit or at the next launch.
+    func register(url: URL) {
+        register(url: url, deleteAfter: .distantFuture)
+    }
+
+    /// Tracks `url` with a deadline for `cleanup()`. Exposed for tests.
     func register(url: URL, deleteAfter: Date) {
         lock.lock()
         entries.append(Entry(url: url, deleteAfter: deleteAfter))
         lock.unlock()
-        logger.debug("tempFile registered: \(url.lastPathComponent, privacy: .public)")
+        logger.debug("tempFile registered")
+    }
+
+    func remove(url: URL) {
+        lock.lock()
+        let matching = entries.filter { $0.url == url }
+        entries.removeAll { $0.url == url }
+        lock.unlock()
+        for entry in matching { Self.zeroAndDelete(entry.url, privateRoot: directory) }
+    }
+
+    func removeAll() {
+        lock.lock()
+        let all = entries
+        entries.removeAll()
+        lock.unlock()
+        for entry in all { Self.zeroAndDelete(entry.url, privateRoot: directory) }
+        if !all.isEmpty { logger.info("tempFile removed \(all.count, privacy: .public) files") }
     }
 
     /// Zeroes and deletes all entries whose deadline has passed.
     func cleanup() {
         let now = Date()
-        var expired: [Entry] = []
-
         lock.lock()
-        entries = entries.filter { entry in
-            if entry.deleteAfter <= now {
-                expired.append(entry)
-                return false
-            }
-            return true
-        }
+        let expired = entries.filter { $0.deleteAfter <= now }
+        entries.removeAll { $0.deleteAfter <= now }
         lock.unlock()
-
-        for entry in expired {
-            zeroAndDelete(entry.url)
-        }
+        for entry in expired { Self.zeroAndDelete(entry.url, privateRoot: directory) }
     }
 
     // MARK: - Private
 
-    /// Overwrites the file at `url` with zeros then deletes it.
-    ///
-    /// - Security goal: reduces (but does not guarantee elimination of) plaintext attachment data on disk (APFS copy-on-write may retain original blocks; FileVault is recommended)
-    ///   after the open action completes (Constitution §III).
-    private func zeroAndDelete(_ url: URL) {
-        do {
-            // Overwrite with zero bytes of the same size.
-            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
-                let zeros = Data(repeating: 0, count: size)
-                try zeros.write(to: url)
+    /// Only with `observeLifecycle`; tests pass their own scratch root.
+    private func purgeTransferScratch() {
+        let failures = transferScratch.purgeAll()
+        if failures > 0 { logger.error("transfer scratch: \(failures, privacy: .public) entries could not be removed") }
+    }
+
+    /// Removes whatever an earlier run left behind (crash, force quit, power loss).
+    private func purgeLeftovers() {
+        let manager = FileManager.default
+        guard let leftovers = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return   // No folder yet: nothing was left behind.
+        }
+        for item in leftovers {
+            do {
+                if (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    if let files = manager.enumerator(at: item, includingPropertiesForKeys: nil) {
+                        for case let file as URL in files where !file.hasDirectoryPath {
+                            try TransferScratch.overwriteAndDelete(file, onScrubFailure: Self.reportScrubFailure)
+                        }
+                    }
+                    if manager.fileExists(atPath: item.path) { try manager.removeItem(at: item) }
+                } else {
+                    try TransferScratch.overwriteAndDelete(item, onScrubFailure: Self.reportScrubFailure)
+                }
+            } catch {
+                logger.error("tempFile leftover removal failed")
             }
-            try FileManager.default.removeItem(at: url)
-            logger.debug("tempFile zeroed and deleted: \(url.lastPathComponent, privacy: .public)")
+        }
+        if !leftovers.isEmpty { logger.info("tempFile purged \(leftovers.count, privacy: .public) leftovers") }
+    }
+
+    /// Unlinks the file and its private subfolder at once, so Quick Look, other apps and lock
+    /// lose the path immediately; the zero overwrite follows on a background queue
+    /// (`TransferScratch.overwriteAndDelete`). Never blocks the calling (often main) thread.
+    private static func zeroAndDelete(_ url: URL, privateRoot: URL) {
+        do {
+            try TransferScratch.overwriteAndDelete(url, onScrubFailure: reportScrubFailure)
+            let folder = url.deletingLastPathComponent()
+            if folder.deletingLastPathComponent().standardizedFileURL == privateRoot.standardizedFileURL,
+               FileManager.default.fileExists(atPath: folder.path) {
+                try FileManager.default.removeItem(at: folder)
+            }
         } catch {
-            // Best-effort: if we can't zero or delete, log and continue.
-            logger.error("tempFile cleanup failed: \(error.localizedDescription, privacy: .public)")
+            // The next lock, quit or launch purges the private folder again.
+            Logger(subsystem: "com.prizm", category: "attachments").error("tempFile cleanup failed")
         }
     }
 
-    @objc private func appDidBecomeActive() {
-        cleanup()
+    private static let reportScrubFailure: @Sendable (Error) -> Void = { _ in
+        Logger(subsystem: "com.prizm", category: "attachments").error("tempFile background overwrite failed")
     }
 }

@@ -1,13 +1,30 @@
 cask "prizm" do
-  version "1.5.1"
-  sha256 :no_check
+  version "1.0.0"
+  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
-  url "https://github.com/b0x42/prizm/releases/download/v#{version}/Prizm-v#{version}.dmg"
+  url "https://github.com/hwajin-me/prizm/releases/download/v#{version}/Prizm-#{version}.zip"
   name "Prizm"
-  desc "Native macOS client for Vaultwarden and self-hosted Bitwarden"
-  homepage "https://github.com/b0x42/prizm"
+  desc "Native client for Vaultwarden and self-hosted Bitwarden"
+  homepage "https://github.com/hwajin-me/prizm"
 
-  depends_on macos: ">= :tahoe"
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on macos: :tahoe
 
   app "Prizm.app"
+
+  uninstall quit: "us.myong.prizm"
+
+  zap trash: [
+    "~/Library/Application Scripts/us.myong.prizm",
+    "~/Library/Application Scripts/us.myong.prizm.credential-provider",
+    "~/Library/Application Scripts/us.myong.prizm.safari",
+    "~/Library/Containers/us.myong.prizm",
+    "~/Library/Containers/us.myong.prizm.credential-provider",
+    "~/Library/Containers/us.myong.prizm.safari",
+    "~/Library/Group Containers/group.us.myong.prizm",
+  ]
 end

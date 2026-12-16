@@ -13,19 +13,23 @@ struct SecureNoteDetailView: View {
     let onCopy:     (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Group {
 
+                if let template = item.template {
+                    TemplateDetailSection(template: template, fields: secureNote.customFields, itemID: item.id, onCopy: onCopy)
+                }
                 if let notes = secureNote.notes, !notes.isEmpty {
-                    DetailSectionCard("Note") {
-                        FieldRowView(label: "", value: notes, itemId: item.id, isMultiLine: true, onCopy: onCopy)
+                    NativeDetailSection("Note") {
+                        FieldRowView(label: "Note", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }
 
-                if !secureNote.customFields.isEmpty {
-                    DetailSectionCard("Custom Fields") {
+                if !CustomFieldsSection.visibleFields(secureNote.customFields).isEmpty {
+                    NativeDetailSection("Custom Fields") {
                         CustomFieldsSection(
                             fields: secureNote.customFields,
                             itemId: item.id,
+                            content: item.content,
                             onCopy: onCopy
                         )
                     }

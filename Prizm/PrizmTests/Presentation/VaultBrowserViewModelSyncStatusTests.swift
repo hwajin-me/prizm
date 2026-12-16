@@ -15,13 +15,13 @@ final class VaultBrowserViewModelSyncStatusTests: XCTestCase {
         sut = makeViewModel()
     }
 
-    private func makeViewModel(storedDate: Date? = nil) -> VaultBrowserViewModel {
+    private func makeViewModel(storedDate: Date? = nil, search: (any SearchVaultUseCase)? = nil) -> VaultBrowserViewModel {
         let repo    = MockSyncTimestampRepository(storedDate: storedDate)
         syncRepo    = repo
         let useCase = GetLastSyncDateUseCaseImpl(repository: repo)
         return VaultBrowserViewModel(
             vault:           vault,
-            search:          SearchVaultUseCaseImpl(vault: vault),
+            search:          search ?? RepositorySearchVaultUseCase(vault: vault),
             delete:          StubVaultDeleteUseCase(),
             permanentDelete: StubVaultPermanentDeleteUseCase(),
             restore:         StubVaultRestoreUseCase(),
@@ -35,6 +35,178 @@ final class VaultBrowserViewModelSyncStatusTests: XCTestCase {
             syncTimestamp:    repo,
             getLastSyncDate:  useCase
         )
+    }
+
+    func testOfflineTransitionPreservesCreateDraft() async {
+        sut.createItemType = .login
+        vault.offlineReadOnly = true
+        await sut.refreshAccessMode()
+        XCTAssertEqual(sut.createItemType, .login)
+        XCTAssertTrue(sut.isReadOnly)
+    }
+
+    func testLockIgnoresLateSuccessfulSync() async {
+        var continuation: CheckedContinuation<SyncResult, Never>?
+        sut.syncAction = { await withCheckedContinuation { continuation = $0 } }
+        let running = Task { await self.sut.syncNow() }
+        while continuation == nil { await Task.yield() }
+        sut.cancelSync()
+        continuation?.resume(returning: SyncResult(syncedAt: .now, totalCiphers: 0, failedDecryptionCount: 0))
+        await running.value
+        XCTAssertNil(sut.lastSyncedAt)
+        XCTAssertNil(sut.syncErrorMessage)
+        XCTAssertFalse(sut.isSyncing)
+    }
+
+    /// Audit M5 / connection loss: a populated vault goes offline read-only without an
+    /// error banner, and the next sync brings it back online.
+    func testConnectionFailureShowsOfflineStateAndRetryRecovers() async {
+        sut.syncAction = { throw SyncError.networkUnavailable }
+        let failed = await sut.syncNow()
+        XCTAssertFalse(failed)
+        XCTAssertNil(sut.syncErrorMessage, "Offline is a state, not an error")
+        XCTAssertEqual(sut.accessMode, .offlineReadOnly)
+        XCTAssertTrue(sut.isReadOnly)
+
+        sut.syncAction = { SyncResult(syncedAt: .now, totalCiphers: 0, failedDecryptionCount: 0) }
+        let recovered = await sut.syncNow()
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(sut.accessMode, .online)
+        XCTAssertFalse(sut.isReadOnly)
+    }
+
+    func testServerFailureShowsErrorAndReadOnly() async {
+        sut.syncAction = { throw SyncError.decryptionFailed }
+        let succeeded = await sut.syncNow()
+        XCTAssertFalse(succeeded)
+        XCTAssertNotNil(sut.syncErrorMessage)
+        XCTAssertEqual(sut.accessMode, .offlineReadOnly)
+    }
+
+    /// Master password re-prompt: only a wrong password says "incorrect".
+    func testVerificationMessagesDistinguishCauses() {
+        XCTAssertEqual(VaultBrowserViewModel.verificationMessage(for: AuthError.invalidCredentials), "Incorrect master password.")
+        XCTAssertEqual(VaultBrowserViewModel.verificationMessage(for: AuthError.verificationRateLimited),
+                       AuthError.verificationRateLimited.errorDescription)
+        XCTAssertEqual(VaultBrowserViewModel.verificationMessage(for: AuthError.verificationUnavailable),
+                       AuthError.verificationUnavailable.errorDescription)
+        XCTAssertNotEqual(AuthError.verificationRateLimited.errorDescription, AuthError.verificationUnavailable.errorDescription)
+    }
+
+    func testCancellationDoesNotPresentSyncError() async {
+        sut.syncAction = { throw CancellationError() }
+        await sut.syncNow()
+        XCTAssertNil(sut.syncErrorMessage)
+    }
+
+    func testSyncCommandAllowsOfflineRecovery() async {
+        await sut.refreshAccessMode()
+        XCTAssertFalse(sut.canSync)
+        sut.syncAction = { SyncResult(syncedAt: .now, totalCiphers: 0, failedDecryptionCount: 0) }
+        XCTAssertTrue(sut.canSync)
+        vault.offlineReadOnly = true
+        await sut.refreshAccessMode()
+        XCTAssertTrue(sut.canSync)
+    }
+
+    func testReconnectRecordsServerTimestampAndIssueState() async {
+        vault.offlineReadOnly = true
+        await sut.refreshAccessMode()
+        let date = Date(timeIntervalSince1970: 1234)
+        let issue = PendingPasskeyIssue(id: UUID(), reason: "retry")
+        sut.syncAction = {
+            self.vault.offlineReadOnly = false
+            return SyncResult(pendingPasskeyIssues: [issue], pendingPasskeyRetry: true,
+                              syncedAt: date, totalCiphers: 3, failedDecryptionCount: 1)
+        }
+        await sut.syncNow()
+        XCTAssertFalse(sut.isReadOnly)
+        XCTAssertEqual(sut.lastSyncedAt, date)
+        XCTAssertEqual(sut.pendingPasskeyIssues, [issue])
+        XCTAssertTrue(sut.hasSyncIssues)
+        sut.discardSyncIssueAction = { _ in }
+        await sut.discardSyncIssue(issue.id)
+        XCTAssertTrue(sut.pendingPasskeyIssues.isEmpty)
+        sut.recordSyncResult(SyncResult(syncedAt: date, totalCiphers: 3, failedDecryptionCount: 0))
+        XCTAssertFalse(sut.hasSyncIssues)
+    }
+
+    func testSearchDebounceKeepsLatestQuery() async throws {
+        let search = BrowserSearchSpy()
+        sut = makeViewModel(search: search)
+        sut.searchQuery = "first"
+        sut.searchQuery = "latest"
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(search.queries.filter { !$0.isEmpty }, ["latest"])
+    }
+
+    func testCancelledSearchCannotOverwriteNewerResult() async throws {
+        let search = BrowserSearchSpy()
+        sut = makeViewModel(search: search)
+        sut.searchQuery = "slow"
+        try await Task.sleep(for: .milliseconds(250))
+        sut.searchQuery = "latest"
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(sut.displayedItems.map(\.id), ["latest"])
+    }
+
+    func testManualSyncUsesActionAndClearsProgressAfterFailure() async {
+        await sut.refreshAccessMode()
+        var calls = 0
+        sut.syncAction = {
+            calls += 1
+            XCTAssertTrue(self.sut.isSyncing)
+            XCTAssertFalse(self.sut.canSync)
+            throw NSError(domain: "Sync", code: 1)
+        }
+        await sut.syncNow()
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(sut.isSyncing)
+        XCTAssertNotNil(sut.syncErrorMessage)
+    }
+
+    func testAcceptedShareRefreshErrorClearsSelectionAndRequestsSync() async throws {
+        let item = VaultItem(id: "cipher", name: "Item", isFavorite: false,
+            isDeleted: false, creationDate: .now, revisionDate: .now,
+            content: .secureNote(SecureNoteContent(notes: "", customFields: [])))
+        sut.itemSelection = item
+        vault.sharedItemError = SharingError.sharedButRefreshNeeded(item.id)
+        do {
+            try await sut.shareItem(item, organizationId: "org", collectionIds: ["c"])
+            XCTFail("Refresh failure was hidden")
+        } catch { XCTAssertEqual(error as? SharingError, .sharedButRefreshNeeded(item.id)) }
+        XCTAssertNil(sut.itemSelection)
+        XCTAssertNil(sut.lastSyncedAt)
+        XCTAssertEqual(sut.syncErrorMessage, SharingError.sharedButRefreshNeeded(item.id).localizedDescription)
+    }
+
+    func testOfflineRefreshBlocksCreateEditAndDelete() async {
+        vault.offlineReadOnly = true
+        sut.refreshItems()
+        await sut.refreshAccessMode()
+        sut.triggerEdit()
+        XCTAssertEqual(sut.editTrigger, 0)
+        sut.createItemType = .login
+        XCTAssertNil(sut.createItemType)
+        await sut.performSoftDelete(id: "cipher")
+        XCTAssertEqual(sut.actionError, VaultAccessError.readOnly.localizedDescription)
+        sut.actionError = nil
+        await sut.performRestore(id: "cipher")
+        XCTAssertEqual(sut.actionError, VaultAccessError.readOnly.localizedDescription)
+        sut.actionError = nil
+        await sut.performPermanentDelete(id: "cipher")
+        XCTAssertEqual(sut.actionError, VaultAccessError.readOnly.localizedDescription)
+        sut.actionError = nil
+        sut.toggleFavorite(item: VaultItem(id: "cipher", name: "Item", isFavorite: false,
+            isDeleted: false, creationDate: Date(), revisionDate: Date(),
+            content: .secureNote(SecureNoteContent(notes: nil, customFields: []))))
+        XCTAssertEqual(sut.actionError, VaultAccessError.readOnly.localizedDescription)
+        vault.offlineReadOnly = false
+        await sut.refreshAccessMode()
+        sut.triggerEdit()
+        XCTAssertEqual(sut.editTrigger, 1)
+        sut.createItemType = .login
+        XCTAssertEqual(sut.createItemType, .login)
     }
 
     // MARK: - 1. lastSyncedAt is nil when repository has no stored date
@@ -122,4 +294,21 @@ private struct StubRenameCollection: RenameCollectionUseCase {
 }
 private struct StubDeleteCollection: DeleteCollectionUseCase {
     func execute(collectionId: String, organizationId: String) async throws {}
+}
+
+@MainActor
+private final class BrowserSearchSpy: SearchVaultUseCase {
+    var queries: [String] = []
+    func execute(query: String, in selection: SidebarSelection) async throws -> [VaultItem] {
+        queries.append(query)
+        if query == "slow" {
+            // Deliberately ignores cancellation, as a repository may do.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { continuation.resume() }
+            }
+        }
+        return [VaultItem(id: query, name: query, isFavorite: false, isDeleted: false,
+            creationDate: .now, revisionDate: .now,
+            content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))]
+    }
 }

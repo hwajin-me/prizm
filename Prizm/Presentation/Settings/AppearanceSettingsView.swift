@@ -1,0 +1,118 @@
+import SwiftUI
+
+/// Settings > Appearance: interface size, list density, light or dark, and accent theme.
+/// Every change applies at once to all windows (the preview below is the real design
+/// system), syncs to the user's other Macs and reaches the AutoFill and Safari popovers.
+struct AppearanceSettingsPane: View {
+    @ObservedObject var viewModel: SettingsSyncViewModel
+
+    private var values: InterfaceAppearance.Values { InterfaceAppearance.Values(settings: viewModel.settings) }
+
+    private func set(_ change: (inout InterfaceAppearance.Values) -> Void) {
+        var next = values
+        change(&next)
+        viewModel.edit { next.write(to: &$0) }
+    }
+
+    private var isDefault: Bool {
+        values == InterfaceAppearance.Values() && viewModel.settings.appearance == .system
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Interface size", selection: Binding(get: { values.size }, set: { size in set { $0.size = size } })) {
+                    ForEach(InterfaceSize.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("List density", selection: Binding(get: { values.density }, set: { density in set { $0.density = density } })) {
+                    ForEach(ListDensity.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                AppearancePreview()
+            } header: {
+                Text("Size")
+            } footer: {
+                Text("Text, spacing, controls and window sizes follow the interface size. View › Increase Size (⌘+), Decrease Size (⌘−) and Actual Size (⌘0) change it from any window.")
+            }
+
+            Section {
+                Picker("Appearance", selection: Binding(
+                    get: { viewModel.settings.appearance }, set: { value in viewModel.edit { $0.appearance = value } }
+                )) {
+                    Text("System").tag(NonSecretSettings.Appearance.system)
+                    Text("Light").tag(NonSecretSettings.Appearance.light)
+                    Text("Dark").tag(NonSecretSettings.Appearance.dark)
+                }
+                Picker("Accent", selection: Binding(get: { values.theme }, set: { theme in set { $0.theme = theme } })) {
+                    ForEach(AppTheme.allCases) { theme in
+                        HStack(spacing: Spacing.headerGap) {
+                            ThemeSwatch(theme: theme)
+                            Text(theme.title)
+                        }
+                        .tag(theme)
+                        .accessibilityLabel(theme.title)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+            } header: {
+                Text("Color")
+            } footer: {
+                Text("Every theme keeps text readable in light and dark mode and is stronger with Increase Contrast. Prizm also follows Reduce Transparency and Increase Contrast in System Settings › Accessibility.")
+            }
+
+            Section {
+                Button("Restore Defaults") {
+                    viewModel.edit {
+                        InterfaceAppearance.Values().write(to: &$0)
+                        $0.appearance = .system
+                    }
+                }
+                .disabled(isDefault)
+            }
+        }
+    }
+}
+
+/// A list row and a field drawn with the live tokens, so the effect of a choice is visible
+/// next to the control. Decorative and static: one element for VoiceOver.
+private struct AppearancePreview: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            HStack(spacing: Spacing.itemRowGap) {
+                SymbolTile(symbol: "key.fill", size: Spacing.itemRowIconSize)
+                VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                    Text("Example Bank").font(Typography.listTitle)
+                    Text("alex@example.com").font(Typography.listSubtitle).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: Spacing.small)
+                Image(systemName: "star.fill").imageScale(.small).foregroundStyle(AccentStyle.text)
+            }
+            .padding(.vertical, Spacing.listRowVertical)
+            .frame(minHeight: ControlMetrics.listRowMinHeight)
+            Divider()
+            HStack {
+                Text("Website").font(Typography.fieldValue)
+                Spacer()
+                Text("example.com").font(Typography.fieldValue.monospaced()).foregroundStyle(AccentStyle.text)
+            }
+            .padding(.vertical, Spacing.rowVertical)
+        }
+        .padding(.horizontal, Spacing.rowHorizontal)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Preview of a list row and a field at this size")
+    }
+}
+
+/// The theme's color for the current appearance; System shows the system accent.
+private struct ThemeSwatch: View {
+    let theme: AppTheme
+
+    var body: some View {
+        Circle()
+            .fill(theme.palette.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(Color.accentColor))
+            .frame(width: ControlMetrics.iconSmall, height: ControlMetrics.iconSmall)
+            .overlay(Circle().strokeBorder(.separator, lineWidth: ControlMetrics.cardBorderWidth))
+            .accessibilityHidden(true)
+    }
+}

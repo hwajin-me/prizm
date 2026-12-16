@@ -4,6 +4,24 @@ import XCTest
 @MainActor
 final class HighlightedTextTests: XCTestCase {
 
+    func testItemGrouping_ordersLettersBeforeFallbackAndPreservesRowOrder() {
+        let names = ["beta", "", "Alpha", "2FA", "apple", "Éclair", "!"]
+        let items = names.enumerated().map { index, name in
+            VaultItem(
+                id: String(index), name: name, isFavorite: false, isDeleted: false,
+                creationDate: .distantPast, revisionDate: .distantPast,
+                content: .secureNote(SecureNoteContent(notes: nil, customFields: []))
+            )
+        }
+        let sections = ItemListView.groupedSections(for: items)
+        XCTAssertEqual(sections.map(\.letter), ["A", "B", "É", "#"])
+        XCTAssertEqual(sections.map { $0.items.map(\.id) }, [["2", "4"], ["0"], ["5"], ["1", "3", "6"]])
+        XCTAssertTrue(ItemListView.groupedSections(for: []).isEmpty)
+        let filtered = ItemListView.groupedSections(for: [items[4]])
+        XCTAssertEqual(filtered.map(\.letter), ["A"])
+        XCTAssertEqual(filtered.first?.items.map(\.id), ["4"])
+    }
+
     // MARK: - Match applies bold
 
     func testHighlightedText_matchAppliesBold() {

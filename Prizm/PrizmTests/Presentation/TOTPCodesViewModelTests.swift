@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import Prizm
 
@@ -60,6 +61,42 @@ final class TOTPCodesViewModelTests: XCTestCase {
         XCTAssertEqual(sut.states["b"], .unavailable)
     }
 
+    func test_refreshWithinStep_reusesCodeWithoutRepublishingCountdown() async {
+        let items = [login(id: "a", totp: "good")]
+        await sut.refreshNow(items: items)
+        clock.now = Date(timeIntervalSince1970: 3_001)
+        await sut.refreshNow(items: items)
+        XCTAssertEqual(useCase.callCount, 1)
+        XCTAssertEqual(sut.states["a"], .code(TOTPCode(digits: "000100", period: 30, secondsRemaining: 30)))
+    }
+
+    func testCountdownDoesNotPublishWholeList() async {
+        var emissions = 0
+        let observation = sut.$states.dropFirst().sink { _ in emissions += 1 }
+        defer { observation.cancel() }
+        let items = [login(id: "a", totp: "good")]
+        await sut.refreshNow(items: items)
+        clock.now = Date(timeIntervalSince1970: 3_001)
+        await sut.refreshNow(items: items)
+        XCTAssertEqual(emissions, 1)
+        clock.now = Date(timeIntervalSince1970: 3_030)
+        await sut.refreshNow(items: items)
+        XCTAssertEqual(emissions, 2)
+    }
+
+    func test_seedChangeWithinStep_regeneratesCode() async {
+        await sut.refreshNow(items: [login(id: "a", totp: "first")])
+        await sut.refreshNow(items: [login(id: "a", totp: "second")])
+        XCTAssertEqual(useCase.callCount, 2)
+    }
+
+    func test_lockClearsCodesWithoutViewLifecycleCallback() async {
+        await sut.refreshNow(items: [login(id: "a", totp: "good")])
+        NotificationCenter.default.post(name: .vaultDidLock, object: nil)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(sut.states.isEmpty)
+    }
+
     func test_refresh_skipsItemsWithoutSeed() async {
         await sut.refreshNow(items: [login(id: "a", totp: nil), login(id: "b", totp: "  ")])
         XCTAssertNil(sut.states["a"])
@@ -97,6 +134,28 @@ final class TOTPCodesViewModelTests: XCTestCase {
         sut.start(items: items)
         await sut.waitForFirstPass()
         XCTAssertEqual(sut.states["a"], .code(TOTPCode(digits: "000103", period: 30, secondsRemaining: 25)))
+    }
+
+    func test_visibleAfterStop_reloadsSameStep() async {
+        let items = [login(id: "a", totp: "good")]
+        sut.start(items: items)
+        await sut.waitForFirstPass()
+        sut.setVisible(false, items: items)
+        XCTAssertTrue(sut.states.isEmpty)
+        sut.setVisible(true, items: items)
+        await sut.waitForFirstPass()
+        XCTAssertNotNil(sut.states["a"])
+        XCTAssertEqual(useCase.callCount, 2, "Stop must clear the seed/code cache")
+    }
+
+    func test_startStopStart_sameItemReloads() async {
+        let items = [login(id: "a", totp: "good")]
+        sut.start(items: items)
+        await sut.waitForFirstPass()
+        sut.stop()
+        sut.start(items: items)
+        await sut.waitForFirstPass()
+        XCTAssertNotNil(sut.states["a"])
     }
 
     func test_copyValue_returnsCodeWithoutSpaces_orNil() async {

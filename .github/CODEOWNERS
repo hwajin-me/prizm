@@ -1,10 +1,10 @@
 # Default owner for everything
-* @b0x42
+* @hwajin-me
 
 # Crypto and keychain — security-critical, mandatory review
-Prizm/Data/Crypto/ @b0x42
-Prizm/Data/Keychain/ @b0x42
+Prizm/Data/Crypto/ @hwajin-me
+Prizm/Data/Keychain/ @hwajin-me
 
 # Architecture contracts
-CONSTITUTION.md @b0x42
-SECURITY.md @b0x42
+CONSTITUTION.md @hwajin-me
+SECURITY.md @hwajin-me

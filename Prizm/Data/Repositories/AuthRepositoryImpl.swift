@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import os.log
@@ -28,11 +29,21 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     private let crypto:     any PrizmCryptoService
     private let keychain:   any KeychainService
     private let biometricKeychain: any BiometricKeychainService
+    private let offlineCache: EncryptedVaultCache?
+    private let itemHistory: (any ItemHistoryRepository)?
+    private let credentialIdentities: CredentialIdentitySync?
 
     private let logger = Logger(subsystem: "com.prizm", category: "AuthRepository")
 
     // MARK: - Server configuration
 
+    /// Purges decrypted stores and both key caches before any AutoFill I/O.
+    var onVaultLocked: (@MainActor () async -> Void)?
+    var onAccountChanged: (@MainActor @Sendable () -> Void)?
+    /// Asks the user to accept a weaker security parameter (set by AppContainer; nil = refuse).
+    var confirmSecurityChange: (@MainActor (SecurityConfirmation) async -> Bool)?
+    /// Shows a non-blocking security warning (set by AppContainer).
+    var showSecurityWarning: (@MainActor (String) -> Void)?
     private(set) var serverEnvironment: ServerEnvironment?
 
     // MARK: - Pending 2FA state
@@ -48,6 +59,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         let deviceId:      String
     }
     private var pendingTwoFactor: PendingTwoFactor?
+    private var loadedUserId: String?
+    private var unlockGeneration: UInt64 = 0
 
     // MARK: - Init
 
@@ -55,12 +68,18 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         apiClient: any PrizmAPIClientProtocol,
         crypto:    any PrizmCryptoService,
         keychain:  any KeychainService,
-        biometricKeychain: any BiometricKeychainService
+        biometricKeychain: any BiometricKeychainService,
+        offlineCache: EncryptedVaultCache? = nil,
+        itemHistory: (any ItemHistoryRepository)? = nil,
+        credentialIdentities: CredentialIdentitySync? = nil
     ) {
         self.apiClient = apiClient
         self.crypto    = crypto
         self.keychain  = keychain
         self.biometricKeychain = biometricKeychain
+        self.offlineCache = offlineCache
+        self.itemHistory = itemHistory
+        self.credentialIdentities = credentialIdentities
     }
 
     // MARK: - Server configuration
@@ -79,6 +98,12 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     }
 
     func setServerEnvironment(_ environment: ServerEnvironment) async throws {
+        if let stored = storedAccount(), stored.serverEnvironment != environment {
+            LoginUsage.clear()
+            SyncTimestampRepositoryImpl.clearAll()
+            try await offlineCache?.wipe()
+            try await itemHistory?.clearAll()
+        }
         serverEnvironment = environment
         await apiClient.setBaseURL(environment.base)
     }
@@ -98,6 +123,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         if DebugConfig.isEnabled {
             logger.debug("[debug] KDF params → type=\(String(describing: kdfParams.type), privacy: .public) iterations=\(kdfParams.iterations, privacy: .public) memory=\(kdfParams.memory.map(String.init) ?? "nil", privacy: .public) parallelism=\(kdfParams.parallelism.map(String.init) ?? "nil", privacy: .public)")
         }
+        // Before anything is derived from the password (and sent as the login hash).
+        try await acceptKdf(kdfParams, email: email, environment: env)
 
         // Step 2: Derive master key locally — never sent to server.
         // `masterPassword` is `Data` so we can zero it after the KDF call (Constitution §III).
@@ -187,8 +214,10 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         let account = try await finalizeSession(
             tokenResp:    tokenResp,
             stretched:    stretched,
+            kdfParams:    kdfParams,
             environment:  env
         )
+        rememberKdf(kdfParams, email: email, environment: env)
         logger.info("Login succeeded")
         return .success(account)
     }
@@ -226,14 +255,79 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
 
         pendingTwoFactor = nil
         logger.info("TOTP accepted")
-        return try await finalizeSession(
+        let account = try await finalizeSession(
             tokenResp:   tokenResp,
             stretched:   pending.stretchedKeys,
+            kdfParams:   pending.kdfParams,
             environment: env
         )
+        rememberKdf(pending.kdfParams, email: pending.email, environment: env)
+        return account
     }
 
-    // MARK: - Unlock
+    // MARK: - KDF downgrade protection
+
+    /// Keychain name of the last accepted KDF parameters for one account on one server.
+    /// Hashed so the item name carries neither the email nor the server address.
+    static func kdfPinKey(email: String, environment: ServerEnvironment) -> String {
+        let identity = environment.base.absoluteString.lowercased() + "\n"
+            + email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "bw.macos:kdfAccepted:" + digest
+    }
+
+    /// - Security goal: the prelogin KDF parameters are unauthenticated. Below Bitwarden's
+    ///   minimums nothing is derived (`KdfPolicy`); weaker than what this Mac last accepted
+    ///   for the account needs the user's explicit confirmation (an attacker-run server
+    ///   would otherwise get a cheaper hash to brute-force). Below the recommended PBKDF2
+    ///   cost the user is warned but not blocked. First use is trusted.
+    private func acceptKdf(_ kdf: KdfParams, email: String, environment: ServerEnvironment) async throws {
+        guard KdfPolicy.meetsMinimum(kdf) else {
+            logger.error("Prelogin KDF below the client minimum; login stopped before hashing")
+            throw PrizmCryptoServiceError.kdfTooWeak
+        }
+        let key = Self.kdfPinKey(email: email, environment: environment)
+        let accepted: KdfParams?
+        do {
+            accepted = try JSONDecoder().decode(KdfParams.self, from: keychain.read(key: key))
+        } catch KeychainError.itemNotFound {
+            accepted = nil
+        } catch {
+            // Fail closed: without the pin a downgrade could not be noticed.
+            logger.error("Reading the accepted KDF parameters failed: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
+        if let accepted, KdfPolicy.isWeaker(kdf, than: accepted) {
+            logger.notice("Prelogin KDF is weaker than the accepted parameters; asking the user")
+            let request = SecurityConfirmation(
+                title: "Weaker Password Protection",
+                message: "The server now asks for weaker master password protection for this account "
+                    + "(\(KdfPolicy.describe(accepted)) before, \(KdfPolicy.describe(kdf)) now). "
+                    + "Continue only if you changed this yourself in the Bitwarden web vault; "
+                    + "otherwise the server may be trying to make your password easier to guess.",
+                confirmTitle: "Continue")
+            guard let confirm = confirmSecurityChange, await confirm(request) else {
+                throw CoreSecurityError.kdfDowngradeRejected
+            }
+        }
+        if KdfPolicy.isBelowRecommended(kdf) {
+            showSecurityWarning?("This account protects its master password with \(KdfPolicy.describe(kdf)), "
+                + "fewer than Bitwarden's recommended \(KdfPolicy.pbkdf2RecommendedIterations.formatted()). "
+                + "Increase the KDF iterations in the Bitwarden web vault (Account security > Keys).")
+        }
+    }
+
+    /// Records the parameters a successful sign-in used. A failure only weakens the next
+    /// downgrade check, so it is logged rather than failing a completed sign-in.
+    private func rememberKdf(_ kdf: KdfParams, email: String, environment: ServerEnvironment) {
+        do {
+            try keychain.write(data: JSONEncoder().encode(kdf), key: Self.kdfPinKey(email: email, environment: environment))
+        } catch {
+            logger.error("Saving the accepted KDF parameters failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - Two-factor
 
     func cancelTwoFactor() {
         // Explicitly zero the stretched key buffers before releasing the struct.
@@ -245,17 +339,113 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         // copy produced by `if let` — zeroing `pending` would only zero the copy's CoW
         // buffer, not the stored struct's. In-place mutation through `pendingTwoFactor!`
         // is safe here because we verified non-nil one line above.
-        // Data slices keep their original indices, so zero via `.indices`, not `0..<count`.
-        if let encRange = pendingTwoFactor?.stretchedKeys.encryptionKey.indices,
-           let macRange = pendingTwoFactor?.stretchedKeys.macKey.indices {
-            pendingTwoFactor!.stretchedKeys.encryptionKey.resetBytes(in: encRange)
-            pendingTwoFactor!.stretchedKeys.macKey.resetBytes(in: macRange)
-        }
+        pendingTwoFactor?.stretchedKeys.encryptionKey.wipe()
+        pendingTwoFactor?.stretchedKeys.macKey.wipe()
         pendingTwoFactor = nil
         logger.info("Pending 2FA state cleared — stretched keys zeroed")
     }
 
+    // MARK: - Master password re-prompt
+
+    private var verificationInProgress = false
+    private var nextVerification = Date.distantPast
+    private var verificationFailures = 0
+
+    /// Confirms that `password` is the master password of the unlocked session.
+    ///
+    /// - Security goal: someone at an unlocked Mac cannot reveal a re-prompt item without
+    ///   the master password; guesses are throttled (2 s per consecutive failure, at most 30 s).
+    /// - Algorithm: the same derivation as unlock — KDF (PBKDF2-SHA256 or Argon2id per
+    ///   RFC 9106), HKDF stretch, then AES-256-CBC + HMAC-SHA256 unwrap of the stored user key
+    ///   (Bitwarden Security Whitepaper §4). The unwrapped key is compared with the loaded
+    ///   vault key in constant time. A wrong password fails the HMAC check of the unwrap.
+    /// - Intentionally NOT done: no password hash or verifier is stored, and the session is
+    ///   never unlocked or locked by this call. Failures that say nothing about the password
+    ///   (vault locked, Keychain unreadable, legacy unauthenticated type-0 key) are reported
+    ///   as `verificationUnavailable` and do not count towards throttling.
+    func verifyMasterPassword(_ password: Data) async throws {
+        guard !verificationInProgress, Date() >= nextVerification else { throw AuthError.verificationRateLimited }
+        verificationInProgress = true
+        defer { verificationInProgress = false }
+        let generation = unlockGeneration
+        var bytes = password
+        defer { bytes.wipe() }
+
+        // Session data and the loaded key; none of these failures judges the password.
+        let email: String
+        let kdf: KdfParams
+        let encrypted: String
+        var current: CryptoKeys
+        do {
+            let userID = try readString(key: KeychainKey.activeUserId)
+            email = try account(for: userID).email
+            let kdfJSON = try readString(key: KeychainKey.user(userID, "kdfParams"))
+            kdf = try JSONDecoder().decode(KdfParams.self, from: Data(kdfJSON.utf8))
+            encrypted = try readString(key: KeychainKey.user(userID, "encUserKey"))
+            current = try await crypto.currentKeys()
+        } catch {
+            logger.error("Master password check unavailable: \(error.localizedDescription, privacy: .public)")
+            throw AuthError.verificationUnavailable
+        }
+        defer {
+            current.encryptionKey.wipe()
+            current.macKey.wipe()
+        }
+        // Type-0 keys carry no MAC, so a wrong password cannot be told from a right one.
+        guard encrypted.hasPrefix("2.") else { throw AuthError.verificationUnavailable }
+
+        var master: Data
+        var stretched: CryptoKeys
+        do {
+            master = try await crypto.makeMasterKey(password: bytes, email: email.lowercased(), kdf: kdf)
+            stretched = try await crypto.stretchKey(masterKey: master)
+        } catch {
+            logger.error("Master password check could not derive a key: \(error.localizedDescription, privacy: .public)")
+            throw AuthError.verificationUnavailable
+        }
+        defer {
+            master.wipe()
+            stretched.encryptionKey.wipe()
+            stretched.macKey.wipe()
+        }
+
+        var matches = false
+        do {
+            var derived = try await crypto.decryptSymmetricKey(encUserKey: encrypted, stretchedKeys: stretched)
+            defer {
+                derived.encryptionKey.wipe()
+                derived.macKey.wipe()
+            }
+            // Fixed key lengths; visit every byte regardless of the first mismatch.
+            if derived.encryptionKey.count == current.encryptionKey.count,
+               derived.macKey.count == current.macKey.count {
+                var difference: UInt8 = 0
+                for (a, b) in zip(derived.encryptionKey, current.encryptionKey) { difference |= a ^ b }
+                for (a, b) in zip(derived.macKey, current.macKey) { difference |= a ^ b }
+                matches = difference == 0
+            }
+        } catch {
+            // The HMAC check of the unwrap failed: wrong password.
+            matches = false
+        }
+        // Locked or re-unlocked meanwhile: the comparison no longer describes this session.
+        guard generation == unlockGeneration, !Task.isCancelled else { throw AuthError.verificationUnavailable }
+        guard matches else {
+            verificationFailures += 1
+            nextVerification = Date().addingTimeInterval(min(30, Double(verificationFailures * 2)))
+            throw AuthError.invalidCredentials
+        }
+        verificationFailures = 0
+        nextVerification = .distantPast
+    }
+
+    // MARK: - Unlock
+
+    /// Unlocks offline: verifies the password by AES-256-CBC/HMAC-SHA256 user-key unwrap
+    /// (Bitwarden Whitepaper §4). Unauthenticated legacy type-0 keys cannot verify passwords.
+    /// No password verifier/hash is persisted or compared during offline unlock.
     func unlockWithPassword(_ masterPassword: Data) async throws -> Account {
+        let generation = unlockGeneration
         logger.info("Unlock attempt")
         let userId: String
         do {
@@ -305,17 +495,34 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             logger.debug("[debug] unlock: KDF type=\(String(describing: kdfParams.type), privacy: .public) iterations=\(kdfParams.iterations, privacy: .public) encUserKey prefix=\(String(encUserKey.prefix(2)), privacy: .public)")
         }
         // `masterPassword` is already `Data`; pass directly to KDF (Constitution §III).
-        let masterKey  = try await crypto.makeMasterKey(
+        guard encUserKey.hasPrefix("2.") else { throw AuthError.invalidCredentials }
+        var masterKey  = try await crypto.makeMasterKey(
             password: masterPassword,
             email:    restoredAccount.email.lowercased(),
             kdf:      kdfParams
         )
-        let stretched  = try await crypto.stretchKey(masterKey: masterKey)
-        let vaultKeys  = try await crypto.decryptSymmetricKey(
-            encUserKey:    encUserKey,
-            stretchedKeys: stretched
-        )
+        defer { masterKey.wipe() }
+        var stretched = try await crypto.stretchKey(masterKey: masterKey)
+        defer {
+            stretched.encryptionKey.wipe()
+            stretched.macKey.wipe()
+        }
+        var vaultKeys: CryptoKeys
+        do {
+            vaultKeys = try await crypto.decryptSymmetricKey(encUserKey: encUserKey, stretchedKeys: stretched)
+        } catch {
+            throw AuthError.invalidCredentials
+        }
+        defer {
+            vaultKeys.encryptionKey.wipe()
+            vaultKeys.macKey.wipe()
+        }
+        guard generation == unlockGeneration, !Task.isCancelled else { throw SyncError.sessionChanged }
         await crypto.unlockWith(keys: vaultKeys)
+        guard generation == unlockGeneration, !Task.isCancelled else {
+            await crypto.lockVault()
+            throw SyncError.sessionChanged
+        }
 
         // Restore API client state so the post-unlock sync can make authenticated requests.
         // Both baseURL and accessToken are nil on a fresh app launch until restored here.
@@ -328,33 +535,6 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
                 logger.debug("[debug] unlock: baseURL and access token restored to API client")
             }
 
-            // The stored access token may be expired. Attempt a refresh using the stored
-            // refresh token so the post-unlock sync doesn't fail with 401.
-            let refreshTokenOpt = try? readString(key: KeychainKey.user(userId, "refreshToken"))
-            if refreshTokenOpt == nil {
-                logger.debug("Unlock: no refresh token in Keychain — skipping token refresh")
-            }
-            if let refreshToken = refreshTokenOpt {
-                do {
-                    let tokens = try await apiClient.refreshAccessToken(refreshToken: refreshToken)
-                    do {
-                        try writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
-                        if let newRefresh = tokens.refreshToken {
-                            try writeString(newRefresh, key: KeychainKey.user(userId, "refreshToken"))
-                        }
-                    } catch {
-                        // Persisting the refreshed token failed — the next launch will use
-                        // the old (expired) token and the user may be signed out unexpectedly.
-                        logger.error("Unlock: failed to persist refreshed tokens — next launch may require re-auth: \(error.localizedDescription, privacy: .public)")
-                    }
-                    if DebugConfig.isEnabled {
-                        logger.debug("[debug] unlock: access token refreshed successfully")
-                    }
-                } catch {
-                    // Refresh failed — keep the old token; sync will fail with 401 (non-fatal).
-                    logger.warning("Unlock: token refresh failed — sync may fail: \(error.localizedDescription, privacy: .public)")
-                }
-            }
         } else {
             logger.error("Unlock: access token not found in Keychain — sync will fail with 401")
         }
@@ -364,6 +544,91 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             NotificationCenter.default.post(name: .vaultDidUnlock, object: nil)
         }
         return restoredAccount
+    }
+
+    private var tokenRefreshTask: Task<Void, Error>?
+    private var tokenRefreshID: UUID?
+
+    /// One refresh shared by concurrent sync callers; only invalid_grant revokes a session.
+    ///
+    /// The refresh runs to completion even when every caller stops waiting (lock, cancelled
+    /// sync): a server that rotates refresh tokens invalidates the old one as soon as it
+    /// answers, so abandoning the response would make the next refresh fail with
+    /// invalid_grant and sign the user out. A caller that is cancelled stops waiting at once,
+    /// so a hung request cannot hold the lock screen. Only sign-out cancels the request.
+    func refreshSessionToken() async throws {
+        if let tokenRefreshTask { return try await Self.awaitShared(tokenRefreshTask) }
+        guard let userId = try? readString(key: KeychainKey.activeUserId),
+              let refreshToken = try? readString(key: KeychainKey.user(userId, "refreshToken")) else {
+            throw SyncError.networkUnavailable
+        }
+        let generation = await crypto.sessionGeneration
+        if let tokenRefreshTask { return try await Self.awaitShared(tokenRefreshTask) }
+        let lockGeneration = unlockGeneration
+        let id = UUID()
+        let task = Task { [self] in
+            defer {
+                if tokenRefreshID == id { tokenRefreshTask = nil; tokenRefreshID = nil }
+            }
+            do {
+                let tokens = try await apiClient.refreshAccessToken(refreshToken: refreshToken)
+                guard (try? readString(key: KeychainKey.activeUserId)) == userId else {
+                    // Signed out or switched account meanwhile. The API client already holds the
+                    // old account's token in memory; put back the current session's token.
+                    await restoreAPIAccessToken()
+                    throw SyncError.sessionChanged
+                }
+                // Persist the rotated refresh token first, even after a lock: the session
+                // (and its Keychain tokens) survives lock/unlock.
+                if let refresh = tokens.refreshToken {
+                    try writeString(refresh, key: KeychainKey.user(userId, "refreshToken"))
+                }
+                try writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
+                // The API client keeps the new bearer token in memory. If the vault locked while
+                // the request was in flight and is still locked, drop it again.
+                if lockGeneration != unlockGeneration, !(await crypto.isUnlocked) {
+                    await apiClient.clearAccessToken()
+                }
+            } catch APIError.httpError(let status, let body) {
+                guard await crypto.sessionGeneration == generation else { throw SyncError.sessionChanged }
+                if (status == 400 || status == 401),
+                   let data = body.data(using: .utf8),
+                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   object["error"] as? String == "invalid_grant" {
+                    throw SyncError.unauthorized
+                }
+                throw SyncError.networkUnavailable
+            }
+        }
+        tokenRefreshTask = task
+        tokenRefreshID = id
+        try await Self.awaitShared(task)
+    }
+
+    /// Sets the API client's bearer token to the one of the current unlocked session,
+    /// or clears it when no session is unlocked.
+    private func restoreAPIAccessToken() async {
+        if await crypto.isUnlocked,
+           let userId = try? readString(key: KeychainKey.activeUserId),
+           let token = try? readString(key: KeychainKey.user(userId, "accessToken")) {
+            await apiClient.setAccessToken(token)
+        } else {
+            await apiClient.clearAccessToken()
+        }
+    }
+
+    /// Waits for `task` without cancelling it; a cancelled caller stops waiting immediately
+    /// and receives `CancellationError`. `Task.value` alone would keep waiting.
+    nonisolated private static func awaitShared(_ task: Task<Void, Error>) async throws {
+        let gate = ResumeOnce()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                gate.install(continuation)
+                Task { gate.resolve(await task.result) }
+            }
+        } onCancel: {
+            gate.resolve(.failure(CancellationError()))
+        }
     }
 
     // MARK: - Session
@@ -382,35 +647,46 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     }
 
     func signOut() async throws {
+        unlockGeneration &+= 1
+        await crypto.lockVault()
+        await onVaultLocked?()
+        tokenRefreshTask?.cancel()
+        _ = await tokenRefreshTask?.result
         logger.info("Signing out — clearing session data")
-        let userId: String
+        var deletionError: Error?
         do {
-            userId = try readString(key: KeychainKey.activeUserId)
+            LoginUsage.clear()
+            SyncTimestampRepositoryImpl.clearAll()
+            try await offlineCache?.wipe()
         } catch {
-            logger.debug("No active userId during sign-out (may already be cleared)")
-            userId = ""
+            // Continue credential removal even when offline storage cannot be wiped.
+            deletionError = error
+        }
+        do {
+            try await itemHistory?.clearAll()
+        } catch {
+            deletionError = deletionError ?? error
+        }
+        // Use loaded identity only: disabling biometrics must not trigger a
+        // credential read while signing out an inaccessible keychain.
+        if let userId = loadedUserId {
+            do {
+                try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(userId))
+                AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+            } catch { deletionError = deletionError ?? error }
         }
 
-        // Clear biometric Keychain item and preference before clearing other keys.
-        try? await disableBiometricUnlock()
-
-        // Clear per-user keys first — best-effort, log failures.
-        if !userId.isEmpty {
-            for suffix in ["accessToken", "refreshToken", "encUserKey", "kdfParams",
-                           "email", "name", "serverEnvironment"] {
-                do {
-                    try keychain.delete(key: KeychainKey.user(userId, suffix))
-                } catch {
-                    logger.debug("Keychain delete \(suffix) skipped: \(error.localizedDescription, privacy: .public)")
-                }
+        // Delete the consolidated session before any reads or per-key mutations.
+        // A failure must reach the caller rather than reporting a completed sign-out.
+        do { try keychain.delete(key: KeychainKey.activeUserId) }
+        catch { deletionError = error }
+        if let userId = loadedUserId {
+            for suffix in ["accessToken", "refreshToken", "encUserKey", "kdfParams", "email", "name", "serverEnvironment"] {
+                do { try keychain.delete(key: KeychainKey.user(userId, suffix)) }
+                catch { deletionError = deletionError ?? error }
             }
         }
-        // Clear global key last.
-        do {
-            try keychain.delete(key: KeychainKey.activeUserId)
-        } catch {
-            logger.debug("activeUserId delete skipped: \(error.localizedDescription, privacy: .public)")
-        }
+        loadedUserId = nil
 
         // Use self.lockVault() rather than crypto.lockVault() directly so that the
         // .vaultDidLock notification is posted — ItemEditViewModel observes it to
@@ -422,13 +698,23 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         await apiClient.clearAccessToken()
 
         serverEnvironment = nil
+        await onAccountChanged?()
         pendingTwoFactor  = nil
+        if let deletionError { throw deletionError }
     }
 
     // MARK: - Lock
 
     func lockVault() async {
+        unlockGeneration &+= 1
         await crypto.lockVault()
+        await onVaultLocked?()
+        // A token refresh in flight is not awaited: it may hang until the request times
+        // out, and it clears the bearer token itself if it finishes while locked.
+        await apiClient.clearAccessToken()
+        do { try await offlineCache?.revokeCredentials() }
+        catch { logger.error("AutoFill revocation could not be persisted") }
+        await credentialIdentities?.clear()
         // Notify any open edit sheets to dismiss immediately (no confirmation prompt).
         // Posted on the main queue because subscribers are @MainActor UI components.
         await MainActor.run {
@@ -448,7 +734,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     var biometricUnlockAvailable: Bool {
         // Fast synchronous check for UI binding (design Decision 5).
         // Actual Keychain item existence is verified only inside unlockWithBiometrics().
-        guard UserDefaults.standard.bool(forKey: "biometricUnlockEnabled") else { return false }
+        guard AppDefaults.store.bool(forKey: "biometricUnlockEnabled") else { return false }
         var error: NSError?
         let available = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
         logBiometricAvailabilityFailure(error)
@@ -486,19 +772,19 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             data: data,
             key: KeychainKey.biometricVaultKey(userId)
         )
-        UserDefaults.standard.set(true, forKey: "biometricUnlockEnabled")
+        AppDefaults.store.set(true, forKey: "biometricUnlockEnabled")
         logger.info("Biometric unlock enabled")
     }
 
     func disableBiometricUnlock() async throws {
-        if let userId = try? readString(key: KeychainKey.activeUserId) {
-            try? biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(userId))
-        }
-        UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
+        let userId = try readString(key: KeychainKey.activeUserId)
+        try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(userId))
+        AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
         logger.info("Biometric unlock disabled")
     }
 
     func unlockWithBiometrics() async throws -> Account {
+        let generation = unlockGeneration
         logger.info("Biometric unlock attempt")
         guard let userId = try? readString(key: KeychainKey.activeUserId) else {
             throw AuthError.biometricUnavailable
@@ -514,7 +800,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
 
         // Read the biometric Keychain item — evaluatePolicy runs inside readBiometric,
         // producing the inline Touch ID prompt (no security-agent modal).
-        let keyData: Data
+        var keyData: Data
         do {
             keyData = try await biometricKeychain.readBiometric(
                 key: KeychainKey.biometricVaultKey(userId)
@@ -524,8 +810,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             // NOT a fingerprint-change. Degrade silently: clear the flag and reset
             // the enrollment gate so re-enrollment is offered after next password unlock.
             // UnlockViewModel must NOT show an error for this case (spec §degradation).
-            UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
-            UserDefaults.standard.set(false, forKey: "biometricEnrollmentPromptShown")
+            AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+            AppDefaults.store.set(false, forKey: "biometricEnrollmentPromptShown")
             throw AuthError.biometricItemNotFound
         } catch let laError as LAError {
             switch laError.code {
@@ -546,18 +832,28 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
                     throw error
                 }
             }
-            UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
-            UserDefaults.standard.set(false, forKey: "biometricEnrollmentPromptShown")
+            AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+            AppDefaults.store.set(false, forKey: "biometricEnrollmentPromptShown")
             throw AuthError.biometricInvalidated
         }
 
         // Deserialize CryptoKeys from the 64-byte blob (design Decision 1).
-        guard let vaultKeys = CryptoKeys(data: keyData) else {
+        defer { keyData.wipe() }
+        guard var vaultKeys = CryptoKeys(data: keyData) else {
             logger.error("Biometric Keychain item has invalid format")
             throw AuthError.biometricUnavailable
         }
 
+        defer {
+            vaultKeys.encryptionKey.wipe()
+            vaultKeys.macKey.wipe()
+        }
+        guard generation == unlockGeneration, !Task.isCancelled else { throw SyncError.sessionChanged }
         await crypto.unlockWith(keys: vaultKeys)
+        guard generation == unlockGeneration, !Task.isCancelled else {
+            await crypto.lockVault()
+            throw SyncError.sessionChanged
+        }
 
         // Restore API client state — same as unlockWithPassword().
         serverEnvironment = restoredAccount.serverEnvironment
@@ -566,17 +862,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
             await apiClient.setAccessToken(accessToken)
 
-            if let refreshToken = try? readString(key: KeychainKey.user(userId, "refreshToken")) {
-                do {
-                    let tokens = try await apiClient.refreshAccessToken(refreshToken: refreshToken)
-                    try? writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
-                    if let newRefresh = tokens.refreshToken {
-                        try? writeString(newRefresh, key: KeychainKey.user(userId, "refreshToken"))
-                    }
-                } catch {
-                    logger.warning("Biometric unlock: token refresh failed — sync may fail: \(error.localizedDescription, privacy: .public)")
-                }
-            }
+
         }
 
         logger.info("Biometric unlock succeeded")
@@ -592,6 +878,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     /// If `LAAuthenticationView` was paired with `context` before this call (via
     /// `EmbeddedTouchIDView`), `evaluatePolicy` routes inline — no modal appears.
     func unlockWithBiometrics(context: LAContext) async throws -> Account {
+        let generation = unlockGeneration
         logger.info("Embedded biometric unlock attempt")
         guard let userId = try? readString(key: KeychainKey.activeUserId) else {
             throw AuthError.biometricUnavailable
@@ -607,7 +894,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
 
         // readBiometric(key:context:) calls evaluatePolicy on the provided context.
         // Because LAAuthenticationView is paired with it, no modal appears.
-        let keyData: Data
+        var keyData: Data
         do {
             keyData = try await biometricKeychain.readBiometric(
                 key: KeychainKey.biometricVaultKey(userId),
@@ -615,36 +902,36 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             )
         } catch let error as KeychainError where error == .itemNotFound {
             // Same silent-degradation path as the non-embedded overload above.
-            UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
-            UserDefaults.standard.set(false, forKey: "biometricEnrollmentPromptShown")
+            AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+            AppDefaults.store.set(false, forKey: "biometricEnrollmentPromptShown")
             throw AuthError.biometricItemNotFound
         } catch {
             // Let LAError (cancel, lockout) propagate — caller handles re-arming.
             throw error
         }
 
-        guard let vaultKeys = CryptoKeys(data: keyData) else {
+        defer { keyData.wipe() }
+        guard var vaultKeys = CryptoKeys(data: keyData) else {
             logger.error("Embedded biometric Keychain item has invalid format")
             throw AuthError.biometricUnavailable
         }
 
+        defer {
+            vaultKeys.encryptionKey.wipe()
+            vaultKeys.macKey.wipe()
+        }
+        guard generation == unlockGeneration, !Task.isCancelled else { throw SyncError.sessionChanged }
         await crypto.unlockWith(keys: vaultKeys)
+        guard generation == unlockGeneration, !Task.isCancelled else {
+            await crypto.lockVault()
+            throw SyncError.sessionChanged
+        }
         serverEnvironment = restoredAccount.serverEnvironment
         await apiClient.setBaseURL(restoredAccount.serverEnvironment.base)
 
         if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
             await apiClient.setAccessToken(accessToken)
-            if let refreshToken = try? readString(key: KeychainKey.user(userId, "refreshToken")) {
-                do {
-                    let tokens = try await apiClient.refreshAccessToken(refreshToken: refreshToken)
-                    try? writeString(tokens.accessToken, key: KeychainKey.user(userId, "accessToken"))
-                    if let newRefresh = tokens.refreshToken {
-                        try? writeString(newRefresh, key: KeychainKey.user(userId, "refreshToken"))
-                    }
-                } catch {
-                    logger.warning("Embedded biometric: token refresh failed: \(error.localizedDescription, privacy: .public)")
-                }
-            }
+
         }
 
         logger.info("Embedded biometric unlock succeeded")
@@ -660,6 +947,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     private func finalizeSession(
         tokenResp:   TokenResponse,
         stretched:   CryptoKeys,
+        kdfParams:   KdfParams,
         environment: ServerEnvironment
     ) async throws -> Account {
         // Vaultwarden omits UserId/Email from the token response body (unlike the official
@@ -690,6 +978,14 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         }
         logger.info("Session finalized for user \(userId, privacy: .private)")
 
+        if let previousID = try? readString(key: KeychainKey.activeUserId), previousID != userId {
+            LoginUsage.clear()
+            SyncTimestampRepositoryImpl.clearAll()
+            try await offlineCache?.wipe()
+            try await itemHistory?.clearAll()
+            try await disableBiometricUnlock()
+        }
+
         // Decrypt the encrypted user key using the stretched master keys.
         if DebugConfig.isEnabled {
             logger.debug("[debug] decrypting encUserKey (type prefix: \(String(encKey.prefix(2)), privacy: .public))")
@@ -714,7 +1010,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         }
 
         // Persist KDF params for offline unlock.
-        let kdfJSON = try JSONEncoder().encode(tokenResp.kdfParams(environment: environment))
+        let kdfJSON = try JSONEncoder().encode(kdfParams)
         try keychain.write(data: kdfJSON, key: KeychainKey.user(userId, "kdfParams"))
 
         // Persist server environment for unlock.
@@ -723,6 +1019,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
 
         await apiClient.setAccessToken(accessToken)
 
+        await onAccountChanged?()
         return Account(
             userId:            userId,
             email:             email,
@@ -768,6 +1065,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
         guard let string = String(data: data, encoding: .utf8) else {
             throw AuthError.invalidCredentials
         }
+        if key == KeychainKey.activeUserId { loadedUserId = string }
         return string
     }
 
@@ -777,6 +1075,7 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             throw AuthError.invalidCredentials
         }
         try keychain.write(data: data, key: key)
+        if key == KeychainKey.activeUserId { loadedUserId = value }
     }
 
     /// Decodes the payload of a JWT access token without verifying the signature.
@@ -837,24 +1136,55 @@ private extension TokenResponse {
     }
 }
 
-// MARK: - Keychain key namespacing
+// MARK: - ResumeOnce
 
-/// Centralised Keychain key factory.
-///
-/// Key format:
-///   - Global:    `bw.macos:<name>`
-///   - Per-user:  `bw.macos:<userId>:<name>`
-enum KeychainKey {
-    static let activeUserId    = "bw.macos:activeUserId"
-    static let deviceIdentifier = "bw.macos:deviceIdentifier"
+/// Resumes a continuation exactly once, from whichever comes first: the awaited result or
+/// cancellation. A result that arrives before the continuation is installed is kept.
+nonisolated private final class ResumeOnce: @unchecked Sendable {
+    // @unchecked: all state is guarded by `lock`.
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var outcome: Result<Void, Error>?
 
-    static func user(_ userId: String, _ name: String) -> String {
-        "bw.macos:\(userId):\(name)"
+    func install(_ continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        if let outcome {
+            lock.unlock()
+            continuation.resume(with: outcome)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
     }
 
-    /// Per-user biometric vault key — stored via `BiometricKeychainServiceImpl`
-    /// behind `.biometryCurrentSet` access control (design Decision 1).
-    static func biometricVaultKey(_ userId: String) -> String {
-        "bw.macos:\(userId):biometricVaultKey"
+    func resolve(_ result: Result<Void, Error>) {
+        lock.lock()
+        guard outcome == nil else { lock.unlock(); return }
+        outcome = result
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(with: result)
+    }
+}
+
+// MARK: - Security confirmations
+
+/// A question the user must answer before a security-relevant change is accepted.
+nonisolated struct SecurityConfirmation: Identifiable, Sendable, Equatable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let confirmTitle: String
+}
+
+nonisolated enum CoreSecurityError: LocalizedError, Equatable {
+    case kdfDowngradeRejected
+
+    var errorDescription: String? {
+        switch self {
+        case .kdfDowngradeRejected:
+            "Sign-in stopped: the server asked for weaker master password protection than before. Nothing derived from your password was sent."
+        }
     }
 }

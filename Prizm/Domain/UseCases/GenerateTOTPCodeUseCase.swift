@@ -13,3 +13,8 @@ import Foundation
 nonisolated protocol GenerateTOTPCodeUseCase: Sendable {
     func execute(seed: String, at date: Date) async throws -> TOTPCode
 }
+
+/// Supports retaining a parsed configuration only while its vault view is unlocked.
+nonisolated protocol PreparedTOTPCodeUseCase: GenerateTOTPCodeUseCase {
+    func execute(configuration: TOTPConfiguration, at date: Date) async throws -> TOTPCode
+}

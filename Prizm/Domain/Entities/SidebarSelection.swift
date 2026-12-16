@@ -47,11 +47,14 @@ nonisolated enum SidebarSelection {
     case allItems
     case favorites
     case type(ItemType)
+    case template(ItemTemplate)
     case folder(String)
     /// Soft-deleted items awaiting permanent removal (Bitwarden Trash).
     case trash
     /// Non-trashed Login items that carry a TOTP seed, shown with their current code.
     case verificationCodes
+    /// Weak, reused and exposed passwords, inactive two-step login and insecure websites.
+    case securityCheck
     /// Transient state while the user is typing a new folder name inline.
     case newFolder
     /// All items across all collections in the given organization.
@@ -68,9 +71,11 @@ extension SidebarSelection {
         case .allItems:                      return "All Items"
         case .favorites:                     return "Favorites"
         case .type(let type):                return type.displayName
+        case .template(let template): return template.title
         case .folder:                        return "Folder"
         case .trash:                         return "Trash"
         case .verificationCodes:             return "Codes"
+        case .securityCheck:                 return "Security Check"
         case .newFolder:                     return "New Folder"
         case .organization:                  return "Organization"
         case .collection:                    return "Collection"
@@ -88,10 +93,12 @@ nonisolated extension SidebarSelection: Hashable {
         case (.folder(let a), .folder(let b)):                           return a == b
         case (.trash, .trash):                                           return true
         case (.verificationCodes, .verificationCodes):                   return true
+        case (.securityCheck, .securityCheck):                           return true
         case (.newFolder, .newFolder):                                   return true
         case (.organization(let a), .organization(let b)):               return a == b
         case (.collection(let a), .collection(let b)):                   return a == b
         case (.newCollection(let a), .newCollection(let b)):             return a == b
+        case (.template(let a), .template(let b)): return a == b
         default:                                                         return false
         }
     }
@@ -108,6 +115,8 @@ nonisolated extension SidebarSelection: Hashable {
         case .collection(let id):                hasher.combine(7); hasher.combine(id)
         case .newCollection(let orgId):          hasher.combine(8); hasher.combine(orgId)
         case .verificationCodes:                 hasher.combine(9)
+        case .template(let template): hasher.combine(10); hasher.combine(template.rawValue)
+        case .securityCheck:                     hasher.combine(11)
         }
     }
 }

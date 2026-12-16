@@ -56,14 +56,48 @@ final class EncStringTests: XCTestCase {
 
     // MARK: - Type-4: RSA-OAEP-SHA1 + AES-256-CBC
 
-    /// Type 4 format: "4.<iv_b64>|<ct_b64>|<mac_b64>"
+    /// Type 4 format: "4.<ct_b64>" (RSA ciphertext only, as Bitwarden sends organization keys).
     func testParseType4() throws {
-        let iv  = Data(repeating: 0x11, count: 16)
         let ct  = Data(repeating: 0x22, count: 256)
+        let enc = try EncString(string: "4.\(ct.base64EncodedString())")
+        XCTAssertEqual(enc.encType, .rsaOaepSha1_B64)
+        XCTAssertEqual(enc.ciphertext, ct)
+        XCTAssertNil(enc.mac)
+    }
+
+    /// A type-2 shape relabelled as type 4 must not parse (it would skip the MAC).
+    func testParseType4WithSymmetricShapeThrows() {
+        let iv  = Data(repeating: 0x11, count: 16)
+        let ct  = Data(repeating: 0x22, count: 32)
         let mac = Data(repeating: 0x33, count: 32)
         let str = "4.\(iv.base64EncodedString())|\(ct.base64EncodedString())|\(mac.base64EncodedString())"
-        let enc = try EncString(string: str)
-        XCTAssertEqual(enc.encType, .rsaOaepSha1_B64)
+        XCTAssertThrowsError(try EncString(string: str)) { error in
+            XCTAssertEqual(error as? EncStringError, .malformedEncString)
+        }
+    }
+
+    /// RSA types are never decrypted with a symmetric key.
+    func testSymmetricDecryptRefusesRSAType() throws {
+        let enc = try EncString(string: "4.\(Data(repeating: 0x22, count: 256).base64EncodedString())")
+        let keys = CryptoKeys(encryptionKey: Data(repeating: 1, count: 32), macKey: Data(repeating: 2, count: 32))
+        XCTAssertThrowsError(try enc.decrypt(keys: keys)) { error in
+            XCTAssertEqual(error as? EncStringError, .unsupportedEncType)
+        }
+    }
+
+    /// Wrong IV or MAC lengths do not fit type 2.
+    func testParseType2WrongLengthsThrow() {
+        let ct = Data(repeating: 0xBB, count: 32).base64EncodedString()
+        let iv = Data(repeating: 0xAA, count: 16).base64EncodedString()
+        let mac = Data(repeating: 0xCC, count: 32).base64EncodedString()
+        for str in ["2.\(Data(count: 8).base64EncodedString())|\(ct)|\(mac)",
+                    "2.\(iv)|\(ct)|\(Data(count: 16).base64EncodedString())",
+                    "2.\(iv)|\(Data(count: 30).base64EncodedString())|\(mac)",
+                    "2.\(iv)||\(mac)"] {
+            XCTAssertThrowsError(try EncString(string: str)) { error in
+                XCTAssertEqual(error as? EncStringError, .malformedEncString)
+            }
+        }
     }
 
     /// Unknown type prefix must throw.

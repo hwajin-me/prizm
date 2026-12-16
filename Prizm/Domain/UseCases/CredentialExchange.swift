@@ -1,0 +1,271 @@
+import Foundation
+
+nonisolated struct PendingCredentialImport: Identifiable {
+    let id = UUID()
+    let title: String
+    let reason: String
+}
+
+/// Where received credentials came from. The name is what the sending app reported about
+/// itself; it is shown to the user and never trusted for anything else.
+nonisolated struct CredentialExchangeSource: Equatable, Sendable {
+    nonisolated enum Kind: Equatable, Sendable { case systemExchange, onePasswordFile }
+    let kind: Kind
+    /// For example "Passwords" or "1Password".
+    let displayName: String
+    /// The exporter's relying-party identifier (CXF `exporterRelyingPartyIdentifier`), or a
+    /// fixed name for files. Part of the repeat-transfer key, never shown.
+    let identifier: String
+
+    static let onePasswordFile = CredentialExchangeSource(kind: .onePasswordFile,
+        displayName: "1Password export file", identifier: "1password-1pux")
+    static let unknownApp = CredentialExchangeSource(kind: .systemExchange,
+        displayName: "another app", identifier: "")
+}
+
+/// What Prizm learned about one received item besides its content.
+nonisolated struct CredentialImportOrigin: Equatable, Sendable {
+    /// SHA-256 (hex) over the sending app, account and item IDs. The same source item gives
+    /// the same key on every transfer, which is how a repeat transfer is recognised.
+    var sourceKey: String?
+    /// The folder the item had in the source (CXF collection or 1Password vault), "/"-nested.
+    var folderPath: String?
+    /// Source tags. Added as a "Tags" text field or used as the folder, as the user chooses.
+    var tags: [String] = []
+    /// Archived in the source. Prizm has no archive, so these start unselected.
+    var isArchived = false
+    /// Passkeys that came with the item and passed validation.
+    var passkeyCount = 0
+}
+
+nonisolated struct CredentialImportBatch {
+    var drafts: [DraftVaultItem]
+    var pending: [PendingCredentialImport]
+    /// Received data Prizm kept in a weaker form (for example as a concealed field), by category.
+    var notConverted: [String: Int] = [:]
+    var source: CredentialExchangeSource = .unknownApp
+    /// Keyed by draft ID.
+    var origins: [String: CredentialImportOrigin] = [:]
+    /// Passkeys the source holds but could not hand over with a usable private key. They are
+    /// never created; the user is told to move them another way.
+    var passkeysNeedingTransfer = 0
+    /// Files attached in the source that were not imported.
+    var attachmentsNotImported = 0
+}
+
+/// An existing login with the same site and username as a received item with passkeys.
+nonisolated struct CredentialImportTarget: Equatable, Sendable {
+    let itemID: String
+    let name: String
+}
+
+nonisolated struct CredentialImportEntry: Identifiable {
+    var draft: DraftVaultItem
+    let isDuplicate: Bool
+    var origin = CredentialImportOrigin()
+    /// Received passkeys may be added to this login instead of creating a new item.
+    var mergeTarget: CredentialImportTarget?
+    /// The same source item was received before; see `CredentialTransferPlanner.links`.
+    var prior: CredentialTransferLink?
+    var id: String { draft.id }
+}
+
+nonisolated struct CredentialImportPreview {
+    var entries: [CredentialImportEntry]
+    var pending: [PendingCredentialImport]
+    var notConverted: [String: Int] = [:]
+    var source: CredentialExchangeSource = .unknownApp
+    var passkeysNeedingTransfer = 0
+    var attachmentsNotImported = 0
+
+    /// One sentence naming each category kept in a weaker form; nil when everything converted.
+    var notConvertedDescription: String? {
+        guard !notConverted.isEmpty else { return nil }
+        let parts = notConverted.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }
+        return "Kept as concealed fields, not as their own kind: " + parts.joined(separator: ", ") + "."
+    }
+
+    /// Distinct source folder paths, sorted.
+    var sourceFolders: [String] { Array(Set(entries.compactMap(\.origin.folderPath))).sorted() }
+    var hasTags: Bool { entries.contains { !$0.origin.tags.isEmpty } }
+}
+
+/// Bounds for one transfer. A larger transfer is refused before anything is read into the
+/// vault, so the user never ends up with an unknown part of it imported.
+nonisolated enum CredentialExchangeLimits {
+    static let maximumImportItems = 10_000
+    /// One macOS approval covers one export request.
+    static let maximumExportItems = 5_000
+}
+
+nonisolated struct CredentialExportSummary {
+    let exportedItems: Int
+    let skippedAttachments: Int
+    let skippedItems: Int
+    let skippedPasskeys: Int
+    var skippedURLs: Int = 0
+    var skippedTOTPs: Int = 0
+    var skippedFolders: Int = 0
+    var skippedCollections: Int = 0
+    var skippedURLMatchRules: Int = 0
+    /// Further categories that did not map, by name (for example "SSH keys exported as text").
+    var notExported: [String: Int] = [:]
+    /// Prizm IDs of the items that were handed over, for the transfer history.
+    var exportedItemIDs: Set<String> = []
+
+    /// Names every category that was left out, with its count, and only those.
+    var lossDescription: String {
+        var parts: [(String, Int)] = [
+            ("attachments", skippedAttachments), ("items that could not be converted", skippedItems),
+            ("passkeys", skippedPasskeys), ("website addresses", skippedURLs),
+            ("verification code seeds", skippedTOTPs), ("folders", skippedFolders),
+            ("collections", skippedCollections), ("URL match rules", skippedURLMatchRules)]
+        parts += notExported.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        let named = parts.filter { $0.1 > 0 }.map { "\($0.1) \($0.0)" }
+        let loss = named.isEmpty ? "Nothing was left out." : "Not exported: " + named.joined(separator: ", ") + "."
+        return loss + " Receiver storage is not verified."
+    }
+}
+
+/// AuthenticationServices remains at the Data boundary. Tokens are supplied by the signed provider.
+@MainActor
+protocol CredentialExchangeService {
+    func receive(token: UUID) async throws -> CredentialImportBatch
+    func send(items: [VaultItem], expectedGeneration: UInt64) async throws -> CredentialExportSummary
+}
+
+@MainActor
+protocol ImportCredentialsUseCase {
+    func execute(token: UUID) async throws -> CredentialImportPreview
+}
+
+@MainActor
+protocol ExportCredentialsUseCase {
+    /// `repromptVerified` is true only after the user re-entered the master password for this
+    /// export; items with master-password re-prompt are refused otherwise.
+    func execute(itemIDs: Set<String>, repromptVerified: Bool) async throws -> CredentialExportSummary
+}
+
+extension ExportCredentialsUseCase {
+    func execute(itemIDs: Set<String>) async throws -> CredentialExportSummary {
+        try await execute(itemIDs: itemIDs, repromptVerified: false)
+    }
+}
+
+/// Reads a 1Password export (.1pux) chosen by the user, in memory only.
+@MainActor
+protocol ImportOnePasswordFileUseCase {
+    func execute(fileURL: URL) async throws -> CredentialImportPreview
+    /// Moves the unencrypted export file to the Trash, where the user can still restore it.
+    func moveToTrash(fileURL: URL) async throws
+}
+
+/// Adds received passkeys to an existing login. Implemented by the vault repository, which
+/// holds the item keys; the received keys travel in the draft's opaque update context.
+nonisolated protocol CredentialImportPasskeyMerging: Sendable {
+    func mergeImportedPasskeys(from draft: DraftVaultItem, into itemID: String) async throws -> VaultItem
+}
+
+/// Host matching deliberately ignores scheme, path, default ports and a leading www.
+/// Usernames remain case-sensitive: lowercasing them could mark different accounts as duplicates.
+nonisolated enum CredentialImportIdentity {
+    struct Key: Hashable {
+        let host: String
+        let username: String
+    }
+
+    static func keys(urls: [String], username: String?) -> Set<Key> {
+        Set(urls.compactMap { raw in
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty,
+                  let host = URLComponents(string: value.contains("://") ? value : "https://" + value)?.host,
+                  !host.isEmpty else { return nil }
+            var normalized = host.lowercased()
+            if normalized.hasSuffix(".") { normalized.removeLast() }
+            if normalized.hasPrefix("www.") { normalized.removeFirst(4) }
+            return Key(host: normalized, username: username ?? "")
+        })
+    }
+
+    static func keys(_ content: ItemContent) -> Set<Key> {
+        guard case .login(let login) = content else { return [] }
+        var result = keys(urls: login.uris.map(\.uri), username: login.username)
+        // A passkey is the same credential wherever it is stored: same relying party and ID.
+        for passkey in login.passkeys {
+            guard let id = passkey.credentialId else { continue }
+            result.insert(Key(host: "passkey:" + (passkey.rpId ?? "").lowercased(), username: id.base64EncodedString()))
+        }
+        return result
+    }
+
+    /// Plaintext signature for items that have no website identity (notes, cards, identities,
+    /// SSH keys): the same title and the same values. Positions and opaque state are ignored.
+    struct Signature: Hashable {
+        let name: String
+        let content: ItemContent
+    }
+
+    static func signature(name: String, content: ItemContent) -> Signature {
+        var normalized = content
+        normalized.updateContext = nil
+        if case .login(let login) = normalized {
+            normalized = .login(LoginContent(username: login.username, password: login.password,
+                uris: login.uris.map { LoginURI(uri: $0.uri, matchType: $0.matchType) }, totp: login.totp,
+                notes: login.notes, customFields: login.customFields,
+                passkeys: login.passkeys.map { PasskeySummary(rpId: $0.rpId, userName: $0.userName, creationDate: nil,
+                                                              credentialId: $0.credentialId, userHandle: $0.userHandle) },
+                hasUsableOneTimeCode: login.hasUsableOneTimeCode))
+        }
+        return Signature(name: name, content: normalized)
+    }
+}
+
+nonisolated enum CredentialExchangeError: Error, LocalizedError {
+    case unavailable
+    case cancelled
+    case invalidData
+    case noSelection
+    /// macOS took the items but did not confirm the hand-over. They may have arrived.
+    case resultUnknown
+    case limitExceeded(Int)
+    /// The signed-in server or account is not the one the user confirmed in the review.
+    case destinationChanged
+    /// Selected items ask for the master password before their secrets leave Prizm.
+    case reauthenticationRequired
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            "Credential exchange is unavailable. Turn on Prizm AutoFill in System Settings › General › AutoFill & Passwords, then try again."
+        case .cancelled: "Credential exchange was cancelled."
+        case .invalidData: "Some credentials could not be converted. Nothing was exported."
+        case .noSelection: "Select at least one supported item."
+        case .resultUnknown:
+            "macOS did not confirm the transfer. The items may already be in the receiving app: check there before sending them again."
+        case .reauthenticationRequired:
+            "Some selected items ask for your master password. Enter it to send them, or deselect them."
+        case .destinationChanged:
+            "The signed-in account changed after the review. Nothing more was imported; start the transfer again."
+        case .limitExceeded(let limit):
+            "This transfer has more than \(limit.formatted()) items. Send them in smaller groups."
+        }
+    }
+}
+
+nonisolated enum OnePasswordImportError: Error, LocalizedError, Equatable {
+    case unreadableFile
+    case notOnePasswordExport
+    case unsafeArchive
+    case malformedData
+    case tooLarge
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadableFile: "The file could not be read. Choose it again."
+        case .notOnePasswordExport: "This is not a 1Password export (.1pux) file."
+        case .unsafeArchive: "The file was refused because its archive structure is unsafe or damaged. Nothing was imported."
+        case .malformedData: "The 1Password data in this file could not be read. Nothing was imported."
+        case .tooLarge: "The file is larger than Prizm reads for an import. Export fewer vaults from 1Password and try again."
+        }
+    }
+}

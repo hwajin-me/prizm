@@ -1,5 +1,6 @@
 import XCTest
 import Combine
+import LocalAuthentication
 @testable import Prizm
 
 @MainActor
@@ -25,15 +26,35 @@ final class UnlockViewModelBiometricTests: XCTestCase {
         mockAuth = MockAuthRepository()
         mockSync = MockSyncUseCase()
         sut      = UnlockViewModel(auth: mockAuth, sync: mockSync, account: stubAccount)
-        UserDefaults.standard.removeObject(forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.removeObject(forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.removeObject(forKey: "biometricUnlockEnabled")
+        AppDefaults.store.removeObject(forKey: "biometricEnrollmentPromptShown")
     }
 
     override func tearDown() async throws {
         cancellables.removeAll()
-        UserDefaults.standard.removeObject(forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.removeObject(forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.removeObject(forKey: "biometricUnlockEnabled")
+        AppDefaults.store.removeObject(forKey: "biometricEnrollmentPromptShown")
         try await super.tearDown()
+    }
+
+    func testPasswordUnlockWhileBiometricRemainsSuspended() async {
+        let biometric = SuspendedBiometric()
+        mockAuth.stubbedBiometricUnlockAvailable = true
+        let model = UnlockViewModel(auth: mockAuth, sync: mockSync, account: stubAccount, embeddedBiometric: biometric)
+        model.triggerEmbeddedBiometricIfAvailable()
+        for _ in 0..<100 where !biometric.started { await Task.yield() }
+        XCTAssertTrue(biometric.started)
+        model.password = "password"
+        model.unlock()
+        // audit H1: the waiting prompt must not make unlock() a silent no-op.
+        XCTAssertEqual(model.flowState, .loading, "Password entry is accepted while Touch ID waits")
+        // Password entry invalidates the prompt's LAContext; the system then ends the
+        // evaluation (the stub cannot observe invalidation, so the test ends it).
+        biometric.finish()
+        for _ in 0..<100 where !mockAuth.unlockWithPasswordCalled { await Task.yield() }
+        XCTAssertTrue(mockAuth.unlockWithPasswordCalled, "Password unlock runs once the superseded prompt has ended")
+        model.invalidate()
+        await model.finishInvalidation()
     }
 
     // MARK: - biometricUnlockAvailable
@@ -153,8 +174,8 @@ final class UnlockViewModelBiometricTests: XCTestCase {
         // Drive enrollment state through the real unlock flow:
         // biometrics capable + not enabled + prompt never shown → showEnrollmentPrompt = true
         mockAuth.stubbedDeviceBiometricCapable = true
-        UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.set(false, forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+        AppDefaults.store.set(false, forKey: "biometricEnrollmentPromptShown")
 
         let enrollExp = expectation(description: "enrollment prompt shown")
         sut.$showEnrollmentPrompt
@@ -178,13 +199,13 @@ final class UnlockViewModelBiometricTests: XCTestCase {
         await fulfillment(of: [vaultExp], timeout: 3.0)
 
         XCTAssertFalse(sut.showEnrollmentPrompt)
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: "biometricEnrollmentPromptShown"))
+        XCTAssertTrue(AppDefaults.store.bool(forKey: "biometricEnrollmentPromptShown"))
     }
 
     func testConfirmEnrollBiometric_transitionsToVault() async {
         mockAuth.stubbedDeviceBiometricCapable = true
-        UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.set(false, forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+        AppDefaults.store.set(false, forKey: "biometricEnrollmentPromptShown")
 
         let enrollExp = expectation(description: "enrollment prompt shown")
         sut.$showEnrollmentPrompt
@@ -208,13 +229,13 @@ final class UnlockViewModelBiometricTests: XCTestCase {
         await fulfillment(of: [vaultExp], timeout: 3.0)
 
         XCTAssertFalse(sut.showEnrollmentPrompt)
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: "biometricEnrollmentPromptShown"))
+        XCTAssertTrue(AppDefaults.store.bool(forKey: "biometricEnrollmentPromptShown"))
     }
 
     func testEnrollmentPrompt_reason_isFirstTime_onInitialUnlock() async {
         mockAuth.stubbedDeviceBiometricCapable = true
-        UserDefaults.standard.set(false, forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.set(false, forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.set(false, forKey: "biometricUnlockEnabled")
+        AppDefaults.store.set(false, forKey: "biometricEnrollmentPromptShown")
 
         let exp = expectation(description: "enrollment prompt shown with .firstTime reason")
         sut.$showEnrollmentPrompt
@@ -229,4 +250,15 @@ final class UnlockViewModelBiometricTests: XCTestCase {
 
         XCTAssertEqual(sut.enrollmentReason, .firstTime)
     }
+}
+
+@MainActor
+private final class SuspendedBiometric: EmbeddedBiometricUnlock {
+    var started = false
+    private var continuation: CheckedContinuation<Account, Error>?
+    func unlockWithBiometrics(context: LAContext) async throws -> Account {
+        started = true
+        return try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+    func finish() { continuation?.resume(throwing: CancellationError()); continuation = nil }
 }

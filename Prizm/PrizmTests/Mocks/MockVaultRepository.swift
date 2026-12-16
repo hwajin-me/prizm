@@ -8,6 +8,24 @@ import Foundation
 @MainActor
 final class MockVaultRepository: VaultRepository {
 
+    private(set) var sessionGeneration: UInt64 = 0
+    func populate(items: [VaultItem], folders: [Folder], organizations: [Organization],
+                  collections: [OrgCollection], syncedAt: Date, expectedGeneration: UInt64) throws {
+        guard expectedGeneration == sessionGeneration else { throw SyncError.sessionChanged }
+        populate(items: items, folders: folders, organizations: organizations,
+                 collections: collections, syncedAt: syncedAt)
+    }
+    var offlineReadOnly = false
+    func isReadOnly() async -> Bool { offlineReadOnly }
+
+    var sharedItemError: Error?
+    var sharedItemResult: VaultItem?
+    func shareItem(id: String, organizationId: String, collectionIds: [String]) async throws -> VaultItem {
+        if let sharedItemError { throw sharedItemError }
+        guard let result = sharedItemResult else { throw VaultError.itemNotFound(id) }
+        return result
+    }
+
     // MARK: - State
 
     private(set) var populatedItems: [VaultItem] = []
@@ -26,7 +44,7 @@ final class MockVaultRepository: VaultRepository {
     // MARK: - VaultRepository (write side)
 
     func populate(items: [VaultItem], folders: [Folder], organizations: [Organization],
-                  collections: [OrgCollection], syncedAt: Date) async {
+                  collections: [OrgCollection], syncedAt: Date) {
         populatedItems         = items
         populatedFolders       = folders
         populatedOrganizations = organizations
@@ -34,6 +52,7 @@ final class MockVaultRepository: VaultRepository {
     }
 
     func clearVault() async {
+        sessionGeneration &+= 1
         populatedItems         = []
         populatedFolders       = []
         populatedOrganizations = []
@@ -43,7 +62,12 @@ final class MockVaultRepository: VaultRepository {
 
     // MARK: - VaultRepository (read side)
 
-    func allItems() async throws -> [VaultItem] { populatedItems }
+    var allItemsCallCount = 0
+    var itemDetailCallCount = 0
+    func allItems() async throws -> [VaultItem] {
+        allItemsCallCount += 1
+        return populatedItems
+    }
 
     func folders() async throws -> [Folder] { populatedFolders }
 
@@ -61,6 +85,8 @@ final class MockVaultRepository: VaultRepository {
             return populatedItems
         case .favorites:
             return populatedItems.filter(\.isFavorite)
+        case .template(let template):
+            return populatedItems.filter { !$0.isDeleted && $0.template == template }
         case .type(let itemType):
             return populatedItems.filter { $0.content.matchesType(itemType) }
         case .folder(let folderId):
@@ -79,7 +105,7 @@ final class MockVaultRepository: VaultRepository {
             return populatedItems.filter { $0.collectionIds.contains(where: { orgColIds.contains($0) }) }
         case .collection(let colId):
             return populatedItems.filter { $0.collectionIds.contains(colId) }
-        case .newCollection:
+        case .newCollection, .securityCheck:
             return []
         }
     }
@@ -93,6 +119,7 @@ final class MockVaultRepository: VaultRepository {
     func itemCounts() async throws -> [SidebarSelection: Int] { [:] }
 
     func itemDetail(id: String) async throws -> VaultItem {
+        itemDetailCallCount += 1
         guard let item = populatedItems.first(where: { $0.id == id }) else {
             throw VaultError.itemNotFound(id)
         }

@@ -11,7 +11,7 @@ implementation and decide whether to trust it. No black boxes.
 
 Please do **not** open a public GitHub issue for security vulnerabilities.
 
-Report privately via GitHub's [Security Advisories](https://github.com/b0x42/prizm/security/advisories/new)
+Report privately via GitHub's [Security Advisories](https://github.com/hwajin-me/prizm/security/advisories/new)
 or email the maintainer directly (address in the GitHub profile). Include a description
 of the issue, steps to reproduce, and any relevant log output or proof of concept.
 
@@ -21,19 +21,56 @@ of the issue, steps to reproduce, and any relevant log output or proof of concep
 
 ### Data at rest
 
-No vault data is ever written to disk in plaintext. The only sensitive material
-persisted on disk is the **encrypted user key**, stored in the macOS Keychain under
+No vault data is ever written to disk in plaintext. Two kinds of encrypted material are
+persisted: an **encrypted vault snapshot** for offline use (the server's ciphertext, unchanged;
+see "Offline vault"), and the **encrypted user key**, stored in the macOS Keychain under
 `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` — accessible only when the Mac is
 unlocked and only on this specific device, excluded from iCloud Keychain and backups.
 
 | Data | How it is protected |
 |------|---------------------|
-| Vault items (passwords, card numbers, identities, notes, SSH keys, custom fields) | AES-256-CBC + HMAC-SHA256; decrypted in memory after unlock only, never written to disk |
+| Vault items (passwords, card numbers, identities, notes, SSH keys, custom fields) | AES-256-CBC + HMAC-SHA256; decrypted in memory after unlock only; only ciphertext is cached on disk |
 | File attachments | Two-layer AES-256-CBC + HMAC-SHA256; plaintext exists in memory only during upload/download; see "File Attachments" section |
 | Master password | Never stored anywhere; used transiently during KDF and then discarded |
 | Encrypted user key (`encUserKey`) | AES-256-CBC encrypted by the stretched master key; stored in Keychain |
 | Access and refresh tokens | Stored in Keychain under `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` |
 | KDF parameters | Stored in Keychain; required for offline unlock |
+
+### Offline vault
+
+The last sync response is kept exactly as the server sent it: names, passwords and notes are
+EncStrings that need your master password or Touch ID to open. The file is readable only by your
+user account and is deleted on sign-out. Item counts, dates and which organisation an item belongs to are
+not encrypted by the Bitwarden protocol and are therefore visible in that file. Offline, the vault is
+read-only.
+
+### AutoFill, passkeys and the Safari extension
+
+- The AutoFill provider unlocks the same offline snapshot in its own process. macOS receives the
+  site address, user name and passkey identifiers it needs to offer suggestions, never a secret.
+- The Safari extension holds no vault data. Each fill asks the running, unlocked app through a local
+  socket; the app checks the code signature of the caller, the page's origin against the item's URIs,
+  and a single-use grant that expires in seconds. One-time code seeds never leave the app.
+- Login data is never filled over plain HTTP (except on this Mac) or into embedded frames. Card data in a
+  payment frame, and passport, licence or social security numbers, need an explicit confirmation each time.
+- Items that require the master password again are never filled automatically.
+- To order suggestions, Prizm keeps the time each login was last filled, keyed by the item's random ID,
+  in the App Group preferences. It holds no name, site or account, stays there while the vault is locked
+  (the order would be lost otherwise) and is deleted on sign-out, account change or server change.
+- A QuickType suggestion tapped in another app or browser reaches the provider without the page address
+  (the system passes only the chosen identity), so the provider can check it only against the saved
+  origin and cannot see whether the page itself is HTTP. Logins saved for an `http://` origin are
+  therefore never completed from QuickType directly; the provider shows its list so the user chooses.
+
+### Settings sync
+
+Optional and off by default. Only preferences and the server address and account email are stored in your
+iCloud key-value storage. Passwords, tokens, keys and vault data are never included.
+
+### Clipboard
+
+Copied secrets are marked as concealed and removed after 30 seconds, on lock, on sign-out and when Prizm
+quits, unless something else was copied since.
 
 ### Data in transit
 
@@ -44,6 +81,32 @@ never receives plaintext vault content or the master key at any point.
 
 Authentication sends a one-way derived hash (`serverHash`) rather than the master
 password itself.
+
+**Hostile-server defences.** The server is not trusted to choose how much protection
+the master password gets, or how ciphertext is authenticated:
+
+- *KDF floor.* Before anything derived from the master password is sent, Prizm refuses
+  parameters below Bitwarden's client minimums (PBKDF2-SHA256 5,000 iterations; Argon2id
+  2 iterations, 16 MiB, parallelism 1; source: `bitwarden/clients`
+  `libs/key-management/src/models/kdf-config.ts`). PBKDF2 below 600,000 iterations
+  (OWASP 2023) signs in with a warning.
+- *KDF pin.* The last accepted parameters are kept per server and account in the
+  Keychain (they survive sign-out). Weaker parameters than before need explicit
+  confirmation; refusing stops sign-in before the password hash is sent.
+- *No MAC stripping.* Type 0 (AES-CBC without HMAC) ciphertext is refused whenever the
+  key has a MAC part, and always for the user key, private key and organization keys.
+  An account whose user key is still type 0 must be upgraded in the Bitwarden web vault.
+- *Bounded responses.* Response bodies are streamed with per-endpoint limits (256 MiB
+  for sync, 16 MiB otherwise). Plain HTTP is refused, and a redirect is followed only to
+  the same HTTPS host and port, so bearer tokens never go to another host.
+- *Organization key pinning (trust on first use).* Organization keys arrive wrapped to
+  the user's RSA public key, and the server chooses what it wraps: a malicious server
+  can substitute its own key and read items saved into the organization afterwards. The
+  protocol cannot prevent this. Prizm pins an HMAC-SHA256 fingerprint of each
+  organization key per account in the Keychain (keyed with a random per-account secret).
+  When a key changes, saving into that organization is blocked until the user confirms
+  the rotation. **Limits:** the first key seen is trusted; items the server already
+  holds cannot be protected by pinning; a user who confirms a substituted key accepts it.
 
 ### Algorithms
 

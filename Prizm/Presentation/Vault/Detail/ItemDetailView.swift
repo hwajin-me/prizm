@@ -5,9 +5,12 @@ import SwiftUI
 /// Detail pane: type-specific content, metadata footer, edit sheet.
 struct ItemDetailView: View {
 
+    @Environment(\.vaultReadOnly) private var readOnly
+
     let item:              VaultItem?
     let faviconLoader:     FaviconLoader
     let folders:           [Folder]
+    var collections: [OrgCollection] = []
     var organizations:     [Organization] = []
     let onCopy:            (String) -> Void
     let makeEditViewModel: (VaultItem) -> ItemEditViewModel
@@ -26,11 +29,25 @@ struct ItemDetailView: View {
     var onEditSheetChanged: ((Bool) -> Void)? = nil
     var onSoftDelete: ((String) async -> Void)? = nil
     var onRestore: ((String) async -> Void)? = nil
-    var onPermanentDelete: ((String) async -> Void)? = nil
     /// Creates a tracker for the Verification Code card (injected from `AppContainer`).
     var makeCodesViewModel: (() -> TOTPCodesViewModel)? = nil
+    var verifiedItemID: String?
+    /// Asks for the master password, then runs the closure. Used by re-prompt secrets.
+    var onVerify: ((VaultItem, @escaping @MainActor () -> Void) -> Void)?
     var editTrigger: Int = 0
     var saveTrigger: Int = 0
+    var metadataItems: [VaultItem] = []
+    /// Built once per vault change by the view model; the pane only reads from it.
+    var metadataIndex = ItemMetadataIndex()
+    /// Changes whenever `metadataItems` does; observed instead of comparing the whole array.
+    var itemsRevision = 0
+    var onSelectRelated: ((VaultItem) -> Void)?
+    var onMenuAction: ((VaultMenuAction, VaultItem) -> Void)? = nil
+    var loadMetadataIcon: ((URL) async -> Data?)?
+    /// Opens a folder, collection or organization from its label in the header.
+    var onShowLocation: ((SidebarSelection) -> Void)? = nil
+    /// Local change history (this Mac only); nil leaves only the synced password history.
+    var itemHistory: (any ItemHistoryRepository)? = nil
 
     @State private var isEditSheetPresented = false
     @State private var editViewModel: ItemEditViewModel?
@@ -39,49 +56,127 @@ struct ItemDetailView: View {
     // ViewModel directly — eliminating the race where the sheet body evaluated before
     // the optional ViewModel state was committed, producing a blank sheet window.
     @State private var addAttachmentViewModel: AttachmentAddViewModel?
+    @State private var attachmentError: String?
     @State private var isPickingAttachment = false   // drives spinner while NSOpenPanel blocks
 
     @State private var batchAttachmentViewModel: AttachmentBatchViewModel?
 
+    @State private var historyModel: ItemHistoryViewModel?
+    /// Why the custom icon the user set cannot be shown (the header falls back to a favicon).
+    @State private var iconError: String?
+    /// Set by Change History's Restore; applied after its sheet closes.
+    @State private var pendingRestore: ItemHistoryViewModel.Row?
+
     @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder private var offlineEditingNotice: some View {
+        if readOnly {
+            Text("Offline — your draft is preserved. Sync before saving.")
+                .font(Typography.fieldValue)
+                .padding()
+        }
+    }
+
+    private func secretGate(for item: VaultItem) -> SecretGate {
+        SecretGate(isLocked: item.reprompt != 0 && verifiedItemID != item.id,
+                   hiddenReason: permissions(for: item).viewSecrets ? nil : ItemPermissions.hiddenSecretsReason,
+                   unlock: { then in onVerify?(item, then) })
+    }
+
+    /// Rows of a "Sign in with" target: hidden if the target's collection hides passwords, and
+    /// still behind this item's re-prompt (the target itself has none, or no rows are shown).
+    private func linkedGate(item: VaultItem, target: VaultItem) -> SecretGate {
+        SecretGate.linked(own: secretGate(for: item), target: secretGate(for: target))
+    }
+
+    private func permissions(for item: VaultItem) -> ItemPermissions {
+        ItemPermissions(item: item, collections: collections)
+    }
 
     var body: some View {
         if let item {
-            ScrollView {
-                VStack(spacing: 0) {
+            Form {
+                Group {
                     if item.isDeleted { trashBanner(for: item) }
 
                     itemHeader(for: item)
+                    if let iconError { InlineNotice(message: iconError, isError: true) }
+                    if secretGate(for: item).isLocked {
+                        HStack {
+                            InlineNotice(message: "Secrets in this item need your master password.")
+                            Spacer()
+                            Button("Verify…") { onVerify?(item, {}) }
+                        }
+                    }
+                    signInSection(for: item)
+                    relatedItemsSection(for: item)
                     typeDetailView(for: item)
+                    if let attachmentError { InlineNotice(message: attachmentError, isError: true) }
                     attachmentsSection(for: item)
-                    organizationRow(for: item)
-                    folderRow(for: item)
 
-                    Spacer(minLength: 20)
                     metadataFooter(for: item)
                 }
             }
+            .contextMenu {
+                VaultItemActions(item: item, readOnly: readOnly, permissions: permissions(for: item)) {
+                    onMenuAction?($0, item)
+                }
+            }
+            .environment(\.secretGate, secretGate(for: item))
+            .environment(\.itemEditBlockedReason, permissions(for: item).edit ? nil : ItemPermissions.readOnlyReason)
+            .id(item.id)
+            .formStyle(.grouped)
+            .onChange(of: item.id) { _, _ in iconError = nil }
+            .onDisappear {
+                iconError = nil
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .sheet(isPresented: Binding(get: { historyModel != nil }, set: { if !$0 { historyModel = nil } }),
+                   onDismiss: {
+                       guard let row = pendingRestore else { return }
+                       pendingRestore = nil
+                       applyRestore(row, to: item)
+                   }) {
+                if let historyModel {
+                    ItemHistoryView(model: historyModel, itemName: item.name, onCopy: onCopy,
+                                    onRestore: permissions(for: item).blockedReason(for: .edit) == nil && !readOnly
+                                        ? { pendingRestore = $0 } : nil)
+                        .environment(\.secretGate, secretGate(for: item))
+                        .environment(\.vaultReadOnly, readOnly)
+                        .prizmWindowChrome()
+                }
+            }
+            .onChange(of: item.id) { historyModel = nil; pendingRestore = nil }
             .sheet(isPresented: $isEditSheetPresented, onDismiss: {
                 editViewModel = nil
                 onEditSheetChanged?(false)
             }) {
                 if let vm = editViewModel {
+                    // Read-only (offline, or the item's collection) disables only mutations:
+                    // Discard and Esc keep working so the sheet can always be left.
                     ItemEditView(viewModel: vm, isPresented: $isEditSheetPresented,
                                  onDelete: onSoftDelete)
+                        .environment(\.vaultReadOnly, readOnly)
+                        .safeAreaInset(edge: .top) { offlineEditingNotice }
                 }
             }
             .sheet(item: $addAttachmentViewModel, onDismiss: {
                 onAttachmentsChanged?()
             }) { vm in
                 AttachmentConfirmSheet(viewModel: vm)
+                    .environment(\.vaultReadOnly, readOnly)
+                    .safeAreaInset(edge: .top) { offlineEditingNotice }
             }
             .sheet(item: $batchAttachmentViewModel, onDismiss: {
                 onAttachmentsChanged?()
             }) { vm in
                 AttachmentBatchSheet(viewModel: vm)
+                    .environment(\.vaultReadOnly, readOnly)
+                    .safeAreaInset(edge: .top) { offlineEditingNotice }
             }
+            .onChange(of: itemsRevision) { _, _ in editViewModel?.metadataItems = metadataItems }
             .onChange(of: editTrigger) { if !item.isDeleted { openEditSheet(for: item) } }
-            .onChange(of: saveTrigger) { editViewModel?.save() }
+            .onChange(of: saveTrigger) { if !readOnly { editViewModel?.save() } }
         } else {
             ContentUnavailableView(
                 "No Item Selected",
@@ -96,62 +191,90 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private func itemHeader(for item: VaultItem) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            FaviconView(
-                domain:   primaryDomain(for: item),
-                itemType: itemType(for: item),
-                loader:   faviconLoader,
-                size:     36
-            )
-            Text(item.name.isEmpty ? " " : item.name)
-                .font(Typography.pageTitle)
-                .accessibilityIdentifier(AccessibilityID.Detail.itemName)
+        HStack(alignment: .center, spacing: Spacing.rowHorizontal) {
+            // Click, drop or paste on the icon to change it; saved at once (ItemIconEditor.swift).
+            ItemDetailIconControl(item: item, collections: collections, readOnly: readOnly,
+                                  makeEditViewModel: makeEditViewModel) {
+                VaultItemIcon(row: ItemListRow(item: item, orgName: nil), faviconLoader: faviconLoader,
+                              size: ControlMetrics.iconLarge, loadMetadataIcon: loadMetadataIcon,
+                              onIconFailure: { iconError = $0 })
+            }
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                Text(item.name.isEmpty ? "Untitled" : item.name)
+                    .font(Typography.pageTitle)
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(AccessibilityID.Detail.itemName)
+                DetailTagLayout {
+                    ForEach(headerLabels(for: item), id: \.self) { kind in
+                        ItemLabel(kind: kind, action: labelAction(kind, item: item))
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, Spacing.pageTop)
-        .padding(.horizontal, Spacing.pageMargin)
         .padding(.bottom, Spacing.pageHeaderBottom)
     }
 
+    /// Where the item lives. Labelled rows replace the old unlabelled Folder/Organization cards.
     @ViewBuilder
-    private func organizationRow(for item: VaultItem) -> some View {
-        if let orgId = item.organizationId,
-           let org = organizations.first(where: { $0.id == orgId }) {
-            DetailSectionCard("Organization") {
-                FieldRowView(label: "", value: org.name, itemId: item.id)
-            }
-        }
+    /// Type, location (organization, collections, folder) and traits, as wrapping labels.
+    private func headerLabels(for item: VaultItem) -> [ItemLabelKind] {
+        let type = item.template.map { ($0.title, $0.symbol) } ?? (item.displayType.displayName, item.displayType.sfSymbol)
+        return ItemLabelKind.labels(
+            for: item, typeName: type.0, typeSymbol: type.1,
+            folderName: item.folderId.flatMap { id in folders.first { $0.id == id }?.name },
+            organizationName: item.organizationId.flatMap { id in organizations.first { $0.id == id }?.name },
+            collectionNames: collections.filter { item.collectionIds.contains($0.id) }.map(\.name),
+            permissions: permissions(for: item))
     }
 
-    @ViewBuilder
-    private func folderRow(for item: VaultItem) -> some View {
-        if let folderId = item.folderId,
-           let folder = folders.first(where: { $0.id == folderId }) {
-            DetailSectionCard("Folder") {
-                FieldRowView(label: "", value: folder.name, itemId: item.id)
-            }
+    /// Location labels open their place in the sidebar; the others are plain labels.
+    private func labelAction(_ kind: ItemLabelKind, item: VaultItem) -> (() -> Void)? {
+        guard let onShowLocation else { return nil }
+        switch kind {
+        case .folder:
+            guard let id = item.folderId else { return nil }
+            return { onShowLocation(.folder(id)) }
+        case .organization:
+            guard let id = item.organizationId else { return nil }
+            return { onShowLocation(.organization(id)) }
+        case .collection(let name):
+            guard let id = collections.first(where: { $0.name == name && item.collectionIds.contains($0.id) })?.id else { return nil }
+            return { onShowLocation(.collection(id)) }
+        default:
+            return nil
         }
     }
 
     private func metadataFooter(for item: VaultItem) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 0) {
-                Text("Updated:")
-                    .frame(width: 70, alignment: .leading)
-                Text(item.revisionDate.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year()))
+        Grid(alignment: .leading, horizontalSpacing: Spacing.headerGap, verticalSpacing: Spacing.small) {
+            GridRow {
+                Text("Updated")
+                Text(item.revisionDate.formatted(date: .abbreviated, time: .shortened))
             }
-            HStack(spacing: 0) {
-                Text("Created:")
-                    .frame(width: 70, alignment: .leading)
-                Text(item.creationDate.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year()))
+            GridRow {
+                Text("Created")
+                Text(item.creationDate.formatted(date: .abbreviated, time: .shortened))
             }
         }
-        .font(Typography.fieldValue)
+        .font(Typography.utility)
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.pageMargin)
+        .overlay(alignment: .trailing) {
+            if hasHistory(item) {
+                Button("Change History…") { openHistory(for: item) }
+                    .accentLinkButton()
+                    .font(Typography.utility)
+                    .help(secretGate(for: item).isLocked
+                          ? "Verify your master password to see earlier values"
+                          : "Show earlier values of this item's fields")
+            }
+        }
         .padding(.top, Spacing.cardTop)
         .padding(.bottom, Spacing.cardBottom)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -161,35 +284,67 @@ struct ItemDetailView: View {
             Text("This item is in Trash.").font(Typography.bannerText).foregroundStyle(.secondary)
             Spacer()
         }
-        .padding(.horizontal, Spacing.pageMargin)
         .padding(.vertical, Spacing.headerGap)
         .background(Color.secondary.opacity(Opacity.trashBanner(contrast)))
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier(AccessibilityID.Trash.statusBanner)
+    }
+
+    // MARK: - Change History
+
+    private func hasHistory(_ item: VaultItem) -> Bool {
+        if itemHistory != nil { return true }
+        if case .login(let login) = item.content { return !login.passwordHistory.isEmpty }
+        return false
+    }
+
+    /// Re-prompt items verify first, so the history sheet never stacks the verification sheet.
+    private func openHistory(for item: VaultItem) {
+        let open: @MainActor () -> Void = {
+            var passwords: [PasswordHistoryEntry] = []
+            if case .login(let login) = item.content { passwords = login.passwordHistory }
+            historyModel = ItemHistoryViewModel(itemID: item.id, passwordHistory: passwords, repository: itemHistory)
+        }
+        if secretGate(for: item).isLocked { onVerify?(item, open) } else { open() }
+    }
+
+    private func applyRestore(_ row: ItemHistoryViewModel.Row, to item: VaultItem) {
+        openEditSheet(for: item)
+        guard let editViewModel else { return }
+        if !editViewModel.restoreField(key: row.fieldKey, label: row.label, value: row.value ?? "") {
+            attachmentError = "That field no longer exists in this item, so its earlier value cannot be restored."
+        }
     }
 
     // MARK: - Edit sheet
 
     private func openEditSheet(for item: VaultItem) {
-        guard !isEditSheetPresented else { return }
+        guard !readOnly, (item.reprompt == 0 || verifiedItemID == item.id), !isEditSheetPresented,
+              permissions(for: item).blockedReason(for: .edit) == nil else { return }
         editViewModel = makeEditViewModel(item)
+        editViewModel?.repromptVerified = verifiedItemID == item.id
         isEditSheetPresented = true
         onEditSheetChanged?(true)
     }
 
-    // MARK: - Helpers
-
-    private func primaryDomain(for item: VaultItem) -> String? {
-        guard case .login(let l) = item.content, let first = l.uris.first else { return nil }
-        return URL(string: first.uri)?.host
-    }
-
-    private func itemType(for item: VaultItem) -> ItemType {
-        switch item.content {
-        case .login:      .login
-        case .card:       .card
-        case .identity:   .identity
-        case .secureNote: .secureNote
-        case .sshKey:     .sshKey
+    @ViewBuilder
+    private func relatedItemsSection(for item: VaultItem) -> some View {
+        let related = metadataIndex.related(to: item)
+        if !related.isEmpty {
+            NativeDetailSection("Related items") {
+                ForEach(related) { relatedItem in
+                    Button {
+                        onSelectRelated?(relatedItem)
+                    } label: {
+                        Label(relatedItem.name, systemImage: "arrow.up.right")
+                            .font(Typography.fieldValue)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.vertical, Spacing.rowVertical)
+                    .accessibilityLabel("Open related item \(relatedItem.name)")
+                }
+            }
         }
     }
 
@@ -213,7 +368,7 @@ struct ItemDetailView: View {
     }
 
     private func openAddAttachmentSheet(for item: VaultItem) {
-        guard addAttachmentViewModel == nil, !isPickingAttachment,
+        guard !readOnly, addAttachmentViewModel == nil, !isPickingAttachment,
               let factory = makeAddAttachmentViewModel else { return }
         let vm = factory(item.id)
         // isPickingAttachment drives the spinner independently of the ViewModel reference.
@@ -223,7 +378,9 @@ struct ItemDetailView: View {
         // by the NSOpenPanel session.
         isPickingAttachment = true
         Task {
+            attachmentError = nil
             await vm.selectFile()
+            attachmentError = vm.sizeError
             isPickingAttachment = false
             if vm.isConfirming {
                 // Single file — show the per-file confirm sheet.
@@ -240,7 +397,7 @@ struct ItemDetailView: View {
     private func openBatchAttachmentSheet(for item: VaultItem, with urls: [URL]) {
         // Reject new drops while an upload is already in progress (task 6b.4).
         if let existing = batchAttachmentViewModel, existing.isUploading { return }
-        guard batchAttachmentViewModel == nil,
+        guard !readOnly, batchAttachmentViewModel == nil,
               let factory = makeBatchAttachmentViewModel else { return }
         let vm = factory(item.id)
         vm.loadItems(from: urls)
@@ -248,13 +405,104 @@ struct ItemDetailView: View {
     }
 
     @ViewBuilder
+    private func signInSection(for item: VaultItem) -> some View {
+        // Parsed once per sync in the index; only an item not indexed yet is parsed here.
+        let metadata = metadataIndex.metadata[item.id] ?? item.itemMetadata
+        if let provider = metadata.signInWith {
+            NativeDetailSection("Sign In") {
+                if let targetID = metadata.signInItemID {
+                    if let target = metadataIndex.itemsByID[targetID],
+                       case .login(let login) = target.content,
+                       (try? metadata.resolveSignInChain(itemID: item.id, metadata: metadataIndex.metadata)) != nil {
+                        HStack {
+                            if let icon = (metadataIndex.metadata[target.id] ?? target.itemMetadata).icon {
+                                ItemMetadataIcon(icon: icon, load: loadMetadataIcon, item: target)
+                            }
+                            Label(target.name, systemImage: "key.fill").font(Typography.fieldValue)
+                        }
+                        if target.reprompt == 0 {
+                            // The linked item's own rules apply, not this item's: an organization
+                            // login with hidden passwords stays hidden when a personal item links to it.
+                            Group {
+                                if let username = login.username {
+                                    FieldRowView(label: "Username", value: username, itemId: target.id, onCopy: onCopy)
+                                }
+                                if let password = login.password {
+                                    FieldRowView(label: "Password", value: password, itemId: target.id, isMasked: true, onCopy: onCopy)
+                                }
+                            }
+                            .environment(\.secretGate, linkedGate(item: item, target: target))
+                        } else {
+                            Text("Open this item to verify access before copying credentials.").font(Typography.utility)
+                        }
+                        HStack {
+                            Button("Open \(target.name)") { onSelectRelated?(target) }
+                            if let website = SignInProviders.website(of: target) {
+                                Link("Open Website", destination: website)
+                            }
+                        }
+                    } else {
+                        Label("Linked login is missing or contains a cycle.", systemImage: "exclamationmark.triangle")
+                            .font(Typography.bannerText)
+                    }
+                } else {
+                    if let url = SignInProviders.website(for: provider) {
+                        Link("Sign in with \(provider)", destination: url)
+                    } else { Text("Sign in with \(provider)").font(Typography.fieldValue) }
+                }
+            }
+        }
+        let dependents = metadataIndex.dependents(of: item.id)
+        if !dependents.isEmpty {
+            NativeDetailSection(dependents.count == 1 ? "Used to sign in to 1 item" : "Used to sign in to \(dependents.count) items") {
+                ForEach(dependents) { dependent in
+                    Button(dependent.name) { onSelectRelated?(dependent) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func typeDetailView(for item: VaultItem) -> some View {
         switch item.content {
-        case .login(let l):      LoginDetailView(item: item, login: l, onCopy: onCopy, makeCodesViewModel: makeCodesViewModel)
+        case .login(let l):      LoginDetailView(item: item, login: l, onCopy: onCopy, makeCodesViewModel: makeCodesViewModel, removePasskey: { credentialID in
+            guard let useCase = makeEditViewModel(item).removePasskeyUseCase else { throw PasskeyError.invalidRequest }
+            try await useCase.execute(itemId: item.id, credentialId: credentialID)
+            onAttachmentsChanged?()
+        }, onRestorePassword: permissions(for: item).canRestorePassword ? { password in
+            openEditSheet(for: item)
+            editViewModel?.restorePassword(password)
+        } : nil)
         case .card(let c):       CardDetailView(item: item, card: c, onCopy: onCopy)
         case .identity(let i):   IdentityDetailView(item: item, identity: i, onCopy: onCopy)
         case .secureNote(let n): SecureNoteDetailView(item: item, secureNote: n, onCopy: onCopy)
         case .sshKey(let k):     SSHKeyDetailView(item: item, sshKey: k, onCopy: onCopy)
         }
+    }
+}
+
+/// Wraps semantic tags without imposing a minimum detail-column width.
+private struct DetailTagLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(width: bounds.width, subviews: subviews)
+        for (index, point) in result.points.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
+                                 proposal: ProposedViewSize(width: min(bounds.width, subviews[index].sizeThatFits(.unspecified).width), height: nil))
+        }
+    }
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
+        var points: [CGPoint] = []
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0 && x + size.width > width { x = 0; y += rowHeight + Spacing.tagGap; rowHeight = 0 }
+            points.append(CGPoint(x: x, y: y))
+            x += size.width + Spacing.tagGap; rowHeight = max(rowHeight, size.height)
+            usedWidth = max(usedWidth, x - Spacing.tagGap)
+        }
+        return (CGSize(width: width.isFinite ? width : usedWidth, height: y + rowHeight), points)
     }
 }

@@ -5,19 +5,39 @@ import Foundation
 actor MockSyncRepository: SyncRepository {
 
     // MARK: - State observations
-    // nonisolated(unsafe) allows tests to read/write without await — safe in single-threaded tests.
+    // Observations are synchronized across actor and test executors.
 
-    nonisolated(unsafe) var syncCalled: Bool = false
-    nonisolated(unsafe) var progressMessages: [String] = []
+    private nonisolated let locked_syncCalled = MockLockedValue<Bool>(false)
+    nonisolated var syncCalled: Bool {
+        get { locked_syncCalled.value }
+        set { locked_syncCalled.value = newValue }
+        _modify { yield &locked_syncCalled.value }
+    }
+    private nonisolated let locked_progressMessages = MockLockedValue<[String]>([])
+    nonisolated var progressMessages: [String] {
+        get { locked_progressMessages.value }
+        set { locked_progressMessages.value = newValue }
+        _modify { yield &locked_progressMessages.value }
+    }
 
     // MARK: - Stubs
 
-    nonisolated(unsafe) var stubbedSyncResult: SyncResult = SyncResult(
+    private nonisolated let locked_stubbedSyncResult = MockLockedValue<SyncResult>(SyncResult(
         syncedAt:              Date(),
         totalCiphers:          0,
         failedDecryptionCount: 0
-    )
-    nonisolated(unsafe) var syncShouldThrow: Error?
+    ))
+    nonisolated var stubbedSyncResult: SyncResult {
+        get { locked_stubbedSyncResult.value }
+        set { locked_stubbedSyncResult.value = newValue }
+        _modify { yield &locked_stubbedSyncResult.value }
+    }
+    private nonisolated let locked_syncShouldThrow = MockLockedValue<Error?>(nil)
+    nonisolated var syncShouldThrow: Error? {
+        get { locked_syncShouldThrow.value }
+        set { locked_syncShouldThrow.value = newValue }
+        _modify { yield &locked_syncShouldThrow.value }
+    }
 
     // MARK: - SyncRepository
 

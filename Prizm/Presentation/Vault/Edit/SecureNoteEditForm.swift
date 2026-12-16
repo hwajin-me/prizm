@@ -10,15 +10,19 @@ struct SecureNoteEditForm: View {
     @Binding var draft: DraftSecureNoteContent
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        Group {
+            Group {
 
-                DetailSectionCard("Note") {
+                Section("Note") {
                     OptionalEditFieldRow(label: "Note", value: $draft.notes)
                 }
 
+                if let template = ItemTemplate.parse(draft.customFields.map { CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId) }), !template.isIdentity {
+                    TemplateEditSection(template: template, fields: $draft.customFields)
+                }
                 CustomFieldsEditSection(fields: $draft.customFields)
             }
         }
+
     }
 }

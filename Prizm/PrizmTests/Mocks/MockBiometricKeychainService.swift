@@ -6,6 +6,7 @@ final class MockBiometricKeychainService: BiometricKeychainService {
     private var store: [String: Data] = [:]
     var readError: Error?
     var writeError: Error?
+    var deleteError: Error?
 
     func writeBiometric(data: Data, key: String) throws {
         if let err = writeError { throw err }
@@ -25,6 +26,7 @@ final class MockBiometricKeychainService: BiometricKeychainService {
     }
 
     func deleteBiometric(key: String) throws {
+        if let deleteError { throw deleteError }
         store.removeValue(forKey: key)
     }
 }

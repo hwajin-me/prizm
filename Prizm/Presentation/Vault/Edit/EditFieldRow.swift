@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // MARK: - EditFieldRow
 
@@ -17,25 +18,24 @@ struct EditFieldRow: View {
     /// When `true` the value field expands to a multiline `TextEditor`.
     var isMultiline: Bool = false
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(Typography.fieldLabel)
-                .foregroundStyle(.secondary)
+    private var example: String {
+        switch label {
+        case "Username": "name@example.com"
+        case "Website or App": "https://example.com"
+        case "Cardholder Name", "First Name": "Alex"
+        case "Email": "name@example.com"
+        default: ""
+        }
+    }
 
+    var body: some View {
+        Group {
             if isMultiline {
-                TextEditor(text: $text)
-                    .font(Typography.fieldValue)
-                    .frame(minHeight: 64, maxHeight: 200)
-                    .scrollContentBackground(.hidden)
+                NotesInput(title: label, text: $text)
             } else {
-                TextField(label, text: $text)
-                    .font(Typography.fieldValue)
-                    .textFieldStyle(.plain)
+                LabeledTextInput(title: label, text: $text, example: example)
             }
         }
-        .padding(.vertical, Spacing.rowVertical)
-        .padding(.horizontal, Spacing.rowHorizontal)
     }
 }
 
@@ -53,7 +53,7 @@ struct OptionalEditFieldRow: View {
             text: Binding(
                 get:  { value ?? "" },
                 set:  { value = $0.isEmpty ? nil : $0 }
-            )
+            ), isMultiline: label == "Notes" || label == "Note"
         )
     }
 }
@@ -72,23 +72,21 @@ struct MaskedEditFieldRow: View {
     /// The binding receives the generated value when the user taps "Use".
     var generatorBinding: Binding<String?>?
 
-    @State private var isRevealed = false
+    @State private var isRevealed = SecretVisibility.initiallyRevealed(
+        visibleByDefault: AppDefaults.store.bool(forKey: SecretVisibility.defaultsKey))
+    @AppStorage(SecretVisibility.defaultsKey, store: AppDefaults.store) private var visibleByDefault = false
     /// Background task that auto-masks after the sensitive-field timeout.
     @State private var maskTask: Task<Void, Never>?
     @State private var showGenerator = false
     @State private var generatorVM: PasswordGeneratorViewModel?
+    @Environment(\.randomnessProvider) private var randomness
 
-    // TODO: make the timeout app-wide configurable (UserDefaults pref) — deferred to v2.
-    // Using 30 s as a sensible default, matching the clipboard auto-clear interval.
-    private let revealTimeout: Duration = .seconds(30)
+    @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var revealTimeoutSeconds = SecretDisplay.revealTimeoutSeconds
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
-                    .font(Typography.fieldLabel)
-                    .foregroundStyle(.secondary)
-
+        LabeledContent(label) {
+            HStack(spacing: Spacing.headerGap) {
+                Group {
                 if isRevealed {
                     TextField(
                         label,
@@ -97,6 +95,7 @@ struct MaskedEditFieldRow: View {
                             set:  { value = $0.isEmpty ? nil : $0 }
                         )
                     )
+                    .accessibilityLabel(label)
                     .font(Typography.fieldValue.monospaced())
                     .textFieldStyle(.plain)
                 } else {
@@ -107,23 +106,24 @@ struct MaskedEditFieldRow: View {
                             set:  { value = $0.isEmpty ? nil : $0 }
                         )
                     )
+                    .accessibilityLabel(label)
                     .font(Typography.fieldValue.monospaced())
                     .textFieldStyle(.plain)
                 }
-            }
-            Spacer()
+                }
+                .multilineTextAlignment(.trailing)
 
-            if generatorBinding != nil {
+            if generatorBinding != nil, let randomness {
                 Button {
                     if generatorVM == nil {
-                        generatorVM = PasswordGeneratorViewModel(provider: CryptographicRandomnessProvider())
+                        generatorVM = PasswordGeneratorViewModel(provider: randomness)
                     }
                     showGenerator.toggle()
                 } label: {
                     Image(systemName: "wand.and.stars")
                         .imageScale(.small)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .help("Generate password")
                 .accessibilityLabel("Generate password")
                 .accessibilityIdentifier(AccessibilityID.Generator.triggerButton)
@@ -147,26 +147,39 @@ struct MaskedEditFieldRow: View {
                 Image(systemName: isRevealed ? "eye.slash" : "eye")
                     .imageScale(.small)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .help(isRevealed ? "Hide" : "Reveal")
             .accessibilityLabel(isRevealed ? "Hide \(label)" : "Reveal \(label)")
+            }
         }
-        .padding(.vertical, Spacing.rowVertical)
-        .padding(.horizontal, Spacing.rowHorizontal)
+        .onDisappear { maskNow() }
+        .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in maskNow() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in resetToDefault() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in resetToDefault() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in resetToDefault() }
+        .onChange(of: visibleByDefault) { resetToDefault() }
     }
 
     private func reveal() {
         isRevealed = true
         // Cancel any outstanding mask task before scheduling a new one.
         maskTask?.cancel()
+        guard let delay = SecretVisibility.autoHideDelay(visibleByDefault: visibleByDefault,
+                                                         timeout: revealTimeoutSeconds) else { return }
         maskTask = Task { @MainActor in
             do {
-                try await Task.sleep(for: revealTimeout)
+                try await Task.sleep(for: .seconds(delay))
                 maskNow()
             } catch {
                 // Task cancelled (e.g., user manually re-hid) — do nothing.
             }
         }
+    }
+
+    /// Back to the user's default: hidden, or shown when secrets are visible by default.
+    private func resetToDefault() {
+        maskNow()
+        isRevealed = SecretVisibility.initiallyRevealed(visibleByDefault: visibleByDefault)
     }
 
     private func maskNow() {

@@ -1,10 +1,3 @@
-//
-//  Config.swift
-//  Prizm
-//
-//  Created by Benjamin Burzan on 16.03.26.
-//
-
 import Foundation
 
 // MARK: - Vault lock notification
@@ -13,7 +6,7 @@ extension Notification.Name {
     /// Posted on the main thread whenever the vault is locked (sign-out or explicit lock).
     /// `ItemEditViewModel` subscribes to dismiss the edit sheet immediately, without a
     /// confirmation prompt, and clear the `DraftVaultItem` from memory (Constitution §III).
-    static let vaultDidLock = Notification.Name("com.prizm.vaultDidLock")
+    nonisolated static let vaultDidLock = Notification.Name("com.prizm.vaultDidLock")
 
     /// Posted on the main thread whenever the vault is successfully unlocked (password
     /// or biometric). `BiometricUnlockToggleViewModel` subscribes to clear a stale

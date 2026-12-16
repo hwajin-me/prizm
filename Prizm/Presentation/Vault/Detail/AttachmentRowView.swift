@@ -14,6 +14,7 @@ struct AttachmentRowView: View {
     // Action callbacks — wired by the parent view.
     // Default no-ops keep task-5 callers (no ViewModel yet) compiling.
     var onOpen:       () -> Void = {}
+    var onPreview:    () -> Void = {}
     var onSaveToDisk: () -> Void = {}
     var onDelete:     () -> Void = {}
     var onRetry:      () -> Void = {}
@@ -21,85 +22,21 @@ struct AttachmentRowView: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            // File icon + name + size
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(attachment.fileName)
-                        .font(Typography.fieldValue)
-                        .lineLimit(1)
-                        .foregroundStyle(.primary)
-                    Text(attachment.sizeName)
-                        .font(Typography.listSubtitle)
-                        .foregroundStyle(.secondary)
-                }
-            } icon: {
-                Image(systemName: "doc")
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
+        Group {
             if attachment.isUploadIncomplete {
-                incompleteActions
-            } else if isHovered {
-                normalActions
+                HStack { Label(attachment.fileName, systemImage: "doc"); Spacer(); incompleteActions }
+            } else {
+                NativeAttachmentRow(name: attachment.fileName, bytes: Int64(attachment.size),
+                                    quickLook: onPreview, open: onOpen, save: onSaveToDisk, remove: onDelete,
+                                    attachmentID: attachment.id)
             }
         }
         .padding(.vertical, Spacing.rowVertical)
-        .padding(.horizontal, Spacing.rowHorizontal)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            optionalAnimation(.easeInOut(duration: 0.15)) {
-                isHovered = hovering
-            }
-        }
         .accessibilityIdentifier(AccessibilityID.Attachment.row(attachment.id))
     }
 
-    // MARK: - Normal actions (hover-activated)
-
-    @ViewBuilder
-    private var normalActions: some View {
-        HStack(spacing: 8) {
-            Button { onOpen() } label: {
-                Text("open")
-                    .font(.headline)
-                    .textCase(.uppercase)
-                    .foregroundStyle(Color.accentColor)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open")
-            .accessibilityIdentifier(AccessibilityID.Attachment.openButton(attachment.id))
-
-            Button { onSaveToDisk() } label: {
-                Text("save")
-                    .font(.headline)
-                    .textCase(.uppercase)
-                    .foregroundStyle(Color.accentColor)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Save to Disk")
-            .accessibilityHint("Saves file to your chosen location")
-            .accessibilityIdentifier(AccessibilityID.Attachment.saveButton(attachment.id))
-
-            Button { onDelete() } label: {
-                Image(systemName: "trash")
-                    .imageScale(.medium)
-                    .foregroundStyle(Color.red)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Delete")
-            .accessibilityIdentifier(AccessibilityID.Attachment.deleteButton(attachment.id))
-        }
-        .transition(.opacity)
-    }
-
-    // MARK: - Upload-incomplete indicator (task 6d.1)
-
-    @ViewBuilder
     private var incompleteActions: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Spacing.readOnlyField) {
             Image(systemName: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
                 .imageScale(.small)
@@ -111,8 +48,9 @@ struct AttachmentRowView: View {
             }
             .buttonStyle(.borderless)
             .font(Typography.utility)
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(AccentStyle.text)
             .accessibilityIdentifier(AccessibilityID.Attachment.retryButton(attachment.id))
+            .vaultMutationControl()
         }
     }
 }

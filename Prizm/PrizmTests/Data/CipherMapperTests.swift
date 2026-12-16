@@ -174,6 +174,37 @@ final class CipherMapperTests: XCTestCase {
         XCTAssertEqual(identity.email, "alice@example.com")
     }
 
+    func testEveryIdentityFieldRoundTrips() throws {
+        let raw = makeRawCipher(type: 4, name: try enc("Person"), identity: RawIdentityData(
+            title: try enc("Dr"), firstName: try enc("First"), middleName: try enc("Middle"), lastName: try enc("Last"),
+            address1: try enc("One"), address2: try enc("Two"), address3: try enc("Three"),
+            city: try enc("City"), state: try enc("State"), postalCode: try enc("00123"), country: try enc("Country"),
+            company: try enc("Company"), email: try enc("email@example.test"), phone: try enc("+123"),
+            ssn: try enc("001-02-0003"), username: try enc("username"),
+            passportNumber: try enc("P000123"), licenseNumber: try enc("L00123")))
+        let (original, _) = try sut.map(raw: raw, keys: mockKeys)
+        let encrypted = try sut.toRawCipher(DraftVaultItem(original), encryptedWith: mockKeys)
+        let (restored, _) = try sut.map(raw: encrypted, keys: mockKeys)
+        guard case .identity(let expected) = original.content, case .identity(let actual) = restored.content else {
+            return XCTFail("Expected Identity")
+        }
+        let values: (IdentityContent) -> [String?] = { i in
+            [i.title, i.firstName, i.middleName, i.lastName, i.address1, i.address2, i.address3,
+             i.city, i.state, i.postalCode, i.country, i.company, i.email, i.phone, i.ssn,
+             i.username, i.passportNumber, i.licenseNumber]
+        }
+        XCTAssertEqual(values(expected).compactMap { $0 }.count, 18)
+        XCTAssertEqual(values(actual), values(expected))
+        XCTAssertEqual(restored.richSubtitle, "email@example.test · Company")
+        var draft = DraftVaultItem(restored)
+        guard case .identity(var person) = draft.content else { return XCTFail("Expected Identity draft") }
+        person.customFields = ItemTemplate.passport.serialize(["expiry": "2030-01-02"]).map(DraftCustomField.init)
+        draft.content = .identity(person)
+        let passport = VaultItem(draft)
+        XCTAssertEqual(passport.template, .passport)
+        XCTAssertEqual(passport.richSubtitle, "••••0123 · 2030-01-02")
+    }
+
     // MARK: - SSH Key cipher
 
     func testMapSshKeyCipher() throws {

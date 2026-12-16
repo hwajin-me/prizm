@@ -18,6 +18,17 @@ nonisolated struct ServerEnvironment: Codable, Equatable {
     /// Per-service URL overrides. When nil the default derived paths are used.
     var overrides: ServerURLOverrides?
 
+    /// Send links target the web vault, independently of API service overrides.
+    var webVaultURL: URL {
+        switch base.host?.lowercased() {
+        case "bitwarden.com", "api.bitwarden.com", "vault.bitwarden.com":
+            URL(string: "https://vault.bitwarden.com")!
+        case "bitwarden.eu", "api.bitwarden.eu", "vault.bitwarden.eu":
+            URL(string: "https://vault.bitwarden.eu")!
+        default: base
+        }
+    }
+
     /// `{base}/api` unless overridden.
     var apiURL: URL { overrides?.api ?? base.appendingPathComponent("api") }
 

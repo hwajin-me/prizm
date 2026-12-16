@@ -1,0 +1,256 @@
+import XCTest
+@testable import Prizm
+
+@MainActor
+final class AutoFillTests: XCTestCase {
+    func testIdentitySyncSkipsMissingAndCustomServices() async {
+        let store = FakeCredentialIdentityStore()
+        let sync = CredentialIdentitySync(store: store)
+        let items = [[], [""], ["slack://workspace"], ["https://example.com"]].enumerated().map { index, uris in
+            VaultItem(id: String(index), name: "Login", isFavorite: false, isDeleted: false,
+                creationDate: Date(), revisionDate: Date(), content: .login(LoginContent(
+                    username: nil, password: nil, uris: uris.map { LoginURI(uri: $0, matchType: nil) },
+                    totp: nil, notes: nil, customFields: [])))
+        }
+        await sync.replace(items: items, expectedGeneration: sync.currentGeneration())
+        let records = await store.records
+        XCTAssertEqual(records, [.init(service: "https://example.com", username: "", recordIdentifier: "3")])
+    }
+
+    func testQuickTypeRequiresRecordAndMatchingRequestURI() {
+        let uri = LoginURI(uri: "https://example.com/login", matchType: .exact)
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: "cipher", uris: [uri], services: ["https://example.com"]))
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: nil, uris: [uri], services: ["https://example.com"]))
+        XCTAssertTrue(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: nil, uris: [uri], services: ["https://example.com/login"]))
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "other", requestedRecord: "cipher", uris: [uri], services: []))
+    }
+
+    func testQuickTypeRequiresMatchingServiceAndHonorsNever() {
+        let allowed = LoginURI(uri: "https://example.com/login", matchType: .exact)
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: "cipher", uris: [allowed], services: ["https://evil.test"]))
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: "cipher", uris: [allowed], services: []))
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: "cipher", uris: [.init(uri: "https://example.com", matchType: .never)], services: ["https://example.com"]))
+    }
+
+    func testDelayedLocksFinishBeforeNextUnlock() async {
+        let barrier = CredentialLockBarrier()
+        var events: [String] = []
+        barrier.schedule {
+            await Task.yield()
+            events.append("first lock")
+        }
+        barrier.schedule { events.append("second lock") }
+        await barrier.wait()
+        events.append("unlock")
+        XCTAssertEqual(events, ["first lock", "second lock", "unlock"])
+    }
+
+    func testRevocationIsSharedAcrossCacheInstancesAndWipe() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = AutoFillTestLocation(directory: directory)
+        let app = EncryptedVaultCache(location: location)
+        let provider = EncryptedVaultCache(location: location)
+        let initial = try await provider.revocationGeneration()
+        try await app.revokeCredentials()
+        let revoked = try await provider.revocationGeneration()
+        XCTAssertNotEqual(initial, revoked)
+        try await app.wipe()
+        let wiped = try await provider.revocationGeneration()
+        XCTAssertNotEqual(revoked, wiped)
+    }
+
+    func testStartsWithPickerUsesActualRequestPath() {
+        let uri = LoginURI(uri: "https://example.com/login/", matchType: .startsWith)
+        XCTAssertTrue(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: nil, uris: [uri], services: ["https://example.com/login/account"]))
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: nil, uris: [uri], services: ["https://example.com/other"]))
+        XCTAssertFalse(CredentialSelectionPolicy.matches(record: "cipher", requestedRecord: "cipher", uris: [uri], services: ["https://example.com"]))
+    }
+
+    func testHostMatchingRejectsSpoofedSuffixAndNeverURI() {
+        XCTAssertTrue(LoginURI(uri: "https://example.com/login", matchType: .host).matches(service: "https://example.com/path"))
+        XCTAssertFalse(LoginURI(uri: "https://example.com", matchType: .domain).matches(service: "https://example.com.evil.test"))
+        XCTAssertFalse(LoginURI(uri: "https://example.com", matchType: .never).matches(service: "https://example.com"))
+    }
+
+    func testCacheMigratesOnceAndPreservesGroupSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("legacy")
+        let group = root.appendingPathComponent("group")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try Data("ciphertext".utf8).write(to: legacy.appendingPathComponent("vault.json"))
+        let location = AppGroupVaultCacheLocation(groupContainer: { group }, legacyDirectory: { legacy })
+        let destination = try location.directory.appendingPathComponent("vault.json")
+        XCTAssertEqual(try Data(contentsOf: destination), Data("ciphertext".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.appendingPathComponent("vault.json").path))
+        XCTAssertEqual(try location.directory, destination.deletingLastPathComponent())
+        XCTAssertEqual(try AppGroupVaultCacheLocation(groupContainer: { nil }, legacyDirectory: { legacy }).directory, legacy)
+    }
+
+    func testIdentityStoreReceivesOnlyIdentifiersAndClears() async throws {
+        let store = FakeCredentialIdentityStore()
+        let sync = CredentialIdentitySync(store: store)
+        let generation = await sync.currentGeneration()
+        let content = LoginContent(username: "alice", password: "SECRET-PASSWORD", uris: [.init(uri: "https://example.com/path?token=SECRET-URI#SECRET-FRAGMENT", matchType: .host), .init(uri: "other.example.com", matchType: .domain)], totp: "SECRET-SEED", notes: "SECRET-NOTE", customFields: [])
+        let item = VaultItem(id: "cipher-id", name: "SECRET-TITLE", isFavorite: false, isDeleted: false, creationDate: Date(), revisionDate: Date(), content: .login(content))
+        await sync.replace(items: [item], expectedGeneration: generation)
+        let records = await store.records
+        XCTAssertEqual(Set(records), Set([.init(service: "https://example.com", username: "alice", recordIdentifier: "cipher-id"), .init(service: "https://other.example.com", username: "alice", recordIdentifier: "cipher-id")]),
+                       "Every rule is indexed as its origin: QuickType requests carry no page address to re-check")
+        XCTAssertFalse(String(describing: records).contains("SECRET"))
+        await sync.clear()
+        await sync.replace(items: [item], expectedGeneration: generation)
+        let cleared = await store.records
+        XCTAssertTrue(cleared.isEmpty)
+    }
+    func testPasskeyIndexContainsIdentifiersOnly() async throws {
+        let store = FakeCredentialIdentityStore()
+        let sync = CredentialIdentitySync(store: store)
+        let generation = await sync.currentGeneration()
+        let passkey = PasskeySummary(rpId: "example.com", userName: "alice", creationDate: nil,
+            credentialId: Data([1, 2]), userHandle: Data([3]))
+        let login = LoginContent(username: "alice", password: "SECRET", uris: [], totp: "SECRET", notes: "SECRET",
+            customFields: [], passkeys: [passkey])
+        let item = VaultItem(id: "cipher", name: "SECRET", isFavorite: false, isDeleted: false,
+            creationDate: Date(), revisionDate: Date(), content: .login(login))
+        await sync.replace(items: [item], expectedGeneration: generation)
+        let records = await store.records
+        XCTAssertEqual(records, [.init(service: "example.com", username: "alice", recordIdentifier: "cipher",
+            credentialId: Data([1, 2]), userHandle: Data([3]))])
+        XCTAssertFalse(String(describing: records).contains("SECRET"))
+    }
+
+    func testSuccessfulSyncIndexesIdentifiersAndAuthLockAndLogoutClearThem() async throws {
+        let store = FakeCredentialIdentityStore()
+        let identities = CredentialIdentitySync(store: store)
+        let api = MockPrizmAPIClient()
+        api.syncResponse = try JSONDecoder().decode(SyncResponse.self, from: Data(#"{"profile":{"id":"account","email":"user@example.com","key":"ciphertext"},"ciphers":[]}"#.utf8))
+        let crypto = MockPrizmCryptoService()
+        let login = LoginContent(username: "alice", password: "SECRET", uris: [.init(uri: "https://example.com", matchType: .host)], totp: nil, notes: nil, customFields: [])
+        crypto.stubbedDecryptList = [.init(id: "id", name: "SECRET-TITLE", isFavorite: false, isDeleted: false, creationDate: Date(), revisionDate: Date(), content: .login(login))]
+        let sync = SyncRepositoryImpl(apiClient: api, crypto: crypto, vaultRepository: MockVaultRepository(), vaultKeyCache: VaultKeyCache(), credentialIdentities: identities)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EncryptedVaultCache(location: AutoFillTestLocation(directory: directory))
+        let auth = AuthRepositoryImpl(apiClient: api, crypto: crypto, keychain: MockKeychainService(), biometricKeychain: MockBiometricKeychainService(), offlineCache: cache, credentialIdentities: identities)
+        let initialRevocation = try await cache.revocationGeneration()
+        _ = try await sync.sync(progress: { _ in })
+        let indexed = await store.records
+        XCTAssertEqual(indexed, [.init(service: "https://example.com", username: "alice", recordIdentifier: "id")])
+        await auth.lockVault()
+        let lockRevocation = try await cache.revocationGeneration()
+        XCTAssertNotEqual(initialRevocation, lockRevocation)
+        let locked = await store.records
+        XCTAssertTrue(locked.isEmpty)
+        await identities.replace(items: crypto.stubbedDecryptList, expectedGeneration: identities.currentGeneration())
+        try await auth.signOut()
+        let logoutRevocation = try await cache.revocationGeneration()
+        XCTAssertNotEqual(lockRevocation, logoutRevocation)
+        let loggedOut = await store.records
+        XCTAssertTrue(loggedOut.isEmpty)
+    }
+
+}
+
+private actor FakeCredentialIdentityStore: CredentialIdentityStore {
+    var records: [CredentialIdentityRecord] = []
+    func replace(_ identities: [CredentialIdentityRecord]) async throws { records = identities }
+}
+
+@MainActor
+final class OfflineCredentialVaultTests: XCTestCase {
+    func testEachRequestReloadsAccountStateWrittenByTheApp() async throws {
+        let keychain = ReloadCountingKeychain()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vault = OfflineCredentialVault(keychain: keychain, biometric: MockBiometricKeychainService(),
+                                           cache: EncryptedVaultCache(location: AutoFillTestLocation(directory: directory)))
+        for expected in 1...2 {
+            do { _ = try await vault.unlock(password: Data("x".utf8)); XCTFail("No account is stored") } catch {}
+            XCTAssertEqual(keychain.reloads, expected)
+        }
+    }
+
+    func testOfflinePasswordAndBiometricUnlockAuthenticateEncryptedSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EncryptedVaultCache(location: AutoFillTestLocation(directory: directory))
+        let keychain = MockKeychainService()
+        let biometric = MockBiometricKeychainService()
+        let crypto = PrizmCryptoServiceImpl()
+        let kdf = KdfParams(type: .pbkdf2, iterations: 600_000, memory: nil, parallelism: nil)
+        let password = Data("test-master-password".utf8)
+        let keys = CryptoKeys(encryptionKey: Data(repeating: 1, count: 32), macKey: Data(repeating: 2, count: 32))
+        var master = try await crypto.makeMasterKey(password: password, email: "user@example.com", kdf: kdf)
+        defer { master.wipe() }
+        var stretched = try await crypto.stretchKey(masterKey: master)
+        defer {
+            stretched.encryptionKey.wipe()
+            stretched.macKey.wipe()
+        }
+        let encKey = try EncString.encrypt(data: keys.toData(), keys: stretched).toString()
+        func encrypted(_ string: String) throws -> String { try EncString.encrypt(data: Data(string.utf8), keys: keys).toString() }
+        let cipher: [String: Any] = ["id": "cipher", "type": 1, "favorite": false, "name": try encrypted("Example"), "login": ["username": try encrypted("alice"), "password": try encrypted("vault-password"), "uris": [["uri": try encrypted("https://example.com"), "match": 1]]],
+            "fields": [["type": 1, "name": try encrypted("PIN"), "value": try encrypted("SECRET-PIN")],
+                       ["type": 0, "name": try encrypted("prizm:priority"), "value": try encrypted("4")]]]
+        let payload = try JSONSerialization.data(withJSONObject: ["profile": ["id": "account", "email": "user@example.com", "key": encKey], "ciphers": [cipher, ["id": "bad", "type": 1, "favorite": false, "name": "malformed"], ["id": "deleted", "type": 1, "favorite": false, "name": "malformed", "deletedDate": "2026-12-01T00:00:00Z"], ["id": "reprompt", "type": 1, "favorite": false, "name": "malformed", "reprompt": 1]]])
+        try await cache.write(.init(accountID: "account", revisionDate: Date(), payload: payload))
+        keychain.seed(key: KeychainKey.activeUserId, value: "account")
+        keychain.seed(key: KeychainKey.user("account", "kdfParams"), data: try JSONEncoder().encode(kdf))
+        try biometric.writeBiometric(data: keys.toData(), key: KeychainKey.biometricVaultKey("account"))
+        let vault = OfflineCredentialVault(keychain: keychain, biometric: biometric, cache: cache, crypto: crypto)
+        let items = try await vault.unlock(password: password)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertTrue(vault.hasPartialVault)
+        guard case .login(let login) = try XCTUnwrap(items.first).content else { return XCTFail("Missing login") }
+        XCTAssertNil(login.password, "Listing must not decrypt passwords")
+        XCTAssertEqual(login.customFields.map(\.name), ["prizm:priority"], "Only the Login Priority field is read")
+        XCTAssertEqual(LoginMatchRanking.priority(of: try XCTUnwrap(items.first)), 4)
+        let selected = try await vault.credential(record: "cipher")
+        XCTAssertEqual(selected.password, "vault-password")
+        try await cache.revokeCredentials()
+        do {
+            _ = try await vault.credential(record: "cipher")
+            XCTFail("Revocation must invalidate an extension session immediately")
+        } catch {}
+        let locked = await crypto.isUnlocked
+        XCTAssertFalse(locked)
+        let biometricItems = try await vault.unlockWithBiometrics()
+        XCTAssertEqual(biometricItems.map(\.id), ["cipher"])
+        // A request-scoped unlock decrypts only candidates for the requested site.
+        let unrelated = try await vault.unlockWithBiometrics(scope: CredentialListScope(services: ["https://unrelated.test"]))
+        XCTAssertTrue(unrelated.isEmpty)
+        let scoped = try await vault.unlockWithBiometrics(scope: CredentialListScope(services: ["https://example.com/login"]))
+        XCTAssertEqual(scoped.map(\.id), ["cipher"])
+        keychain.seed(key: KeychainKey.activeUserId, value: "another-account")
+        do {
+            _ = try await vault.credential(record: "cipher")
+            XCTFail("Account switching must end the extension session")
+        } catch {}
+        keychain.seed(key: KeychainKey.activeUserId, value: "account")
+        do {
+            _ = try await vault.credential(record: "cipher")
+            XCTFail("Restoring the account must still require unlock")
+        } catch {}
+        do {
+            _ = try await vault.unlock(password: Data("wrong-password".utf8))
+            XCTFail("Unauthenticated user-key unwrap must fail")
+        } catch {
+            let unlocked = await crypto.isUnlocked
+            XCTAssertFalse(unlocked)
+        }
+        XCTAssertFalse(keychain.readKeys.contains { $0.contains("Token") })
+    }
+
+}
+
+private struct AutoFillTestLocation: EncryptedVaultCacheLocation { let directory: URL }
+
+private nonisolated final class ReloadCountingKeychain: KeychainService {
+    private(set) var reloads = 0
+    func write(data: Data, key: String) throws {}
+    func read(key: String) throws -> Data { throw KeychainError.itemNotFound }
+    func delete(key: String) throws {}
+    func reloadSession() { reloads += 1 }
+}

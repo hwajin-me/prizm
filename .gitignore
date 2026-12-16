@@ -77,3 +77,10 @@ node_modules/
 # tasks.json
 # tasks/ 
 .DS_Store
+dist/
+
+# Release signing material
+*.provisionprofile
+*.p8
+*.cer
+*.keychain-db

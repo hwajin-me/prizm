@@ -33,13 +33,13 @@ final class AuthRepositoryImplBiometricTests: XCTestCase {
         // Seed Keychain with a stored session so account(for:) works.
         seedStoredSession()
         // Clear UserDefaults between tests.
-        UserDefaults.standard.removeObject(forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.removeObject(forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.removeObject(forKey: "biometricUnlockEnabled")
+        AppDefaults.store.removeObject(forKey: "biometricEnrollmentPromptShown")
     }
 
     override func tearDown() async throws {
-        UserDefaults.standard.removeObject(forKey: "biometricUnlockEnabled")
-        UserDefaults.standard.removeObject(forKey: "biometricEnrollmentPromptShown")
+        AppDefaults.store.removeObject(forKey: "biometricUnlockEnabled")
+        AppDefaults.store.removeObject(forKey: "biometricEnrollmentPromptShown")
         try await super.tearDown()
     }
 
@@ -58,7 +58,7 @@ final class AuthRepositoryImplBiometricTests: XCTestCase {
     func testEnableBiometricUnlock_vaultUnlocked_writesKeychain() async throws {
         mockCrypto._isUnlocked = true
         try await sut.enableBiometricUnlock()
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: "biometricUnlockEnabled"))
+        XCTAssertTrue(AppDefaults.store.bool(forKey: "biometricUnlockEnabled"))
         // Verify the biometric keychain has a 64-byte item.
         let key = KeychainKey.biometricVaultKey(testUserId)
         let data = try await mockBiometricKeychain.readBiometric(key: key)
@@ -71,10 +71,10 @@ final class AuthRepositoryImplBiometricTests: XCTestCase {
         // Enable first.
         mockCrypto._isUnlocked = true
         try await sut.enableBiometricUnlock()
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: "biometricUnlockEnabled"))
+        XCTAssertTrue(AppDefaults.store.bool(forKey: "biometricUnlockEnabled"))
 
         try await sut.disableBiometricUnlock()
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: "biometricUnlockEnabled"))
+        XCTAssertFalse(AppDefaults.store.bool(forKey: "biometricUnlockEnabled"))
         // Keychain item should be gone.
         let key = KeychainKey.biometricVaultKey(testUserId)
         do {
@@ -85,9 +85,24 @@ final class AuthRepositoryImplBiometricTests: XCTestCase {
         }
     }
 
+    func testDisableFailureKeepsPreferenceAndKey() async throws {
+        mockCrypto._isUnlocked = true
+        try await sut.enableBiometricUnlock()
+        mockBiometricKeychain.deleteError = KeychainError.itemNotFound
+        do {
+            try await sut.disableBiometricUnlock()
+            XCTFail("Expected deletion error")
+        } catch {
+            XCTAssertTrue(AppDefaults.store.bool(forKey: "biometricUnlockEnabled"))
+            let data = try await mockBiometricKeychain.readBiometric(key: KeychainKey.biometricVaultKey(testUserId))
+            XCTAssertEqual(data.count, 64)
+        }
+    }
+
     // MARK: - unlockWithBiometrics
 
     func testUnlockWithBiometrics_success_returnsAccount() async throws {
+        mockAPI.refreshShouldThrow = SyncError.networkUnavailable
         // Seed a biometric key.
         let keys = CryptoKeys(encryptionKey: Data(count: 32), macKey: Data(count: 32))
         try mockBiometricKeychain.writeBiometric(
@@ -127,8 +142,8 @@ final class AuthRepositoryImplBiometricTests: XCTestCase {
             XCTFail("Expected biometricItemNotFound")
         } catch {
             XCTAssertEqual(error as? AuthError, .biometricItemNotFound)
-            XCTAssertFalse(UserDefaults.standard.bool(forKey: "biometricUnlockEnabled"))
-            XCTAssertFalse(UserDefaults.standard.bool(forKey: "biometricEnrollmentPromptShown"))
+            XCTAssertFalse(AppDefaults.store.bool(forKey: "biometricUnlockEnabled"))
+            XCTAssertFalse(AppDefaults.store.bool(forKey: "biometricEnrollmentPromptShown"))
         }
     }
 
@@ -138,7 +153,7 @@ final class AuthRepositoryImplBiometricTests: XCTestCase {
         mockCrypto._isUnlocked = true
         try await sut.enableBiometricUnlock()
         try await sut.signOut()
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: "biometricUnlockEnabled"))
+        XCTAssertFalse(AppDefaults.store.bool(forKey: "biometricUnlockEnabled"))
     }
 
     // MARK: - Helpers

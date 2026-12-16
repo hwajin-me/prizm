@@ -35,8 +35,9 @@ nonisolated enum AttachmentCryptoError: Error, Equatable {
 /// Binary blob format (tasks 2.2 / 2.3):
 ///   `IV (16 bytes) ‖ ciphertext (variable) ‖ HMAC-SHA256 (32 bytes)`
 ///
-/// This matches the Bitwarden Attachments binary format described in the Bitwarden
-/// Security Whitepaper §4. The HMAC is computed over `IV ‖ ciphertext`
+/// This is an internal layout, not the one servers store: `AttachmentRepositoryImpl`
+/// reorders it to Bitwarden's `type ‖ IV ‖ MAC ‖ ciphertext` (`EncArrayBuffer`) so official
+/// clients can open the file. The HMAC is computed over `IV ‖ ciphertext`
 /// (Encrypt-then-MAC), verifying integrity before decryption to prevent padding-oracle
 /// attacks (Vaudenay, 2002).
 extension PrizmCryptoServiceImpl {
@@ -90,8 +91,10 @@ extension PrizmCryptoServiceImpl {
         guard attachmentKey.count == 64 else {
             throw AttachmentCryptoError.invalidKeyLength
         }
-        let encKey = attachmentKey[0..<32]
-        let macKey = attachmentKey[32..<64]
+        // Relative to startIndex: a key that is a slice of a larger buffer must still split
+        // at its own bytes 0..<32 and 32..<64.
+        let encKey = attachmentKey[attachmentKey.startIndex..<attachmentKey.startIndex + 32]
+        let macKey = attachmentKey[attachmentKey.startIndex + 32..<attachmentKey.startIndex + 64]
 
         // Random IV — 16 bytes per AES-CBC block size (NIST SP 800-38A).
         var ivBytes = [UInt8](repeating: 0, count: 16)
@@ -139,8 +142,10 @@ extension PrizmCryptoServiceImpl {
             throw AttachmentCryptoError.blobTooShort
         }
 
-        let encKey = attachmentKey[0..<32]
-        let macKey = attachmentKey[32..<64]
+        // Relative to startIndex: a key that is a slice of a larger buffer must still split
+        // at its own bytes 0..<32 and 32..<64.
+        let encKey = attachmentKey[attachmentKey.startIndex..<attachmentKey.startIndex + 32]
+        let macKey = attachmentKey[attachmentKey.startIndex + 32..<attachmentKey.startIndex + 64]
 
         // Parse layout: IV ‖ ciphertext ‖ HMAC
         let iv         = data[data.startIndex..<data.startIndex.advanced(by: 16)]

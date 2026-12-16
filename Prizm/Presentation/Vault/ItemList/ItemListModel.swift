@@ -1,0 +1,549 @@
+import Foundation
+
+// MARK: - Item list display model
+//
+// Everything a list row shows is derived here once per refresh, never inside a row's `body`.
+// A 5,000-item vault would otherwise re-parse custom-field metadata and templates for every
+// visible row on every redraw (scrolling, hover, a search keystroke).
+
+nonisolated extension VaultItem {
+    /// The cipher type behind the item; templates are Identity or Secure Note ciphers.
+    var displayType: ItemType {
+        switch content {
+        case .login:      .login
+        case .card:       .card
+        case .identity:   .identity
+        case .secureNote: .secureNote
+        case .sshKey:     .sshKey
+        }
+    }
+
+    /// Host of the first website, used for the favicon. Nil for other types.
+    var primaryHost: String? {
+        guard case .login(let login) = content, let first = login.uris.first else { return nil }
+        return URL(string: first.uri)?.host
+    }
+}
+
+/// One row of the middle column, precomputed.
+nonisolated struct ItemListRow: Identifiable, Equatable {
+    let item: VaultItem
+    let subtitle: String?
+    let orgName: String?
+    /// Custom icon from item metadata (uploaded image, HTTPS URL or SF Symbol).
+    let customIcon: ItemMetadata.Icon?
+    /// Template or type symbol, used when there is no favicon or custom icon.
+    let symbol: String
+    let host: String?
+    let type: ItemType
+    let monogram: Monogram
+    let hasPasskey: Bool
+    /// Built from a template (Identity or Secure Note ciphers); such logins show their symbol.
+    let hasTemplate: Bool
+    let permissions: ItemPermissions
+    /// "Matched in Notes" while searching; never the matched value itself.
+    var matchSummary: String? = nil
+
+    var id: String { item.id }
+    var name: String { item.name }
+
+    /// `configuration` is read once by the list builder, not per row: it sits behind a lock.
+    init(item: VaultItem, orgName: String?, collections: [OrgCollection] = [],
+         configuration: FieldIntegrationSettings = FieldIntegrations.current) {
+        self.item = item
+        self.orgName = orgName
+        self.permissions = item.organizationId == nil ? .full : ItemPermissions(item: item, collections: collections)
+        let metadata = ItemMetadata(fields: item.metadataFields, configuration: configuration)
+        let template = item.template(configuration: configuration)
+        self.hasTemplate = template != nil
+        self.customIcon = metadata.icon
+        self.type = item.displayType
+        self.symbol = template?.symbol ?? item.displayType.sfSymbol
+        self.host = item.primaryHost
+        self.monogram = Monogram(name: item.name)
+        if case .login(let login) = item.content { hasPasskey = !login.passkeys.isEmpty } else { hasPasskey = false }
+        self.subtitle = Self.subtitle(for: item, template: template)
+    }
+
+    /// FR-021 type-specific subtitle, FR-046/FR-047 fallbacks.
+    static func subtitle(for item: VaultItem, template: ItemTemplate?) -> String? {
+        // Templates and identities have a richer summary (bank name, passport expiry, email).
+        if let rich = item.richSubtitle, !rich.isEmpty { return rich }
+        switch item.content {
+        case .login(let login):
+            return login.username
+        case .card(let card):
+            guard let number = card.number, number.count >= 4 else { return nil }
+            return "•••• " + String(number.suffix(4))
+        case .identity(let identity):
+            let fullName = [identity.firstName, identity.lastName].compactMap { $0 }.filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !fullName.isEmpty { return fullName }
+            return identity.email.flatMap { $0.isEmpty ? nil : $0 }
+        case .secureNote(let note):
+            // A re-prompt note's body is its secret, so it gets no preview.
+            guard template == nil, item.reprompt == 0, let notes = note.notes, !notes.isEmpty else { return nil }
+            return notes.count <= 30 ? notes : String(notes.prefix(30)) + "…"
+        case .sshKey(let key):
+            if let fingerprint = key.keyFingerprint, !fingerprint.isEmpty { return fingerprint }
+            return "No fingerprint"
+        }
+    }
+}
+
+/// Letter tile shown when a login has no favicon, so logins are told apart at a glance.
+/// `tint` indexes a fixed palette in the view; it is derived from the name with a stable sum,
+/// not `hashValue`, which is randomized per launch.
+nonisolated struct Monogram: Equatable {
+    static let paletteCount = 8
+    let letter: String
+    let tint: Int
+
+    init(name: String) {
+        let first = name.trimmingCharacters(in: .whitespacesAndNewlines).first
+        letter = first.map { $0.isLetter || $0.isNumber ? String($0).uppercased() : "#" } ?? "#"
+        tint = name.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % 9_973 } % Self.paletteCount
+    }
+}
+
+/// Alphabetical group of rows. `id` is the letter, which is unique within one list.
+nonisolated struct ItemListSection: Identifiable, Equatable {
+    let letter: String
+    let rows: [ItemListRow]
+    var id: String { letter }
+}
+
+/// Rows from earlier rebuilds. A search keystroke, filter or sort change re-lists items that
+/// did not change, and a row costs a metadata, template and website parse: 5,000 of them per
+/// keystroke kept typing behind. A row is reused only for an equal item and organization
+/// name; everything else a row depends on (collections, field settings) resets the cache.
+nonisolated final class ItemListRowCache {
+    private var rows: [String: ItemListRow] = [:]
+    private var collections: [OrgCollection] = []
+    private var configurationRevision: Int?
+
+    init() {}
+
+    /// Call before each rebuild. Clears rows built with other collection permissions or
+    /// field settings, and rows of items long gone (more than twice the live count).
+    func prepare(collections: [OrgCollection], configurationRevision: Int, itemCount: Int) {
+        if collections != self.collections || configurationRevision != self.configurationRevision
+            || rows.count > 2 * max(itemCount, 500) {
+            rows.removeAll(keepingCapacity: true)
+        }
+        self.collections = collections
+        self.configurationRevision = configurationRevision
+    }
+
+    func removeAll() { rows.removeAll() }
+
+    var count: Int { rows.count }
+
+    func row(for item: VaultItem, orgName: String?) -> ItemListRow? {
+        guard var row = rows[item.id], row.item == item, row.orgName == orgName else { return nil }
+        row.matchSummary = nil
+        return row
+    }
+
+    func store(_ row: ItemListRow) {
+        var row = row
+        row.matchSummary = nil
+        rows[row.id] = row
+    }
+}
+
+nonisolated enum ItemListBuilder {
+    /// "#" collects names that do not start with a letter and sorts last.
+    static func letter(for name: String) -> String {
+        let first = name.first.map { String($0).uppercased() } ?? "#"
+        return first.first?.isLetter == true ? first : "#"
+    }
+
+    /// Groups already-sorted items by first letter, keeping their order inside each group.
+    static func sections(for items: [VaultItem], organizations: [Organization] = [],
+                         collections: [OrgCollection] = [], cache: ItemListRowCache? = nil) -> [ItemListSection] {
+        let orgNames = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var order: [String] = []
+        var groups: [String: [ItemListRow]] = [:]
+        let configuration = FieldIntegrations.current
+        for item in items {
+            let key = letter(for: item.name)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(row(item, orgName: item.organizationId.flatMap { orgNames[$0] },
+                                                collections: collections, configuration: configuration, cache: cache))
+        }
+        return order.sorted { lhs, rhs in
+            if lhs == "#" { return false }
+            if rhs == "#" { return true }
+            return lhs < rhs
+        }.map { ItemListSection(letter: $0, rows: groups[$0] ?? []) }
+    }
+}
+
+// MARK: - Sort and filter
+
+nonisolated enum ItemListSort: String, CaseIterable, Identifiable {
+    case name, modified, created
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .name: "Name"
+        case .modified: "Date Modified"
+        case .created: "Date Created"
+        }
+    }
+    static let defaultsKey = "vaultSortField"
+    /// Shared with the View menu and the list toolbar.
+    static let descendingKey = "vaultSortDescending"
+}
+
+nonisolated enum ItemListFilter: String, CaseIterable, Identifiable {
+    case all, oneTimeCode, passkey, attachments, shared, reprompt
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "All Items"
+        case .oneTimeCode: "With One-Time Code"
+        case .passkey: "With Passkey"
+        case .attachments: "With Attachments"
+        case .shared: "Shared"
+        case .reprompt: "Master Password Re-prompt"
+        }
+    }
+    static let defaultsKey = "vaultListFilter"
+
+    func includes(_ item: VaultItem) -> Bool {
+        switch self {
+        case .all: return true
+        case .oneTimeCode: return item.hasTOTPSeed
+        case .passkey:
+            if case .login(let login) = item.content { return !login.passkeys.isEmpty }
+            return false
+        case .attachments: return !item.attachments.isEmpty
+        case .shared: return item.organizationId != nil
+        case .reprompt: return item.reprompt != 0
+        }
+    }
+}
+
+nonisolated struct ItemListOptions: Equatable {
+    var sort: ItemListSort = .name
+    var descending = false
+    var filter: ItemListFilter = .all
+}
+
+extension ItemListBuilder {
+    /// While searching, results keep the search ranking in one "Results" section; the list
+    /// filter still applies and each row says where it matched.
+    static func resultSections(for items: [VaultItem], organizations: [Organization], filter: ItemListFilter,
+                               collections: [OrgCollection] = [],
+                               matches: [String: VaultSearchMatch], cache: ItemListRowCache? = nil) -> [ItemListSection] {
+        let kept = filter == .all ? items : items.filter(filter.includes)
+        guard !kept.isEmpty else { return [] }
+        let orgNames = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let configuration = FieldIntegrations.current
+        let rows = kept.map { item in
+            var result = row(item, orgName: item.organizationId.flatMap { orgNames[$0] }, collections: collections,
+                             configuration: configuration, cache: cache)
+            result.matchSummary = matches[item.id]?.summary
+            return result
+        }
+        return [ItemListSection(letter: ItemListBuilder.resultsTitle, rows: rows)]
+    }
+
+    static let resultsTitle = "Results"
+
+    nonisolated private static func row(_ item: VaultItem, orgName: String?, collections: [OrgCollection],
+                            configuration: FieldIntegrationSettings, cache: ItemListRowCache?) -> ItemListRow {
+        if let cached = cache?.row(for: item, orgName: orgName) { return cached }
+        let row = ItemListRow(item: item, orgName: orgName, collections: collections, configuration: configuration)
+        cache?.store(row)
+        return row
+    }
+
+    /// Filters, orders and groups in one pass over already-loaded items. Name order keeps the
+    /// repository's A to Z order (reversed for Z to A) under letter headers; date orders use
+    /// Today / Yesterday / Previous 7 Days / Previous 30 Days / month headers.
+    static func sections(for items: [VaultItem], organizations: [Organization], options: ItemListOptions,
+                         collections: [OrgCollection] = [], cache: ItemListRowCache? = nil,
+                         now: Date = Date(), calendar: Calendar = .current) -> [ItemListSection] {
+        let kept = options.filter == .all ? items : items.filter(options.filter.includes)
+        switch options.sort {
+        case .name:
+            let sections = Self.sections(for: kept, organizations: organizations, collections: collections, cache: cache)
+            guard options.descending else { return sections }
+            return sections.reversed().map { ItemListSection(letter: $0.letter, rows: $0.rows.reversed()) }
+        case .modified, .created:
+            let date: (VaultItem) -> Date = options.sort == .modified ? { $0.revisionDate } : { $0.creationDate }
+            // Newest first by default; "descending" flips to oldest first, like Finder's toggle.
+            let sorted = kept.sorted { options.descending ? date($0) < date($1) : date($0) > date($1) }
+            let orgNames = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            var order: [String] = []
+            var groups: [String: [ItemListRow]] = [:]
+            let configuration = FieldIntegrations.current
+            for item in sorted {
+                let key = period(for: date(item), now: now, calendar: calendar)
+                if groups[key] == nil { order.append(key) }
+                groups[key, default: []].append(row(item, orgName: item.organizationId.flatMap { orgNames[$0] },
+                                                    collections: collections, configuration: configuration, cache: cache))
+            }
+            return order.map { ItemListSection(letter: $0, rows: groups[$0] ?? []) }
+        }
+    }
+
+    static func period(for date: Date, now: Date, calendar: Calendar) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Yesterday"
+        }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if days >= 0 && days < 7 { return "Previous 7 Days" }
+        if days >= 0 && days < 30 { return "Previous 30 Days" }
+        return date.formatted(.dateTime.month(.wide).year())
+    }
+}
+
+// MARK: - Recently used
+
+/// Most-recent-first item IDs. Only IDs are kept: names and secrets stay in the vault.
+nonisolated enum RecentItems {
+    static let limit = 10
+
+    static func recording(_ id: String, in ids: [String]) -> [String] {
+        Array(([id] + ids.filter { $0 != id }).prefix(limit))
+    }
+
+    /// Resolves IDs against the current vault, dropping deleted or missing items.
+    static func resolve(_ ids: [String], in itemsByID: [String: VaultItem]) -> [VaultItem] {
+        ids.compactMap { itemsByID[$0] }.filter { !$0.isDeleted }
+    }
+}
+
+// MARK: - Custom field naming and order
+
+nonisolated enum CustomFieldNaming {
+    static func baseName(for type: CustomFieldType) -> String {
+        switch type {
+        case .text: "Text"
+        case .hidden: "Hidden"
+        case .boolean: "Checkbox"
+        case .linked: "Linked"
+        }
+    }
+
+    /// "Text", then "Text 2", "Text 3"… so new fields never share a name.
+    static func nextName(for type: CustomFieldType, existing: [String]) -> String {
+        let base = baseName(for: type)
+        let taken = Set(existing)
+        guard taken.contains(base) else { return base }
+        var number = 2
+        while taken.contains("\(base) \(number)") { number += 1 }
+        return "\(base) \(number)"
+    }
+
+    /// Swaps the field at `visible[position]` with its visible neighbour. Reserved metadata and
+    /// template fields that sit between them in storage keep their places.
+    static func move(_ fields: inout [DraftCustomField], visible: [Int], position: Int, by offset: Int) {
+        let target = position + offset
+        guard visible.indices.contains(position), visible.indices.contains(target),
+              fields.indices.contains(visible[position]), fields.indices.contains(visible[target]) else { return }
+        fields.swapAt(visible[position], visible[target])
+    }
+}
+
+// MARK: - Duplicate
+
+/// The draft itself comes from `ItemDuplicate.draft(from:)` in the Domain layer.
+nonisolated enum DuplicateNotice {
+    static let text = "This is an unsaved copy. Passkeys and attachments are not copied."
+}
+
+// MARK: - Collection permissions
+
+/// What the user may do with one item, from its organization collections. Computed once per
+/// list refresh (stored on each row) or once per detail render, never per row body.
+nonisolated struct ItemPermissions: Equatable {
+    var edit = true
+    var viewSecrets = true
+    var delete = true
+    var restore = true
+
+    static let full = ItemPermissions()
+    static let readOnlyReason = "Read-only collection"
+    static let hiddenSecretsReason = "Passwords are hidden in this collection"
+
+    init(edit: Bool = true, viewSecrets: Bool = true, delete: Bool = true, restore: Bool = true) {
+        self.edit = edit
+        self.viewSecrets = viewSecrets
+        self.delete = delete
+        self.restore = restore
+    }
+
+    init(item: VaultItem, collections: [OrgCollection]) {
+        edit = item.canEdit(in: collections)
+        viewSecrets = item.canViewPassword(in: collections)
+        delete = item.canDelete(in: collections)
+        restore = item.canRestore(in: collections)
+    }
+
+    /// Restoring an earlier password both reveals it and changes the item.
+    var canRestorePassword: Bool { edit && viewSecrets }
+
+    /// Why `action` cannot run for this item, or nil when it can. Menus show the reason;
+    /// keyboard shortcuts report it instead of failing after the request.
+    func blockedReason(for action: VaultMenuAction) -> String? {
+        switch action {
+        case .password, .code, .duplicate:
+            viewSecrets ? nil : Self.hiddenSecretsReason
+        case .edit:
+            // The editor shows the password, so hidden passwords also keep the editor closed.
+            !edit ? Self.readOnlyReason : (viewSecrets ? nil : Self.hiddenSecretsReason)
+        case .share, .changeIcon, .removeIcon:
+            edit ? nil : Self.readOnlyReason
+        case .trash:
+            delete ? nil : Self.readOnlyReason
+        case .restore:
+            restore ? nil : Self.readOnlyReason
+        case .openWebsite, .username, .website, .favorite:
+            nil
+        }
+    }
+}
+
+// MARK: - Search operators
+
+/// Words the search understands besides plain text (see `VaultSearchQuery`), for help text,
+/// suggestions and highlighting.
+nonisolated enum SearchOperators {
+    static let keys: Set<String> = ["type", "folder", "url", "user", "has", "is"]
+
+    static let help = """
+        Searches names, usernames, websites, notes and fields. Narrow with type:login, \
+        folder:Work, url:example.com, user:alice, has:otp, has:passkey, has:attachment, \
+        is:favorite or is:shared. Put a phrase in quotes.
+        """
+
+    /// Short lines for menus, which do not wrap.
+    static let helpLines = [
+        "type:login  type:card  type:note",
+        "folder:Work  url:example.com  user:alice",
+        "has:otp  has:passkey  has:attachment",
+        "is:favorite  is:shared  \"exact phrase\"",
+    ]
+
+    nonisolated struct Suggestion: Hashable, Identifiable {
+        /// The whole query after choosing the suggestion.
+        let completion: String
+        let title: String
+        let symbol: String
+        var id: String { completion }
+    }
+
+    private static let fixed: [(token: String, title: String, symbol: String)] = [
+        ("type:login", "Logins", "key"), ("type:card", "Cards", "creditcard"),
+        ("type:identity", "Identities", "person.crop.rectangle"), ("type:note", "Secure Notes", "note.text"),
+        ("type:ssh", "SSH Keys", "terminal"),
+        ("has:otp", "Has a one-time code", "clock"), ("has:passkey", "Has a passkey", "person.badge.key"),
+        ("has:attachment", "Has attachments", "paperclip"),
+        ("is:favorite", "Favorites", "star"), ("is:shared", "Shared items", "person.2"),
+    ]
+
+    /// Completions for the word being typed. Nothing is suggested for plain words, so typing a
+    /// name never shows a menu; `folder:` offers folder names without spaces.
+    static func suggestions(for query: String, folderNames: [String], limit: Int = 8) -> [Suggestion] {
+        let prefixEnd = query.lastIndex(where: \.isWhitespace).map { query.index(after: $0) } ?? query.startIndex
+        let head = String(query[..<prefixEnd])
+        let word = query[prefixEnd...].lowercased()
+        guard !word.isEmpty else { return [] }
+        let folderTokens = folderNames.filter { !$0.contains(where: \.isWhitespace) && !$0.isEmpty }
+            .map { (token: "folder:\($0)", title: "In \($0)", symbol: "folder") }
+        let candidates = fixed + folderTokens
+        // A bare word only completes once it is clearly an operator ("ty", "has", "is:").
+        let isOperatorWord = word.contains(":") || keys.contains { $0.hasPrefix(word) && word.count >= 2 }
+        guard isOperatorWord else { return [] }
+        return candidates
+            .filter { $0.token.lowercased().hasPrefix(word) && $0.token.lowercased() != word }
+            .prefix(limit)
+            .map { Suggestion(completion: head + $0.token + " ", title: $0.title, symbol: $0.symbol) }
+    }
+}
+
+// MARK: - Item metadata index
+
+/// Links between items (related items, "Sign in with" targets), built once per vault change
+/// instead of on every selection. Lookups for one item are then dictionary reads.
+nonisolated struct ItemMetadataIndex {
+    private(set) var itemsByID: [String: VaultItem] = [:]
+    private(set) var metadata: [String: ItemMetadata] = [:]
+    /// Item IDs that list the key in their related items.
+    private var relatedFrom: [String: [String]] = [:]
+    /// Item IDs that sign in with the key.
+    private var dependentsOf: [String: [String]] = [:]
+
+    init() {}
+
+    /// Reads with one field configuration (Settings > Custom Fields): taken once here, not per
+    /// item, because it sits behind a lock. Rebuilt when the configuration changes.
+    init(items: [VaultItem], configuration: FieldIntegrationSettings = FieldIntegrations.current) {
+        for item in items where !item.isDeleted {
+            let meta = ItemMetadata(fields: item.metadataFields, configuration: configuration)
+            itemsByID[item.id] = item
+            metadata[item.id] = meta
+            for related in meta.relatedIDs where related != item.id { relatedFrom[related, default: []].append(item.id) }
+            if let target = meta.signInItemID { dependentsOf[target, default: []].append(item.id) }
+        }
+    }
+
+    /// Items linked either way, by name.
+    func related(to item: VaultItem) -> [VaultItem] {
+        // The indexed metadata matches the index's configuration; an item not indexed (new,
+        // deleted) is read with the current one.
+        var ids = (metadata[item.id] ?? item.itemMetadata).relatedIDs + (relatedFrom[item.id] ?? [])
+        var seen = Set<String>()
+        ids = ids.filter { $0 != item.id && seen.insert($0).inserted }
+        return ids.compactMap { itemsByID[$0] }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Items that use `id` to sign in, by name.
+    func dependents(of id: String) -> [VaultItem] {
+        (dependentsOf[id] ?? []).compactMap { itemsByID[$0] }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+// MARK: - Sign-in providers
+
+/// "Sign in with" providers the Safari flow recognises (SafariExtension/SafariSignInRules.swift),
+/// with the provider's own account page for the detail pane's link.
+nonisolated enum SignInProviders {
+    static let websites: [(name: String, url: String)] = [
+        ("Google", "https://accounts.google.com"),
+        ("Apple", "https://account.apple.com"),
+        ("Microsoft", "https://account.microsoft.com"),
+        ("GitHub", "https://github.com/login"),
+        ("Facebook", "https://www.facebook.com"),
+        ("Kakao", "https://accounts.kakao.com"),
+        ("NAVER", "https://nid.naver.com"),
+        ("LINE", "https://access.line.me"),
+    ]
+
+    static var names: [String] { websites.map(\.name) }
+
+    /// The provider's page, case-insensitively by name; nil for unknown providers.
+    static func website(for provider: String) -> URL? {
+        websites.first { $0.name.caseInsensitiveCompare(provider) == .orderedSame }.flatMap { URL(string: $0.url) }
+    }
+
+    /// The first web address of a linked login, used when the item signs in with another item.
+    static func website(of item: VaultItem) -> URL? {
+        guard case .login(let login) = item.content else { return nil }
+        for uri in login.uris where LoginLink.classify(uri.uri) == .web {
+            let address = uri.uri.contains("://") ? uri.uri : "https://" + uri.uri
+            if let url = URL(string: address), url.scheme?.lowercased() == "https" || url.scheme?.lowercased() == "http" {
+                return url
+            }
+        }
+        return nil
+    }
+}

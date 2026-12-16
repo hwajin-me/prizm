@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os.log
 
@@ -33,6 +34,26 @@ actor SyncRepositoryImpl: SyncRepository {
     // MARK: - State
 
     private var isSyncing = false
+    private var refreshTask: Task<SyncResult, Error>?
+    private var refreshID: UUID?
+    private let credentialIdentities: CredentialIdentitySync?
+    private let offlineCache: EncryptedVaultCache?
+    private let accountIDProvider: (@MainActor @Sendable () throws -> String?)?
+    private let serverURLProvider: (@MainActor @Sendable () -> URL?)?
+    private let accessState: VaultAccessState?
+    private let refreshAuthentication: (@Sendable () async throws -> Void)?
+    private let organizationKeyPins: OrganizationKeyPins?
+    private var onOrganizationKeysChanged: (@MainActor @Sendable ([OrganizationKeyChange]) -> Void)?
+    /// Organizations whose key differs from its pin, with the digest of the key the user
+    /// was asked about. Writes into them stay blocked until `trustOrganizationKeys`.
+    private var untrustedOrganizations: [String: Data] = [:]
+    private var untrustedAccount: String?
+    /// Item → organization for this account's organization items, so item-scoped writes
+    /// (attachments, delete, restore, collections) can be blocked too.
+    private var organizationOfCipher: [String: String] = [:]
+    /// Digests only (no plaintext): what the last successful sync decrypted, with what.
+    private var decryptionMemo: DecryptionMemo?
+    private var lastSnapshotWrite: SnapshotWriteKey?
 
     // MARK: - Init
 
@@ -41,41 +62,179 @@ actor SyncRepositoryImpl: SyncRepository {
         crypto:          any PrizmCryptoService,
         vaultRepository: any VaultRepository,
         vaultKeyCache:   VaultKeyCache,
-        orgKeyCache:     OrgKeyCache = OrgKeyCache()
+        orgKeyCache:     OrgKeyCache = OrgKeyCache(),
+        offlineCache: EncryptedVaultCache? = nil,
+        accountIDProvider: (@MainActor @Sendable () throws -> String?)? = nil,
+        accessState: VaultAccessState? = nil,
+        serverURLProvider: (@MainActor @Sendable () -> URL?)? = nil,
+        credentialIdentities: CredentialIdentitySync? = nil,
+        refreshAuthentication: (@Sendable () async throws -> Void)? = nil,
+        organizationKeyPins: OrganizationKeyPins? = nil
     ) {
         self.apiClient       = apiClient
         self.crypto          = crypto
         self.vaultRepository = vaultRepository
         self.vaultKeyCache   = vaultKeyCache
         self.orgKeyCache     = orgKeyCache
+        self.offlineCache = offlineCache
+        self.accountIDProvider = accountIDProvider
+        self.serverURLProvider = serverURLProvider
+        self.accessState = accessState
+        self.credentialIdentities = credentialIdentities
+        self.refreshAuthentication = refreshAuthentication
+        self.organizationKeyPins = organizationKeyPins
+    }
+
+    /// Called on the main actor with organizations whose key changed since it was pinned.
+    func setOnOrganizationKeysChanged(_ handler: (@MainActor @Sendable ([OrganizationKeyChange]) -> Void)?) {
+        onOrganizationKeysChanged = handler
+    }
+
+    private static func isConnectionFailure(_ error: URLError) -> Bool {
+        [.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+         .cannotConnectToHost, .dnsLookupFailed, .timedOut].contains(error.code)
+    }
+
+    private func requireCurrentSession(cryptoGeneration: UInt64, vaultGeneration: UInt64) async throws {
+        try Task.checkCancellation()
+        guard await crypto.sessionGeneration == cryptoGeneration,
+              await vaultRepository.sessionGeneration == vaultGeneration else {
+            throw SyncError.sessionChanged
+        }
+    }
+
+    private struct BoundSnapshot: Codable {
+        let accountID: String
+        let server: String
+        let payload: Data
+    }
+
+    private func normalizedServer() async -> String? {
+        guard let url = await serverURLProvider?(),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        if (parts.scheme == "https" && parts.port == 443) || (parts.scheme == "http" && parts.port == 80) { parts.port = nil }
+        parts.query = nil
+        parts.fragment = nil
+        while parts.path.hasSuffix("/") { parts.path.removeLast() }
+        return parts.string
+    }
+
+    private func verifiedSnapshot() async throws -> EncryptedVaultSnapshot? {
+        guard let offlineCache, let accountID = try await accountIDProvider?(),
+              let snapshot = try await offlineCache.read(accountID: accountID) else { return nil }
+        let keys = try await crypto.currentKeys()
+        // Unbound legacy snapshots require one online unlock to create a bound envelope.
+        guard let envelope = snapshot.authenticatedEnvelope else { return nil }
+        guard let server = await normalizedServer() else { return nil }
+        let clear = try EncString(string: envelope).decrypt(keys: keys)
+        let bound = try JSONDecoder().decode(BoundSnapshot.self, from: clear)
+        guard bound.accountID == accountID, bound.server == server,
+              bound.payload == snapshot.payload else { return nil }
+        return snapshot
+    }
+
+    func restoreSnapshot() async throws -> SyncResult? {
+        guard !isSyncing else { return nil }
+        let cryptoGeneration = await crypto.sessionGeneration
+        let vaultGeneration = await vaultRepository.sessionGeneration
+        guard let snapshot = try await verifiedSnapshot() else { return nil }
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        return try await sync(progress: { _ in }, drainPending: false, snapshot: snapshot)
     }
 
     // MARK: - SyncRepository
 
     func sync(progress: @Sendable @escaping (String) -> Void) async throws -> SyncResult {
-        guard !isSyncing else {
+        if let previous = refreshTask {
+            previous.cancel()
+            _ = await previous.result
+        }
+        let cryptoGeneration = await crypto.sessionGeneration
+        let vaultGeneration = await vaultRepository.sessionGeneration
+        let id = UUID()
+        let refreshing = await accessState?.mode == .refreshing
+        let operation = Task { try await self.sync(progress: progress, drainPending: true) }
+        if refreshing { refreshTask = operation; refreshID = id }
+        defer {
+            if refreshID == id { refreshTask = nil; refreshID = nil }
+        }
+        do { return try await withTaskCancellationHandler {
+            try await operation.value
+        } onCancel: { operation.cancel() } }
+        catch SyncError.syncInProgress { throw SyncError.syncInProgress }
+        catch {
+            // Cancellation is owned by lock/sign-out or the newer sync.
+            if error is CancellationError { throw error }
+            try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+            await accessState?.setMode(.offlineReadOnly)
+            throw error
+        }
+    }
+
+    private func sync(progress: @Sendable @escaping (String) -> Void, drainPending: Bool, snapshot: EncryptedVaultSnapshot? = nil, nested: Bool = false) async throws -> SyncResult {
+        let identityGeneration = await credentialIdentities?.currentGeneration()
+        guard nested || !isSyncing else {
             logger.info("sync() called while already in progress")
             throw SyncError.syncInProgress
         }
         isSyncing = true
-        defer { isSyncing = false }
+        defer { if !nested { isSyncing = false } }
 
         // Phase 1: Fetch encrypted vault from server.
         progress("Syncing vault…")
         logger.info("Starting vault sync")
 
         let syncResponse: SyncResponse
+        var cachedRevision: Date?
+        let cryptoGeneration = await crypto.sessionGeneration
+        let vaultGeneration = await vaultRepository.sessionGeneration
+        let keyGeneration = await vaultKeyCache.generation
+        let orgGeneration = await orgKeyCache.generation
+        let cacheGeneration = await offlineCache?.generation
+        let accountID = try await accountIDProvider?()
         do {
-            syncResponse = try await apiClient.fetchSync()
-        } catch let err as APIError {
-            switch err {
-            case .httpError(statusCode: 401, _):
-                throw SyncError.unauthorized
-            default:
+            if let snapshot {
+                syncResponse = try JSONDecoder().decode(SyncResponse.self, from: snapshot.payload)
+                cachedRevision = snapshot.revisionDate
+            } else {
+            let response: SyncResponse
+            do { response = try await apiClient.fetchSync() }
+            catch APIError.httpError(statusCode: 401, body: _) {
+                guard let refreshAuthentication else { throw SyncError.networkUnavailable }
+                try await refreshAuthentication()
+                try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+                do { response = try await apiClient.fetchSync() }
+                catch APIError.httpError(statusCode: 401, body: _) { throw SyncError.networkUnavailable }
+            }
+            if let accountID, response.profile.id != accountID {
+                throw SyncError.sessionChanged
+            }
+            syncResponse = response
+            }
+        } catch let error as URLError where Self.isConnectionFailure(error) {
+            // A populated vault may hold edits made since the snapshot was written; keep it
+            // and only switch to read-only. Callers show the offline state, not an error.
+            try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+            if !(try await vaultRepository.allItems()).isEmpty {
+                await accessState?.setMode(.offlineReadOnly)
                 throw SyncError.networkUnavailable
             }
-        } catch {
+            guard let offlineCache, let accountID,
+                  let snapshot = try await verifiedSnapshot() else {
+                throw SyncError.networkUnavailable
+            }
+            syncResponse = try JSONDecoder().decode(SyncResponse.self, from: snapshot.payload)
+            guard syncResponse.profile.id == accountID else { throw SyncError.sessionChanged }
+            cachedRevision = snapshot.revisionDate
+            progress("Offline — read-only vault")
+        } catch APIError.httpError(statusCode: 401, body: _) {
             throw SyncError.networkUnavailable
+        } catch {
+            try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+            await accessState?.setMode(.offlineReadOnly)
+            throw error
         }
 
         let totalCiphers = syncResponse.ciphers.count
@@ -100,17 +259,34 @@ actor SyncRepositoryImpl: SyncRepository {
         // Phase 2: Decrypt personal ciphers via the crypto service.
         progress("Decrypting \(totalCiphers) item(s)…")
 
-        var (items, failedCount, cipherKeyMap) = try await crypto.decryptList(ciphers: syncResponse.ciphers)
-        logger.info("Decrypted \(items.count) cipher(s); \(failedCount) failure(s)")
+        // Reuse items whose ciphertext and keys are unchanged since the last sync; a
+        // 5,000-item vault otherwise decrypts every field of every item on each sync.
+        // The user key changes only through unlock, which bumps the crypto session
+        // generation; comparing that generation covers a key change.
+        let cipherDigests = Self.digests(of: syncResponse.ciphers)
+        let reuseBase = await makeReuseBase(accountID: accountID, cryptoGeneration: cryptoGeneration,
+                                            vaultGeneration: vaultGeneration, keyGeneration: keyGeneration)
+        var reusedItems: [VaultItem] = []
+        var reusedKeys: [String: Data] = [:]
+        var personalToDecrypt: [RawCipher] = []
+        for cipher in syncResponse.ciphers where cipher.organizationId == nil {
+            if let reuseBase, let reused = await reusedItem(cipher, digests: cipherDigests, base: reuseBase, orgKeyDigests: [:]) {
+                reusedItems.append(reused.item)
+                if let key = reused.key { reusedKeys[cipher.id] = key }
+            } else {
+                personalToDecrypt.append(cipher)
+            }
+        }
+        var (items, failedCount, cipherKeyMap) = try await crypto.decryptList(ciphers: personalToDecrypt)
+        logger.info("Decrypted \(items.count) cipher(s); reused \(reusedItems.count, privacy: .public); \(failedCount) failure(s)")
+        // A fresh decryption always wins over a reused copy of the same item.
+        let decryptedIDs = Set(items.map(\.id))
+        items.append(contentsOf: reusedItems.filter { !decryptedIDs.contains($0.id) })
+        cipherKeyMap.merge(reusedKeys) { decrypted, _ in decrypted }
+        var orgKeyDigests: [String: Data] = [:]
         if DebugConfig.isEnabled && failedCount > 0 {
             logger.debug("[debug] \(failedCount, privacy: .public) cipher(s) failed to decrypt — check PrizmCryptoService logs for per-cipher errors")
         }
-
-        // Phase 2b: Populate the per-cipher key cache from keys collected during decryptList.
-        // Only ciphers with a per-item key are included; vault-key-only ciphers are handled
-        // by VaultKeyServiceImpl's fallback path.
-        await vaultKeyCache.populate(keys: cipherKeyMap)
-        logger.info("VaultKeyCache populated with \(cipherKeyMap.count, privacy: .public) per-item key(s)")
 
         // Phase 2b: Decrypt folder names.
         let (folders, folderFailedCount) = try await crypto.decryptFolders(folders: syncResponse.folders)
@@ -129,6 +305,8 @@ actor SyncRepositoryImpl: SyncRepository {
         // Reference: Bitwarden Security Whitepaper §4 — "Organization Key Wrapping".
         var organizations: [Organization] = []
         var collections: [OrgCollection] = []
+        var orgKeysSnapshot: [String: CryptoKeys] = [:]
+        var orgCipherFailedCount = syncResponse.ciphers.filter { $0.organizationId != nil }.count
 
         if !syncResponse.organizations.isEmpty,
            let encPrivateKey = syncResponse.profile.privateKey {
@@ -142,33 +320,36 @@ actor SyncRepositoryImpl: SyncRepository {
                 )
                 defer {
                     // Zero the private key bytes immediately after use (Constitution §III).
-                    rsaPrivateKeyBytes.resetBytes(in: rsaPrivateKeyBytes.indices)
+                    rsaPrivateKeyBytes.wipe()
                 }
 
                 // Unwrap each org key into OrgKeyCache.
                 // Failure for a single org is logged and skipped; other orgs proceed.
-                await orgKeyCache.clear()  // Fresh slate for this sync.
                 for rawOrg in syncResponse.organizations {
                     do {
                         let orgKeys = try await crypto.unwrapOrgKey(
                             encOrgKey: rawOrg.key,
                             rsaPrivateKey: rsaPrivateKeyBytes
                         )
-                        await orgKeyCache.store(key: orgKeys, for: rawOrg.id)
+                        orgKeysSnapshot[rawOrg.id] = orgKeys
+                        orgKeyDigests[rawOrg.id] = Self.digest(of: orgKeys)
                     } catch {
                         logger.fault("Failed to unwrap org key for org \(rawOrg.id.prefix(8), privacy: .public)… — org ciphers will be skipped: \(error, privacy: .public)")
                     }
                 }
 
+                await checkOrganizationKeyPins(orgKeysSnapshot, digests: orgKeyDigests,
+                                               organizations: syncResponse.organizations,
+                                               ciphers: syncResponse.ciphers, accountID: accountID)
+
                 // Build domain Organization entities.
-                let orgKeysSnapshot = await orgKeyCache.snapshot()
                 organizations = syncResponse.organizations.compactMap { (raw: RawOrganization) in
                     guard let role = OrgRole(rawValue: raw.type) else {
                         logger.error("Unknown org role type \(raw.type, privacy: .public) for org \(raw.id.prefix(8), privacy: .public)")
                         return nil
                     }
                     let org = Organization(id: raw.id, name: raw.name, role: role)
-                    logger.info("Org \(raw.name, privacy: .public): type=\(raw.type, privacy: .public) role=\(String(describing: role), privacy: .public) canManage=\(org.canManageCollections, privacy: .public)")
+                    logger.info("Org \(raw.name, privacy: .private): type=\(raw.type, privacy: .public) role=\(String(describing: role), privacy: .public) canManage=\(org.canManageCollections, privacy: .public)")
                     return org
                 }
 
@@ -185,7 +366,7 @@ actor SyncRepositoryImpl: SyncRepository {
                             logger.error("Collection name not valid UTF-8 for collection \(raw.id.prefix(8), privacy: .public)")
                             return nil
                         }
-                        return OrgCollection(id: raw.id, organizationId: raw.organizationId, name: name)
+                        return OrgCollection(raw, name: name)
                     } catch {
                         logger.error("Failed to decrypt collection name for \(raw.id.prefix(8), privacy: .public): \(error, privacy: .public)")
                         return nil
@@ -197,15 +378,20 @@ actor SyncRepositoryImpl: SyncRepository {
                 // were skipped there because org keys were not yet available at that point.
                 // We do a second pass here, using the same CipherMapper with the org key snapshot.
                 let orgMapper = CipherMapper()
-                var orgCipherFailedCount = 0
+                orgCipherFailedCount = 0
                 for (index, cipher) in syncResponse.ciphers.enumerated() {
                     guard cipher.organizationId != nil else { continue }
+                    if let reuseBase, let reused = await reusedItem(cipher, digests: cipherDigests, base: reuseBase, orgKeyDigests: orgKeyDigests) {
+                        items.append(reused.item)
+                        if let key = reused.key { cipherKeyMap[cipher.id] = key }
+                        continue
+                    }
                     do {
                         let (item, cipherKey) = try orgMapper.map(
                             raw: cipher, vaultKeys: vaultKeys, orgKeys: orgKeysSnapshot
                         )
                         items.append(item)
-                        if cipher.key != nil { cipherKeyMap[cipher.id] = cipherKey }
+                        cipherKeyMap[cipher.id] = cipherKey
                     } catch CipherMapperError.organisationCipherSkipped {
                         // Org key not in snapshot — org key unwrap failed for this org.
                         orgCipherFailedCount += 1
@@ -217,30 +403,292 @@ actor SyncRepositoryImpl: SyncRepository {
                         logger.error("Org cipher decryption failed at index \(index, privacy: .public): \(error, privacy: .public)")
                     }
                 }
-                // Refresh the VaultKeyCache to include per-item keys from org ciphers.
-                await vaultKeyCache.populate(keys: cipherKeyMap)
 
                 logger.info("Org sync: \(organizations.count) org(s), \(collections.count) collection(s), \(orgCipherFailedCount, privacy: .public) org cipher(s) skipped")
             } catch {
                 logger.error("Org key sync failed — org ciphers unavailable this session: \(error, privacy: .public)")
-                // Non-fatal: personal items still work without org support.
+                throw SyncError.organizationKeySetupFailed
             }
         }
 
+        failedCount += orgCipherFailedCount
+        // Publish only after every decryption has completed in the original session.
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+
         // Phase 3: Populate the in-memory vault store.
-        let syncedAt = Date()
-        await vaultRepository.populate(
+        if let accountIDProvider, try await accountIDProvider() != accountID {
+            throw SyncError.sessionChanged
+        }
+        let syncedAt = cachedRevision ?? Date()
+        if cachedRevision == nil {
+            if let offlineCache, let accountID {
+                guard let payload = syncResponse.encryptedPayload else { throw SyncError.decryptionFailed }
+                let server = await normalizedServer()
+                let serverRevision = syncResponse.serverRevisionDate
+                let writeKey = SnapshotWriteKey(
+                    accountID: accountID, server: server, serverRevision: serverRevision,
+                    payloadDigest: Data(SHA256.hash(data: payload)), cryptoGeneration: cryptoGeneration,
+                    cacheGeneration: cacheGeneration)
+                // An unchanged vault would otherwise re-encrypt and rewrite the whole snapshot.
+                // The cache generation changes on wipe, so a wiped file is always written again.
+                if writeKey == lastSnapshotWrite {
+                    logger.debug("Offline snapshot unchanged; not rewritten")
+                } else {
+                    var envelope: String?
+                    if let server {
+                        let bound = BoundSnapshot(accountID: accountID, server: server, payload: payload)
+                        envelope = try EncString.encrypt(data: JSONEncoder().encode(bound), keys: await crypto.currentKeys()).toString()
+                    }
+                    lastSnapshotWrite = nil
+                    try await offlineCache.write(EncryptedVaultSnapshot(
+                        authenticatedEnvelope: envelope,
+                        accountID: accountID, revisionDate: serverRevision ?? syncedAt, payload: payload),
+                        expectedGeneration: cacheGeneration)
+                    lastSnapshotWrite = writeKey
+                }
+            }
+        }
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        try await orgKeyCache.publish(keys: orgKeysSnapshot, expectedGeneration: orgGeneration)
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        try await vaultKeyCache.publish(keys: cipherKeyMap, expectedGeneration: keyGeneration)
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        if cachedRevision != nil { await accessState?.setMode(.refreshing) }
+        try await vaultRepository.populate(
             items:         items,
             folders:       folders,
             organizations: organizations,
             collections:   collections,
-            syncedAt:      syncedAt
+            syncedAt:      syncedAt,
+            expectedGeneration: vaultGeneration
         )
 
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        await rememberDecryption(items: items, digests: cipherDigests, accountID: accountID,
+                                 cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration,
+                                 orgKeyDigests: orgKeyDigests)
+        await accessState?.setMode(cachedRevision == nil ? .online : (snapshot == nil ? .offlineReadOnly : .refreshing))
+        if let identityGeneration {
+            await credentialIdentities?.replace(items: items, expectedGeneration: identityGeneration)
+        }
+        try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+        // Launch/unlock already syncs through this repository. Drain only online,
+        // after organization keys are available, and refresh the published snapshot.
+        var passkeyDrain = PendingPasskeyDrainResult()
+        if drainPending, cachedRevision == nil, let offlineCache, accountID != nil {
+            let consumer = PendingPasskeyChangeConsumer(queue: await offlineCache.pendingPasskeyQueue())
+            do {
+                passkeyDrain = try await consumer.drain(api: apiClient, keys: try await crypto.currentKeys(), orgKeys: orgKeysSnapshot, accountID: accountID, initialCiphers: syncResponse.ciphers) {
+                    try await self.requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
+                }
+            } catch {
+                // Session and key invalidation must abort; queue I/O and contention retry later.
+                if error is SyncError || error is PrizmCryptoServiceError { throw error }
+                if case PendingPasskeyChangeError.revoked = error { throw error }
+                if case VaultError.vaultLocked = error { throw error }
+                logger.error("Pending passkey queue could not be drained")
+                passkeyDrain.retryPending = true
+            }
+            if !passkeyDrain.issues.isEmpty || passkeyDrain.retryPending {
+                logger.error("Pending passkey changes require attention")
+            }
+            if passkeyDrain.drainedCount > 0 {
+                var refreshed = try await sync(progress: progress, drainPending: false, nested: true)
+                refreshed.pendingPasskeyRetry = refreshed.pendingPasskeyRetry || passkeyDrain.retryPending
+                for issue in passkeyDrain.issues where !refreshed.pendingPasskeyIssues.contains(where: { $0.id == issue.id }) {
+                    refreshed.pendingPasskeyIssues.append(issue)
+                }
+                return refreshed
+            }
+        }
         return SyncResult(
+            accessMode: cachedRevision == nil ? .online : (snapshot == nil ? .offlineReadOnly : .refreshing),
+            pendingPasskeyIssues: passkeyDrain.issues,
+            pendingPasskeyRetry: passkeyDrain.retryPending,
             syncedAt:              syncedAt,
             totalCiphers:          totalCiphers,
             failedDecryptionCount: failedCount
         )
     }
+    // MARK: - Organization key pins
+
+    /// Pins organization keys on first use and blocks writes into organizations whose key
+    /// changed (see `OrganizationKeyPins` and SECURITY.md). Fails closed: if the pins
+    /// cannot be read or written, every organization counts as changed.
+    private func checkOrganizationKeyPins(_ keys: [String: CryptoKeys], digests: [String: Data],
+                                          organizations: [RawOrganization], ciphers: [RawCipher],
+                                          accountID: String?) async {
+        guard let organizationKeyPins, let accountID else { return }
+        if untrustedAccount != accountID { untrustedOrganizations = [:]; untrustedAccount = accountID }
+        organizationOfCipher = ciphers.reduce(into: [:]) { result, cipher in
+            if let organizationID = cipher.organizationId { result[cipher.id] = organizationID }
+        }
+        let changed: Set<String>
+        do {
+            changed = try organizationKeyPins.changedOrganizations(keys, account: accountID)
+        } catch {
+            logger.error("Organization key pins unavailable; organization writes blocked: \(error.localizedDescription, privacy: .public)")
+            changed = Set(keys.keys)
+        }
+        let previouslyAsked = untrustedOrganizations
+        untrustedOrganizations = changed.reduce(into: [:]) { result, id in result[id] = digests[id] ?? Data() }
+        await publishUntrusted()
+        // Ask again only for a key the user has not been asked about yet.
+        let newlyChanged = untrustedOrganizations.filter { previouslyAsked[$0.key] != $0.value }.keys
+        guard !newlyChanged.isEmpty else { return }
+        logger.error("Organization key changed for \(newlyChanged.count, privacy: .public) organization(s); writes blocked")
+        let names = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let report = newlyChanged.sorted().map { OrganizationKeyChange(id: $0, name: names[$0] ?? "") }
+        if let onOrganizationKeysChanged {
+            await MainActor.run { onOrganizationKeysChanged(report) }
+        }
+    }
+
+    private func publishUntrusted() async {
+        let organizations = Set(untrustedOrganizations.keys)
+        let ciphers = Set(organizationOfCipher.filter { organizations.contains($0.value) }.keys)
+        await apiClient.setUntrustedOrganizations(organizations, cipherIDs: ciphers)
+    }
+
+    /// Accepts a confirmed key rotation. Only keys the user was asked about are trusted:
+    /// if a later sync brought yet another key, that one stays blocked.
+    func trustOrganizationKeys(_ ids: Set<String>) async throws {
+        guard let organizationKeyPins, let accountID = try await accountIDProvider?(),
+              accountID == untrustedAccount else { return }
+        let current = await orgKeyCache.snapshot().filter { entry in
+            ids.contains(entry.key) && untrustedOrganizations[entry.key] == Self.digest(of: entry.value)
+        }
+        guard !current.isEmpty else { return }
+        try organizationKeyPins.trust(current, account: accountID)
+        for id in current.keys { untrustedOrganizations[id] = nil }
+        await publishUntrusted()
+        logger.info("Organization key rotation confirmed for \(current.count, privacy: .public) organization(s)")
+    }
+
+    // MARK: - Decryption reuse
+
+    private struct CipherFingerprint: Equatable {
+        let digest: Data
+        let revision: Date
+    }
+
+    /// Everything a decrypted item depended on, as digests. Any difference means decrypt again.
+    private struct DecryptionMemo {
+        let accountID: String?
+        let cryptoGeneration: UInt64
+        let vaultGeneration: UInt64
+        let keyGeneration: UInt64
+        let orgKeyDigests: [String: Data]
+        let ciphers: [String: CipherFingerprint]
+    }
+
+    private struct ReuseBase {
+        let memo: DecryptionMemo
+        let previous: [String: VaultItem]
+    }
+
+    private struct SnapshotWriteKey: Equatable {
+        let accountID: String
+        let server: String?
+        let serverRevision: Date?
+        let payloadDigest: Data
+        let cryptoGeneration: UInt64
+        let cacheGeneration: UInt64?
+    }
+
+    /// SHA-256 of an organization key, used only for in-memory equality checks; the key itself is not kept.
+    private static func digest(of keys: CryptoKeys) -> Data {
+        var hash = SHA256()
+        hash.update(data: keys.encryptionKey)
+        hash.update(data: keys.macKey)
+        return Data(hash.finalize())
+    }
+
+    /// Digest of everything the server sent for each cipher: ciphertext, key, revision,
+    /// folder, collections, attachments and permissions. `RawCipher`'s encoder leaves out
+    /// the response-only fields (`edit`, `viewPassword`, `permissions`, ...), so they are
+    /// hashed separately. A duplicated ID gets no digest (never reused).
+    static func digests(of ciphers: [RawCipher]) -> [String: Data] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var result: [String: Data] = [:]
+        var duplicates: Set<String> = []
+        for cipher in ciphers {
+            let responseOnly = cipher.unknown.filter { RawCipher.responseOnlyKeys.contains($0.key) }
+            guard let encoded = try? encoder.encode(cipher),
+                  let extra = try? encoder.encode(responseOnly) else { duplicates.insert(cipher.id); continue }
+            var hash = SHA256()
+            hash.update(data: encoded)
+            hash.update(data: Data([0]))
+            hash.update(data: extra)
+            if result.updateValue(Data(hash.finalize()), forKey: cipher.id) != nil {
+                duplicates.insert(cipher.id)
+            }
+        }
+        for id in duplicates { result[id] = nil }
+        return result
+    }
+
+    private func makeReuseBase(accountID: String?, cryptoGeneration: UInt64, vaultGeneration: UInt64,
+                               keyGeneration: UInt64) async -> ReuseBase? {
+        guard let memo = decryptionMemo,
+              memo.accountID == accountID, memo.cryptoGeneration == cryptoGeneration,
+              memo.vaultGeneration == vaultGeneration, memo.keyGeneration == keyGeneration else {
+            decryptionMemo = nil
+            return nil
+        }
+        do {
+            var previous: [String: VaultItem] = [:]
+            for item in try await vaultRepository.allItems() { previous[item.id] = item }
+            for item in try await vaultRepository.items(for: .trash) { previous[item.id] = item }
+            return ReuseBase(memo: memo, previous: previous)
+        } catch {
+            logger.error("Previous items unavailable; decrypting all: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func reusedItem(_ cipher: RawCipher, digests: [String: Data], base: ReuseBase,
+                            orgKeyDigests: [String: Data]) async -> (item: VaultItem, key: Data?)? {
+        guard let digest = digests[cipher.id], let known = base.memo.ciphers[cipher.id],
+              known.digest == digest, let item = base.previous[cipher.id],
+              item.revisionDate == known.revision else { return nil }
+        if let organizationID = cipher.organizationId {
+            // Organization items always carry an effective key in the key cache.
+            guard let current = orgKeyDigests[organizationID],
+                  base.memo.orgKeyDigests[organizationID] == current,
+                  let key = await vaultKeyCache.key(for: cipher.id) else { return nil }
+            return (item, key)
+        }
+        guard cipher.key != nil else { return (item, nil) }
+        guard let key = await vaultKeyCache.key(for: cipher.id) else { return nil }
+        return (item, key)
+    }
+
+    private func rememberDecryption(items: [VaultItem], digests: [String: Data], accountID: String?,
+                                    cryptoGeneration: UInt64, vaultGeneration: UInt64,
+                                    orgKeyDigests: [String: Data]) async {
+        var ciphers: [String: CipherFingerprint] = [:]
+        for item in items {
+            guard let digest = digests[item.id] else { continue }
+            ciphers[item.id] = CipherFingerprint(digest: digest, revision: item.revisionDate)
+        }
+        decryptionMemo = DecryptionMemo(
+            accountID: accountID, cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration,
+            keyGeneration: await vaultKeyCache.generation,
+            orgKeyDigests: orgKeyDigests, ciphers: ciphers)
+    }
+
+    func discardPendingPasskeyChange(_ id: UUID) async throws {
+        guard let offlineCache else { throw CocoaError(.featureUnsupported) }
+        try await offlineCache.pendingPasskeyQueue().discard(id)
+    }
+
+}
+
+/// An organization whose key no longer matches its pin. `name` is the organization's
+/// plaintext name from the server, shown in the confirmation prompt.
+nonisolated struct OrganizationKeyChange: Sendable, Equatable, Identifiable {
+    let id: String
+    let name: String
 }
