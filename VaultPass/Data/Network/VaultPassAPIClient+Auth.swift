@@ -94,7 +94,7 @@ extension VaultPassAPIClientImpl {
     ///      generic `invalid_grant` body → throw `.invalidCredentials`
     /// Cases 2 and 3 use the same fallthrough path because they produce the same
     /// user-facing error: re-enter your password / code.
-    private func performIdentityToken(request: URLRequest) async throws -> TokenResponse {
+    func performIdentityToken(request: URLRequest, sso: Bool = false) async throws -> TokenResponse {
         let (data, response) = try await load(request, limit: ResponseLimit.standard)
 
         guard let http = response as? HTTPURLResponse else {
@@ -105,7 +105,7 @@ extension VaultPassAPIClientImpl {
 
         if http.statusCode == 400 {
             let body = Self.errorText(data)
-            if DebugConfig.isEnabled {
+            if DebugConfig.isEnabled && !sso {
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     let keys = json.keys.sorted().joined(separator: ", ")
                     logger.debug("[debug] identityToken 400 body keys: [\(keys, privacy: .private)]")
@@ -154,9 +154,13 @@ extension VaultPassAPIClientImpl {
         guard (200..<300).contains(http.statusCode) else {
             let body = Self.errorText(data)
             logger.error("HTTP \(http.statusCode) for \(request.url?.path ?? "unknown")")
-            throw APIError.httpError(statusCode: http.statusCode, body: body)
+            throw APIError.httpError(statusCode: http.statusCode, body: sso ? "Single sign-on failed." : body)
         }
 
+        if sso {
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SSOError.unavailable }
+            try SSODecryptionPolicy.validate(object)
+        }
         do {
             let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
             if DebugConfig.isEnabled {

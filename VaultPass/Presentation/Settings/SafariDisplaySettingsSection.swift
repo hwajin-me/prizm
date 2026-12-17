@@ -1,4 +1,5 @@
 import SwiftUI
+import SafariServices
 
 /// Settings > General > Safari: how the Safari popover and the page's inline menu look. The
 /// values live in the App Group (`SafariDisplayPreferences`); the popover reads them each time
@@ -6,8 +7,38 @@ import SwiftUI
 struct SafariDisplaySettingsSection: View {
     @State private var preferences = SafariDisplayPreferences.load()
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var extensionStatus = "Checking…"
+    @State private var settingsError: String?
+    private let extensionID = "us.myong.vaultpass.safari"
+
+    private func refreshExtensionState() {
+        SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: extensionID) { state, error in
+            Task { @MainActor in
+                extensionStatus = error != nil ? "Status unavailable" : (state?.isEnabled == true ? "Enabled" : "Disabled")
+            }
+        }
+    }
+
+    private func openExtensionSettings() {
+        SFSafariApplication.showPreferencesForExtension(withIdentifier: extensionID) { error in
+            Task { @MainActor in
+                settingsError = error == nil ? nil : "Safari settings could not be opened. Open Safari → Settings → Extensions."
+            }
+        }
+    }
+
     var body: some View {
         Section {
+            LabeledContent("Safari Extension", value: extensionStatus)
+            Button("Open Safari Extension Settings", action: openExtensionSettings)
+            Button("Reinstall Safari Extension…", action: openExtensionSettings)
+                .help("Safari extensions are bundled with VaultPass. Open Safari settings to disable and enable VaultPass again.")
+            Text("To reinstall, disable and enable VaultPass in Safari → Settings → Extensions. If it is missing, reinstall VaultPass from the same distribution. A sandboxed app cannot install or remove Safari extensions itself.")
+                .font(Typography.listSubtitle)
+                .foregroundStyle(.secondary)
+            if let settingsError { Text(settingsError).foregroundStyle(.secondary) }
+
             Toggle("Use separate appearance for Safari", isOn: Binding(
                 get: { preferences.appearance != nil },
                 set: { preferences.appearance = $0 ? .system : nil }
@@ -45,6 +76,10 @@ struct SafariDisplaySettingsSection: View {
             Text("Safari")
         } footer: {
             Text("The Safari popover and VaultPass’s menu in page fields follow VaultPass’s appearance and accent color unless you choose otherwise here. Website icons are those VaultPass already has; Safari never downloads them. Changes apply the next time the popover opens.")
+        }
+        .task { refreshExtensionState() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshExtensionState() }
         }
         .onChange(of: preferences) { _, next in next.save() }
     }

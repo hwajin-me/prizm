@@ -120,6 +120,8 @@ struct LoginView: View {
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier(AccessibilityID.Login.signInButton)
 
+                SSOLoginControls(model: viewModel)
+
                 if let accounts, accounts.isAddingAccount {
                     // Returns to the previous account's unlock screen; nothing is signed out.
                     Button("Cancel") { accounts.onCancelAdd() }
@@ -133,6 +135,7 @@ struct LoginView: View {
             }
         }
         .lockScreenLayout()
+        .task(id: viewModel.serverURL) { await viewModel.discoverSSO() }
         .onAppear {
             // Expand before focusing: a collapsed field cannot take focus.
             serverOptionsExpanded = viewModel.serverURL.isEmpty

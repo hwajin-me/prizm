@@ -50,6 +50,7 @@ struct VaultBrowserView: View {
     @State private var showDeleteFolderAlert = false
     @State private var folderToDelete: Folder?
     @State private var isSearchFieldFocused = false
+    @State private var mergePresented = false
     @State private var bulkTrashPending: [String] = []
     @State private var newFolderRequest = 0
     /// File › Rename… / Delete… on the sidebar's selected folder or collection.
@@ -150,6 +151,7 @@ struct VaultBrowserView: View {
                 onSearchAllItems: { viewModel.searchAllItems() },
                 createActions:  emptyCreateActions
             )
+            .contextMenu { if viewModel.selectedItemIDs.count > 1 { mergeButton } }
             .accessibilityIdentifier(viewModel.list.pane == .passkeys
                 ? (viewModel.list.items.isEmpty ? AccessibilityID.Passkeys.emptyState : AccessibilityID.Passkeys.list)
                 : "itemList.list")
@@ -178,14 +180,18 @@ struct VaultBrowserView: View {
                                onPermanentDelete: { trashDeletionPending = .items(ids) })
         } else if viewModel.selectedItemIDs.count > 1 {
             let selected = viewModel.selectedItems
-            MultiSelectionView(
+            VStack(spacing: Spacing.small) {
+                mergeButton
+                MultiSelectionView(
                 items: selected, folders: viewModel.folders, readOnly: viewModel.isReadOnly,
                 onFavorite: { favorite in Task { await viewModel.setFavorite(favorite, ids: selected.map(\.id)) } },
                 onMove: { folderId in
                     viewModel.moveItemsToFolder(itemIds: selected.filter { $0.organizationId == nil }.map(\.id), folderId: folderId)
                 },
                 onTrash: { bulkTrashPending = selected.map(\.id) }
-            )
+                )
+            }
+            .contextMenu { mergeButton }
         } else {
             ItemDetailView(
                 passkeyAlias: viewModel.passkeyAlias, renamePasskeyAlias: viewModel.renamePasskeyAlias,
@@ -576,6 +582,9 @@ struct VaultBrowserView: View {
             createViewModel = type.map { makeMetadataCreateViewModel($0) }
             if type == nil { listFocused = true }
         }
+        .sheet(isPresented: $mergePresented) {
+            MergeItemsSheet(model: viewModel, items: viewModel.selectedItems)
+        }
         .sheet(item: $viewModel.createItemType) { _ in
             if let createViewModel {
                 ItemEditView(
@@ -621,6 +630,7 @@ struct VaultBrowserView: View {
             item: viewModel.itemSelection,
             permissions: viewModel.itemSelection.map { viewModel.permissions(for: $0) } ?? .full,
             selectionCount: viewModel.selectedItemIDs.count,
+            mergeReason: viewModel.mergeReason(viewModel.selectedItems),
             readOnly: viewModel.isReadOnly, canShare: !viewModel.organizations.isEmpty,
             canArchive: viewModel.isArchiveAvailable,
             perform: { action in if let item = viewModel.itemSelection { performMenuAction(action, item: item) } },
@@ -872,11 +882,20 @@ struct VaultBrowserView: View {
         return selected.filter { $0.organizationId == nil && !$0.isDeleted }.map(\.id)
     }
 
+    private var mergeButton: some View {
+        let reason = viewModel.mergeReason(viewModel.selectedItems)
+        return Button("Merge Items…", systemImage: "arrow.triangle.merge") { mergePresented = true }
+            .disabled(reason != nil)
+            .help(reason ?? "Combine selected items")
+            .accessibilityHint(reason ?? "Choose the item to keep")
+    }
+
     private func performBulk(_ action: VaultBulkAction) {
         let ids = Array(viewModel.selectedItemIDs)
         guard !ids.isEmpty else { return }
         switch action {
         case .favorite(let favorite): Task { await viewModel.setFavorite(favorite, ids: ids) }
+        case .merge: mergePresented = true
         case .trash: bulkTrashPending = ids
         }
     }

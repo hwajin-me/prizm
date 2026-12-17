@@ -20,6 +20,7 @@ struct SafariPopoverView: View {
         }
         .padding(Spacing.rowHorizontal)
         .frame(width: ControlMetrics.compactSheetWidth)
+        .fixedSize(horizontal: true, vertical: true)
         .onChange(of: model.visibleRows.map(\.id)) { _, ids in
             // A choice made in the list survives rows that are added or narrowed around it.
             if focus == .list, let selection, ids.contains(selection) { return }

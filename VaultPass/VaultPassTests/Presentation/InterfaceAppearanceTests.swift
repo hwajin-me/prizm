@@ -21,6 +21,14 @@ final class InterfaceAppearanceTests: XCTestCase {
 
     // MARK: - Defaults
 
+    func testArtworkTileUsesEntireTileAndContinuousCornerRatio() {
+        XCTAssertEqual(ControlMetrics.artworkInset, 0)
+        XCTAssertEqual(ControlMetrics.artworkCornerRadius(size: Spacing.itemRowIconSize),
+                       ControlMetrics.monogramCornerRadius)
+        XCTAssertEqual(ControlMetrics.artworkCornerRadius(size: Spacing.itemRowIconSize * 2),
+                       ControlMetrics.monogramCornerRadius * 2)
+    }
+
     func testDefaultsKeepTodaysSizes() {
         InterfaceAppearance.shared.update(.init())
         // macOS-native density (see `Spacing`).

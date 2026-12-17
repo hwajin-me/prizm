@@ -24,6 +24,13 @@ final class CustomFieldSectionsTests: XCTestCase {
         XCTAssertEqual(CustomFieldSections.storageIndex(in: drafts([legacy])), 0)
     }
 
+    func testColonNamesAreNotInventedSectionsWithoutMetadata() {
+        let fields = [field("Bank: PIN"), field("Work: ID")]
+        let groups = CustomFieldsSection.groups(fields, configuration: FieldIntegrationSettings()).groups
+        XCTAssertEqual(groups.map(\.title), ["Custom Fields"])
+        XCTAssertEqual(groups.first?.fields.map(\.name), ["Bank: PIN", "Work: ID"])
+    }
+
     // MARK: Format
 
     func testEncodingRoundTripsAndIsStable() throws {

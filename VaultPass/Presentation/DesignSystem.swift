@@ -306,6 +306,10 @@ enum ControlMetrics {
     /// Count fields (e.g. a Send's access limit): wide enough for "1,000,000" at body size.
     static var countFieldWidth: CGFloat { InterfaceAppearance.points(96) }
     /// Monogram tile corner radius, proportional to the 24 pt list icon (as 6 was to 26).
+    static let artworkInset: CGFloat = 0
+    static func artworkCornerRadius(size: CGFloat) -> CGFloat {
+        size * monogramCornerRadius / Spacing.itemRowIconSize
+    }
     static var monogramCornerRadius: CGFloat { InterfaceAppearance.points(5.5) }
 }
 
@@ -791,17 +795,11 @@ extension View {
         }
     }
 
-    /// Draws artwork (favicon, uploaded or attachment icon) on a white rounded tile, the same
-    /// footprint and continuous corners as monograms and symbol tiles. Artwork is often
-    /// transparent and drawn for a white page, so the tile stays white in dark mode too; a
-    /// small inset keeps edge-to-edge logos off the corners, and the hairline separates a
-    /// white tile from a white card.
+    /// Edge-to-edge artwork with continuous corners and a separating hairline.
     func iconTile(size: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: size * ControlMetrics.monogramCornerRadius / Spacing.itemRowIconSize,
+        let shape = RoundedRectangle(cornerRadius: ControlMetrics.artworkCornerRadius(size: size),
                                      style: .continuous)
-        // 1/10 of the side: about 2.6 pt in a 26 pt list row, matching the system's app icon grid.
-        let inset = size / 10
-        return padding(inset)
+        return padding(ControlMetrics.artworkInset)
             .frame(width: size, height: size)
             .background(Color.white, in: shape)
             .clipShape(shape)

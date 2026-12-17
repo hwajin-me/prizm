@@ -43,6 +43,14 @@ struct SettingsScreen: View {
                     Text("Enable VaultPass in Settings → Apps → Safari → Extensions, then open VaultPass from Safari’s page menu.")
                         .font(.body)
                 } icon: { Image(systemName: "puzzlepiece.extension") }
+                Text("iOS does not let VaultPass check whether its Safari extension is enabled. In Settings, open Apps → Safari → Extensions → VaultPass and allow it on the websites you choose.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Open Settings", systemImage: "gear") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
                 link("Appearance", "paintbrush", .purple) { AppearanceSettings(settings: settings) }
                 link("Generator", "wand.and.stars", .indigo) { GeneratorSettingsPane() }
                 link("Custom Fields", "list.bullet.rectangle", .brown) { CustomFieldSettingsPane(viewModel: settings) }

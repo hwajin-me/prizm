@@ -183,12 +183,15 @@ struct CustomFieldGroupSections: View {
     var body: some View {
         let grouped = CustomFieldsSection.groups(fields)
         ForEach(grouped.groups) { group in
-            NativeDetailSection("\(group.title) (\(group.fields.count))") {
+            NativeDetailSection("\(group.title) (\(group.fields.count))", headerActions: {
                 HStack(spacing: Spacing.headerGap) {
                     Button(collapsed.contains(group.id) ? "Expand Section" : "Collapse Section", systemImage: collapsed.contains(group.id) ? "chevron.right" : "chevron.down") {
                         if collapsed.contains(group.id) { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
                         AppDefaults.store.set(Array(collapsed), forKey: "customFieldSections.collapsed." + itemId)
                     }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help(collapsed.contains(group.id) ? "Expand section" : "Collapse section")
                     .accessibilityLabel("\(collapsed.contains(group.id) ? "Expand" : "Collapse") \(group.title)")
                     Group {
                         Button("Copy Section", systemImage: "doc.on.doc") {
@@ -202,10 +205,14 @@ struct CustomFieldGroupSections: View {
                             }
                             onCopy(lines.joined(separator: "\n"))
                         }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Copy non-hidden fields in this section")
                         .disabled(sectionGate.isLocked)
                         .accessibilityLabel("Copy non-hidden fields in \(group.title)")
                     }
                 }
+            }) {
                 if !collapsed.contains(group.id) {
                     CustomFieldsSection(fields: fields, itemId: itemId, content: content, shown: group.fields, shownPositions: CustomFieldSections.layout(fields).positions(in: group.section, among: CustomFieldsSection.visibleIndices(fields)), onCopy: onCopy)
                 }

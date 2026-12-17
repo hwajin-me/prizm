@@ -601,11 +601,11 @@ nonisolated enum SafariSocket {
     /// Same team, given identifier. Compiled once per identifier; SecRequirement is an
     /// immutable CF object and safe to share between threads.
     nonisolated(unsafe) private static let requirements: [String: SecRequirement] = {
-        guard let team = ownTeam else { return [:] }
+        guard ownTeam != nil else { return [:] }
         var result: [String: SecRequirement] = [:]
         for identifier in ["us.myong.vaultpass", "us.myong.vaultpass.safari"] {
             var requirement: SecRequirement?
-            let expression = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(identifier)\""
+            let expression = "anchor apple generic and identifier \"\(identifier)\""
             if SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess, let requirement {
                 result[identifier] = requirement
             }
@@ -622,7 +622,14 @@ nonisolated enum SafariSocket {
         init(token: Data, code: SecCode, identifier: String) { self.token = token; self.code = code; self.identifier = identifier }
     }
 
-    /// Full check, once per connection: team, identifier, valid signature, Hardened Runtime.
+    /// The Apple-anchored signature and identifier are checked by Security.framework;
+    /// team identity comes from authenticated signing metadata, independent of certificate OU
+    /// and optional Hardened Runtime flags (which vary with distribution signing).
+    static func acceptsPeer(ownTeam: String?, peerTeam: String?, validSignature: Bool) -> Bool {
+        guard validSignature, let ownTeam, !ownTeam.isEmpty else { return false }
+        return peerTeam == ownTeam
+    }
+
     static func verify(_ fd: Int32, identifier: String) -> Peer? {
         guard let requirement = requirements[identifier], let token = peerToken(fd) else { return nil }
         var peer: SecCode?
@@ -632,11 +639,9 @@ nonisolated enum SafariSocket {
         var staticPeer: SecStaticCode?
         guard SecCodeCopyStaticCode(peer, [], &staticPeer) == errSecSuccess, let staticPeer,
               SecCodeCopySigningInformation(staticPeer, SecCSFlags(rawValue: kSecCSSigningInformation), &signing) == errSecSuccess,
-              let flags = (signing as? [String: Any])?[kSecCodeInfoFlags as String] as? NSNumber,
-              flags.uint32Value & 0x10000 != 0 else {
-            Logger(subsystem: "com.vaultpass", category: "Safari").error("Safari bridge requires signed development builds with Hardened Runtime enabled.")
-            return nil
-        }
+              acceptsPeer(ownTeam: ownTeam,
+                          peerTeam: (signing as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+                          validSignature: true) else { return nil }
         return Peer(token: token, code: peer, identifier: identifier)
     }
 

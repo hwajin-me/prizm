@@ -29,14 +29,14 @@ struct FaviconView: View {
                 Image(platformImage: img)
                     .resizable()
                     .interpolation(.medium)
-                    .scaledToFit()
+                    .scaledToFill()
                     .iconTile(size: size)
             } else if let monogram {
                 MonogramTile(monogram: monogram, size: size)
             } else {
                 Image(systemName: itemType.sfSymbol)
                     .resizable()
-                    .scaledToFit()
+                    .scaledToFill()
                     .foregroundStyle(.secondary)
             }
         }

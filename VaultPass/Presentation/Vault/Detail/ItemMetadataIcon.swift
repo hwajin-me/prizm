@@ -21,7 +21,7 @@ struct ItemMetadataIcon: View {
                 SymbolTile(symbol: name, size: size)
             case .url, .attachment:
                 if let image {
-                    Image(platformImage: image).resizable().scaledToFit().iconTile(size: size)
+                    Image(platformImage: image).resizable().scaledToFill().iconTile(size: size)
                 } else if let faviconLoader, fallbackType == .login {
                     // While loading, or when the image cannot be shown: what the item would show
                     // without a custom icon.

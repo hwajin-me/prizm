@@ -92,6 +92,7 @@ nonisolated enum OnePasswordExportMapper {
         var value: String
         var type: CustomFieldType
         var kind: Kind
+        var section: Int? = nil
         nonisolated enum Kind { case text, totp, url, address([String: String]), ssh([String: Any]), file }
     }
 
@@ -107,6 +108,7 @@ nonisolated enum OnePasswordExportMapper {
         var attachments = 0
         private var fields: [Field] = []
         private var consumed = Set<Int>()
+        private var sectionNames: [String] = []
 
         init(_ raw: [String: Any]) {
             self.raw = raw
@@ -161,6 +163,18 @@ nonisolated enum OnePasswordExportMapper {
                                     type: type, kind: .text))
             }
             for section in details["sections"] as? [[String: Any]] ?? [] {
+                let start = fields.count
+                let sectionIndex: Int?
+                let title = string(section["title"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !title.isEmpty, sectionNames.count < CustomFieldSections.maximumSections {
+                    sectionIndex = sectionNames.count
+                    sectionNames.append(String(title.prefix(CustomFieldSections.maximumNameLength)))
+                } else {
+                    sectionIndex = nil
+                }
+                defer {
+                    for index in start..<fields.count { fields[index].section = sectionIndex }
+                }
                 for field in section["fields"] as? [[String: Any]] ?? [] {
                     let id = (string(field["id"]) ?? "").lowercased()
                     let label = string(field["title"]).flatMap { $0.isEmpty ? nil : $0 } ?? (id.isEmpty ? "Field" : id)
@@ -263,10 +277,12 @@ nonisolated enum OnePasswordExportMapper {
         }
 
         /// Fields not used by a native slot, as custom fields under their 1Password labels.
-        private mutating func remaining() -> [CustomField] {
+        private mutating func remaining(priorFields: [CustomField] = []) -> [CustomField] {
             var result: [CustomField] = []
+            var members: [Int?] = Array(repeating: nil, count: priorFields.count)
             for index in fields.indices where !consumed.contains(index) {
                 let field = fields[index]
+                members.append(field.section)
                 switch field.kind {
                 case .totp:
                     result.append(CustomField(name: field.title, value: field.value, type: .hidden, linkedId: nil))
@@ -279,7 +295,15 @@ nonisolated enum OnePasswordExportMapper {
                 }
             }
             consumed.formUnion(fields.indices)
-            return result + passwordHistory()
+            result += passwordHistory()
+            if members.contains(where: { $0 != nil }) {
+                let metadata = CustomFieldSections.references(
+                    names: sectionNames, member: members, fields: priorFields + result, storage: nil).encoded()
+                if CustomFieldSections.fits(metadata) {
+                    result.append(CustomField(name: CustomFieldSections.fieldName, value: metadata, type: .text, linkedId: nil))
+                }
+            }
+            return result
         }
 
         /// Bitwarden's password history is written by the server on edits; a client cannot
@@ -384,7 +408,7 @@ nonisolated enum OnePasswordExportMapper {
             if let from = take("validfrom") { extra.append(CustomField(name: "Valid from", value: from.value, type: .text, linkedId: nil)) }
             return .card(CardContent(cardholderName: holder, brand: brand, number: number,
                 expMonth: expiry?.count == 2 ? expiry?[1] : nil, expYear: expiry?.count == 2 ? expiry?[0] : nil,
-                code: code, notes: notes, customFields: extra + remaining()))
+                code: code, notes: notes, customFields: extra + remaining(priorFields: extra)))
         }
 
         private mutating func identity() -> ItemContent {
@@ -447,7 +471,10 @@ nonisolated enum OnePasswordExportMapper {
                 return .secureNote(SecureNoteContent(notes: notes, customFields: remaining()))
             }
             let text = OnePasswordExportMapper.sshText(key)
-            let extra = remaining()
+            let prefix = text.converted ? [] : ["SSH private key", "SSH public key", "SSH fingerprint"].map {
+                CustomField(name: $0, value: nil, type: .text, linkedId: nil)
+            }
+            let extra = remaining(priorFields: prefix)
             guard text.converted else {
                 // RSA and other kinds stay readable as text rather than as a key VaultPass cannot use.
                 notConverted["SSH keys kept in their original format", default: 0] += 1

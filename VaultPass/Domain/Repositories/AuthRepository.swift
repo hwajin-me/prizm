@@ -16,6 +16,9 @@ protocol AuthRepository: AnyObject {
     /// Persists `environment` and configures the API client base URL.
     func setServerEnvironment(_ environment: ServerEnvironment) async throws
 
+    /// Stores an authenticated SSO session while keeping the vault locked.
+    func completeSSO(code: String, verifier: String) async throws -> Account
+
     // MARK: - Login
 
     /// Performs the full login flow:
@@ -181,4 +184,8 @@ nonisolated enum AuthError: Error, LocalizedError, Equatable {
             return "Your master password can't be checked right now. Lock VaultPass, unlock it again, and retry."
         }
     }
+}
+
+extension AuthRepository {
+    func completeSSO(code: String, verifier: String) async throws -> Account { throw SSOError.unavailable }
 }

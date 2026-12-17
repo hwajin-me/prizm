@@ -179,7 +179,7 @@ extension AuthRepositoryImpl {
     ///   for the account needs the user's explicit confirmation (an attacker-run server
     ///   would otherwise get a cheaper hash to brute-force). Below the recommended PBKDF2
     ///   cost the user is warned but not blocked. First use is trusted.
-    private func acceptKdf(_ kdf: KdfParams, email: String, environment: ServerEnvironment) async throws {
+    func acceptKdf(_ kdf: KdfParams, email: String, environment: ServerEnvironment) async throws {
         guard KdfPolicy.meetsMinimum(kdf) else {
             logger.error("Prelogin KDF below the client minimum; login stopped before hashing")
             throw VaultPassCryptoServiceError.kdfTooWeak

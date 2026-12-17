@@ -123,8 +123,11 @@ struct ItemDetailView: View {
                     if item.isDeleted { trashBanner(for: item) }
                     else if item.isArchived { archiveBanner(for: item) }
 
-                    // A section header, not a row: the title sits on the page, not in a card.
-                    Section { } header: { itemHeader(for: item) }
+                    // A plain row avoids the grouped Form's extra section-header inset.
+                    itemHeader(for: item)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     if let issue = decryptionFailures.first(where: { $0.cipherID == item.id }) {
                         InlineNotice(message: SyncIssueDiagnostics.text(issue), isError: true)
                     }
@@ -166,8 +169,8 @@ struct ItemDetailView: View {
             // Zero would remove the cards' own side margins on a phone.
             .contentMargins(.horizontal, sideMargin > 0 ? sideMargin : nil, for: .scrollContent)
             #endif
-            // A grouped form already insets its first header; any margin here adds to that gap.
-            .contentMargins(.top, 0, for: .scrollContent)
+            // The toolbar safe area supplies its own height; margin starts below it.
+            .contentMargins(.top, Spacing.pageTop, for: .scrollContent)
             .contentMargins(.bottom, Spacing.footerPadding, for: .scrollContent)
             #if os(iOS)
             .listSectionSpacing(compactHeight ? Spacing.cardTop : Spacing.pageMargin)
@@ -177,7 +180,17 @@ struct ItemDetailView: View {
             .onDisappear {
                 iconError = nil
             }
-            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .mask {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Spacing.listTopFade)
+                        Color.black
+                    }
+                    Color.black.frame(width: ControlMetrics.overlayScrollerWidth)
+                }
+            }
             .sheet(isPresented: Binding(get: { historyModel != nil }, set: { if !$0 { historyModel = nil } }),
                    onDismiss: {
                        guard let row = pendingRestore else { return }
@@ -299,7 +312,7 @@ struct ItemDetailView: View {
         // Section headers get the small header font by default; the title keeps its own.
         .textCase(nil)
         .foregroundStyle(.primary)
-        .padding(.top, compactHeight ? Spacing.none : Spacing.headerGap)
+        .padding(.top, Spacing.none)
         .padding(.bottom, compactHeight ? Spacing.small : Spacing.pageHeaderBottom)
     }
 

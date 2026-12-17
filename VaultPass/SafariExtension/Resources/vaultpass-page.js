@@ -1050,19 +1050,19 @@
     const STYLE = `
         :host { all: initial; }
         .icon, .menu { --text: #1d1d1f; --sub: rgba(60, 60, 67, .7); --material: rgba(246, 246, 248, .74); --solid: #f6f6f8;
-                       --edge: rgba(0, 0, 0, .14); --tint: #6b4fd8; --tint-soft: rgba(107, 79, 216, .14); color-scheme: light; }
+                       --edge: rgba(0, 0, 0, .14); --tint: AccentColor; --tint-soft: rgba(107, 79, 216, .14); color-scheme: light; }
         .theme-dark { --text: #f5f5f7; --sub: rgba(235, 235, 245, .66); --material: rgba(38, 38, 42, .74); --solid: #26262a;
-                      --edge: rgba(255, 255, 255, .16); --tint: #a78bfa; --tint-soft: rgba(167, 139, 250, .2); color-scheme: dark; }
+                      --edge: rgba(255, 255, 255, .16); --tint: AccentColor; --tint-soft: rgba(167, 139, 250, .2); color-scheme: dark; }
         @media (prefers-color-scheme: dark) {
             .theme-system { --text: #f5f5f7; --sub: rgba(235, 235, 245, .66); --material: rgba(38, 38, 42, .74); --solid: #26262a;
-                            --edge: rgba(255, 255, 255, .16); --tint: #a78bfa; --tint-soft: rgba(167, 139, 250, .2); color-scheme: dark; }
+                            --edge: rgba(255, 255, 255, .16); --tint: AccentColor; --tint-soft: rgba(167, 139, 250, .2); color-scheme: dark; }
         }
         .icon { position: fixed; display: none; box-sizing: border-box; padding: 2px; margin: 0; border: 0; border-radius: 4px;
                 background: transparent; cursor: pointer; color: var(--tint); }
         .icon:hover, .icon:focus-visible { background: var(--tint-soft); outline: none; }
         .icon svg { display: block; width: 100%; height: 100%; }
         .menu { position: fixed; display: none; box-sizing: border-box; min-width: 220px; max-width: 340px; max-height: 320px; overflow-y: auto;
-                padding: 5px; color: var(--text); background: var(--material);
+                padding: 6px; color: var(--text); background: var(--material);
                 -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
                 border: .5px solid var(--edge); border-radius: 10px; box-shadow: 0 10px 32px rgba(0, 0, 0, .22), 0 0 0 .5px rgba(0, 0, 0, .06);
                 font: 13px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif; }
@@ -1076,7 +1076,7 @@
         }
         .row { display: block; box-sizing: border-box; width: 100%; margin: 0; padding: .45em .6em; border: 0; border-radius: 6px;
                background: transparent; color: inherit; font: inherit; text-align: left; cursor: default; }
-        .row[aria-selected="true"] { background: Highlight; color: HighlightText; }
+        .row[aria-selected="true"] { background: AccentColor; color: AccentColorText; }
         .row:focus, .menu:focus { outline: none; }
         .title, .sub { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
         .row.with-icon { display: grid; grid-template-columns: 1.75em 1fr; column-gap: .55em; align-items: center; }
@@ -1504,11 +1504,23 @@
         inlineClose();
     }
 
+    let inlineReopenAfterUnlock = false;
+    window.addEventListener('focus', () => {
+        if (!inlineReopenAfterUnlock) return;
+        inlineReopenAfterUnlock = false;
+        if (inlineField && inlineField.isConnected && focusedNow() === inlineField) inlineOpen(false);
+    });
+
     function inlineChoose(index) {
         const choice = inlineChoices[index];
         if (!choice) return;
         const act = choice.act;
-        if (act.action === 'unlock' || act.action === 'popover') { inlineAsk({action: act.action}, () => {}); inlineClose(); return; }
+        if (act.action === 'unlock' || act.action === 'popover') {
+            inlineReopenAfterUnlock = act.action === 'unlock';
+            inlineAsk({action: act.action}, () => {});
+            inlineClose();
+            return;
+        }
         const field = inlineField;
         const request = act.action === 'fill' ? {action: 'fill', ref: act.ref, listing: inlineListing}
             : act.action === 'passkey' ? {action: 'passkey', listing: inlineListing} : {action: 'generate'};

@@ -16,6 +16,56 @@ final class OnePasswordImportTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testImportedSectionsPreserveOrderDuplicateNamesAndKinds() throws {
+        let result = try batch([item("003", "Sections", details: [
+            "loginFields": [["name": "Same", "value": "outside", "fieldType": "T"]],
+            "sections": [
+                ["title": "Personal", "fields": [field("a", "Same", ["concealed": "first"])]],
+                ["title": "", "fields": [field("b", "Same", ["string": "ungrouped"])]],
+                ["title": "Work", "fields": [field("c", "Same", ["string": "second"])]],
+                ["title": "Personal", "fields": [field("d", "Other", ["string": "third"])]]
+            ]])])
+        let (item, _) = try XCTUnwrap(content(result, "Sections"))
+        guard case .secureNote(let note) = item.content else { return XCTFail("Expected note") }
+        let fields = note.customFields
+        XCTAssertEqual(fields.prefix(5).map(\.value), ["outside", "first", "ungrouped", "second", "third"])
+        XCTAssertEqual(fields.prefix(5).map(\.type), [.text, .hidden, .text, .text, .text])
+        let layout = CustomFieldSections.layout(fields)
+        XCTAssertNil(layout.problem)
+        XCTAssertEqual(layout.names, ["Personal", "Work", "Personal"])
+        XCTAssertEqual(Array(layout.member.prefix(5)), [nil, 0, nil, 1, 2])
+        let storage = try XCTUnwrap(CustomFieldSections.storageIndex(in: fields))
+        let metadata = try CustomFieldSections.decode(try XCTUnwrap(fields[storage].value))
+        XCTAssertEqual(metadata.sections[0].fields.first?.occurrence, 1)
+        XCTAssertEqual(metadata.sections[1].fields.first?.occurrence, 3)
+        XCTAssertEqual(fields[storage].type, .text)
+    }
+
+    func testOversizedSectionMetadataFallsBackToOrdinaryFields() throws {
+        let longName = String(repeating: "x", count: CustomFieldSections.maximumBytes)
+        let result = try batch([item("003", "Large", details: ["sections": [
+            ["title": "Section", "fields": [field("a", longName, ["string": "retained"])]]
+        ]])])
+        let (item, _) = try XCTUnwrap(content(result, "Large"))
+        guard case .secureNote(let note) = item.content else { return XCTFail("Expected note") }
+        XCTAssertNil(CustomFieldSections.storageIndex(in: note.customFields))
+        XCTAssertEqual(note.customFields.map(\.name), [longName])
+        XCTAssertEqual(note.customFields.first?.value, "retained")
+    }
+
+    func testNoTitledSectionsWritesNoMetadata() throws {
+        for details: [String: Any] in [
+            ["loginFields": [["name": "Extra", "value": "value", "fieldType": "T"]]],
+            ["sections": [["fields": [field("a", "Extra", ["string": "value"])]]]]
+        ] {
+            let result = try batch([item("003", "Plain", details: details)])
+            let (item, _) = try XCTUnwrap(content(result, "Plain"))
+            guard case .secureNote(let note) = item.content else { return XCTFail("Expected note") }
+            XCTAssertNil(CustomFieldSections.storageIndex(in: note.customFields))
+            XCTAssertEqual(note.customFields.count, 1)
+        }
+    }
+
     // MARK: Fixture
 
     private func field(_ id: String, _ title: String, _ value: [String: Any]) -> [String: Any] {

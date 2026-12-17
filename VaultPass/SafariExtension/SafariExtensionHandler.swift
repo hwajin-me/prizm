@@ -342,9 +342,14 @@ final class SafariExtensionState {
 
     /// Only our enclosing app (VaultPass.app/Contents/PlugIns/X.appex); never a caller-supplied URL.
     static func openVaultPass() {
-        let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        guard app.pathExtension == "app" else { return }
-        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "us.myong.vaultpass") else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
+            if error != nil {
+                Logger(subsystem: "com.vaultpass", category: "Safari").error("Could not open VaultPass application.")
+            }
+        }
     }
 }
 
@@ -354,9 +359,21 @@ final class SafariPopoverController: SFSafariExtensionViewController {
     static let shared = SafariPopoverController()
 
     override func loadView() {
-        let host = NSHostingView(rootView: SafariPopoverView(model: SafariExtensionState.shared.model))
+        let host = NSHostingController(rootView: SafariPopoverView(model: SafariExtensionState.shared.model))
         host.sizingOptions = [.preferredContentSize]
-        view = host
+        addChild(host)
+        view = host.view
+        preferredContentSize = host.preferredContentSize
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        if let host = children.first {
+            let size = host.preferredContentSize
+            if size.width > 0, size.height > 0, preferredContentSize != size {
+                preferredContentSize = size
+            }
+        }
     }
 }
 

@@ -205,9 +205,11 @@ private struct ContentControlsPreview: View {
 /// Native grouped detail section retaining the established header identifiers.
 struct NativeDetailSection<Content: View>: View {
     private let title: String?
+    private let headerActions: AnyView
     private let content: Content
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, @ViewBuilder headerActions: () -> some View = { EmptyView() }, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.headerActions = AnyView(headerActions())
         self.content = content()
     }
     var body: some View {
@@ -215,13 +217,16 @@ struct NativeDetailSection<Content: View>: View {
             content
         } header: {
             if let title, !title.trimmingCharacters(in: .whitespaces).isEmpty {
-                // Explicit style: the Form shrinks the first header that follows another
-                // header (the item title), so the sections would not match.
-                Text(title)
-                    .font(Typography.sectionHeader.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier(AccessibilityID.Detail.cardHeader(title))
+                HStack {
+                    Text(title)
+                        .font(Typography.sectionHeader.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier(AccessibilityID.Detail.cardHeader(title))
+                    Spacer()
+                    headerActions
+                }
+                .textCase(nil)
             }
         }
     }

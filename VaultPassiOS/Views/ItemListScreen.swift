@@ -29,6 +29,7 @@ struct ItemListScreen: View {
     @Environment(VaultCoordinator.self) private var coordinator
     @State private var editMode = EditMode.inactive
     @State private var selected: Set<String> = []
+    @State private var mergePresented = false
 
     private var isLoaded: Bool { vault.list.pane == selection && !vault.isGlobalSearch }
     private var isTrash: Bool { selection == .trash }
@@ -47,6 +48,9 @@ struct ItemListScreen: View {
             .accessibilityIdentifier(selection == .passkeys
                 ? (vault.list.items.isEmpty ? AccessibilityID.Passkeys.emptyState : AccessibilityID.Passkeys.list)
                 : "itemList.list")
+            .sheet(isPresented: $mergePresented) {
+                MergeItemsSheet(model: vault, items: vault.list.items.filter { selected.contains($0.id) })
+            }
             .navigationTitle(title)
             .toolbar { toolbar }
             .environment(\.editMode, $editMode)
@@ -151,6 +155,12 @@ struct ItemListScreen: View {
                 Spacer()
                 Button("Delete", role: .destructive) { coordinator.deletionPending = .items(ids) }
             } else {
+                if items.count >= 2 {
+                    let reason = vault.mergeReason(items)
+                    Button("Merge Items…", systemImage: "arrow.triangle.merge") { mergePresented = true }
+                        .disabled(reason != nil)
+                        .accessibilityHint(reason ?? "Choose the item to keep")
+                }
                 let addsFavorite = items.contains { !$0.isFavorite }
                 Button(addsFavorite ? "Add to Favorites" : "Remove from Favorites", systemImage: addsFavorite ? "star" : "star.slash") {
                     Task { await vault.setFavorite(addsFavorite, ids: ids) }

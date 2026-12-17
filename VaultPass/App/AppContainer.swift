@@ -491,6 +491,7 @@ final class AppContainer: ObservableObject {
         }
         #endif
         let vm = LoginViewModel(loginUseCase: loginUseCase)
+        vm.ssoLogin = SSOLoginImpl(auth: authRepository, api: apiClient)
         vm.serverURL = settingsSyncViewModel.settings.serverURL
         vm.email = settingsSyncViewModel.settings.accountEmail
         settingsSyncViewModel.canApplyServer = { [weak self] in self?.authRepository.storedAccount() == nil }

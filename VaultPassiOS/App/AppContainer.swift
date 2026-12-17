@@ -302,6 +302,7 @@ extension AppContainer: RootViewModelDependencies {
 
     func makeLoginViewModel() -> LoginViewModel {
         let model = LoginViewModel(loginUseCase: loginUseCase)
+        model.ssoLogin = SSOLoginImpl(auth: authRepository, api: apiClient)
         model.serverURL = settingsSyncViewModel.settings.serverURL
         model.email = settingsSyncViewModel.settings.accountEmail
         settingsSyncViewModel.onSettingsChanged = { [weak model] settings in

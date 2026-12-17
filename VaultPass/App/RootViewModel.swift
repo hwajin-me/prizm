@@ -243,6 +243,16 @@ final class RootViewModel: ObservableObject {
             .sink { [weak self] state in self?.handleLoginFlow(state) }
             .store(in: &cancellables)
 
+        // SSO only signs in: the vault key still comes from the master password, so the new
+        // account goes to its unlock screen.
+        loginVM.onSSOAuthenticated = { [weak self] account in
+            guard let self, !self.isStarting else { return }
+            self.awaitingTOTP = false
+            self.refreshAccounts()
+            self.unlockVM = self.container.makeUnlockViewModel(account: account)
+            self.screen = .unlock
+        }
+
         // Unlock flow — re-subscribe whenever unlockVM is assigned.
         $unlockVM
             .compactMap { $0 }

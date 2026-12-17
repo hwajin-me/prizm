@@ -148,6 +148,7 @@
 		67BBA13B11FFB8F8993848D7 /* VaultPassAPIClient+Folders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89577CDB4042B5C9AACC6A22 /* VaultPassAPIClient+Folders.swift */; };
 		49FEF5362F5B3025052F2386 /* VaultPassAPIClient+Ciphers.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1FC8C1893D798EF7E164A91 /* VaultPassAPIClient+Ciphers.swift */; };
 		84CBE029B879DE7F5B6A6605 /* VaultPassAPIClient+Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8343B80841186949FDDCEA35 /* VaultPassAPIClient+Auth.swift */; };
+		36EDE74DEE47725A99AFA5C9 /* VaultPassAPIClient+SSO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EBDA8557B178A300EF08ED6 /* VaultPassAPIClient+SSO.swift */; };
 		7D38C23F5CCC7BE8584AB92D /* VaultPassAPIClient+Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A41A9D6E170D840CB6C2B34 /* VaultPassAPIClient+Attachments.swift */; };
 		43BFA4E9C85C376D5CE28DEE /* LoginUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 773617915A92FEADA6122775 /* LoginUsage.swift */; };
 		4578EFEDCCBC5682D1E6DDE2 /* AppDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF9AB7B3F73FB670DB22DFE3 /* AppDefaults.swift */; };
@@ -189,6 +190,7 @@
 		599A7C867D6F4FA5A9B27BC2 /* Folder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AC78A983744489DB1F8BCFB /* Folder.swift */; };
 		5AEB663E74881A48D29FAEE2 /* OfflineCredentialVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D1DDDB71203E69E9835D47 /* OfflineCredentialVault.swift */; };
 		5D0EC041FE98478CA9C6601B /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7429BBFA10E247D8AEACA59B /* LoginView.swift */; };
+		B6505A095783C992A4E3843C /* SSOLoginControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF43CAF01A7D000B42B620B5 /* SSOLoginControls.swift */; };
 		5D7ED3B7BCFCF1599BE1AC47 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F8789F7099DA11BD44734751 /* Cocoa.framework */; };
 		5E059676E08B66F3DA10EA0E /* Presentation/Settings/BiometricUnlockToggleViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C2A3F663C37BEDCE1DF8343 /* Presentation/Settings/BiometricUnlockToggleViewModel.swift */; };
 		5E156D00F22BB11BDFB32585 /* OneTimeCodeScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D760459B1563C63BA633F596 /* OneTimeCodeScanner.swift */; };
@@ -286,6 +288,7 @@
 		8B476ABF21D28AB6958169E5 /* PasskeyAuthenticatorImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC6F985CCE22899C084BAD07 /* PasskeyAuthenticatorImpl.swift */; };
 		8C686B4A5D580D107E9C147C /* AuthenticatorMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E688CF85FCE80DFCB34DDC /* AuthenticatorMigration.swift */; };
 		15772AD8DBD38E8F65D9CC3B /* ItemAutomaticIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F816108DF63A1AAC3F7551C /* ItemAutomaticIcon.swift */; };
+		34E7A16F20D17210E4660F43 /* ItemMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3BE610DB99924C9B0D165F /* ItemMerge.swift */; };
 		E46C4629EECAC3DACFE5E3A6 /* PasskeyAlias.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD8BCACF74C052DD31BBA770 /* PasskeyAlias.swift */; };
 		8F900A1B2C3D401718293040 /* CardEditForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90A0B1C2D3E4F02829304050 /* CardEditForm.swift */; };
 		91669C5E711235C1F6938A27 /* PwnedPasswordsRangeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78C5ED7A9D3C1232DA09EAE9 /* PwnedPasswordsRangeClient.swift */; };
@@ -381,6 +384,10 @@
 		C47660BADDACA1A2AD010044 /* AuthRepositoryImpl+TwoFactor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D445AB6B2D7895F15305AFC /* AuthRepositoryImpl+TwoFactor.swift */; };
 		C6D570B9D0CE3B77BAC49EBC /* AuthRepositoryImpl+Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4D79CBBED0136D3C61B9F5A /* AuthRepositoryImpl+Session.swift */; };
 		458608629246BA078F928529 /* AuthRepositoryImpl+Login.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B87E5FC426D2E906E616988 /* AuthRepositoryImpl+Login.swift */; };
+		B669106BD6982B125CF7E481 /* SSOLoginImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = F23D416CF83ECBC63F31B791 /* SSOLoginImpl.swift */; };
+		9972F8C1EB22469AF72F8D28 /* SSORequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 778F25504ADF34B8ABB9CF93 /* SSORequest.swift */; };
+		23B05B11543F325DD435CD3F /* SSOBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE2AEDF1F5B028254193B470 /* SSOBrowser.swift */; };
+		C82A02F89C22C43A3D41471D /* AuthRepositoryImpl+SSO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DFAABBBFE50B93B0B20AE75 /* AuthRepositoryImpl+SSO.swift */; };
 		B2C3D4E5F6A748B9C0D1E2F3 /* EncString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FBB82A6241244DD890E615C /* EncString.swift */; };
 		B6C12813754B7B86AA386718 /* TextSendUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DB9D1CC32142E07A9507F74 /* TextSendUseCase.swift */; };
 		B73A9B18B4C31E4ABC27EF35 /* SidebarSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7044163F8FD4199B4925DD2 /* SidebarSelection.swift */; };
@@ -433,6 +440,7 @@
 		BF9FD26C0698F5AA1ED082C6 /* KdfParams.swift in Sources */ = {isa = PBXBuildFile; fileRef = E25C290F2D7A470EB4AB8698 /* KdfParams.swift */; };
 		C2175A55730DC59DF2991948 /* public_suffix_list.dat in Resources */ = {isa = PBXBuildFile; fileRef = 4FB072D2F605834E394754FC /* public_suffix_list.dat */; };
 		C290678FFC8F4FDDB215C261 /* LoginUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 257FAE34CC064783806B6A5C /* LoginUseCase.swift */; };
+		93E738C3B8A4D38E461CDCDC /* SSOLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04693DD5546CC9AD3CB8261 /* SSOLogin.swift */; };
 		C2ACEC2617F14F5A80A7FCED /* DeleteFolderUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D05DB7E6EC4A74802AEE58 /* DeleteFolderUseCase.swift */; };
 		C32964C640ADD0E7F0467A4D /* OrgCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070C477B0E134C1EAFFA842D /* OrgCollection.swift */; };
 		C3D2E3F400A1B05B50607080 /* SecureNoteEditForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E3F400A1B2C06C60708090 /* SecureNoteEditForm.swift */; };
@@ -448,6 +456,8 @@
 		0972F5F05FFE520D8D919582 /* VaultBrowserViewModel+Archive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14439676BC72F4CE0058F49 /* VaultBrowserViewModel+Archive.swift */; };
 		BD48E01441F0D991EFF9D9F5 /* VaultBrowserViewModel+Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA8701C0C60543724869CBA0 /* VaultBrowserViewModel+Sync.swift */; };
 		BA8FD4EDE19AA2159C75AD3C /* VaultBrowserViewModel+Selection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA7703055CFA14F562BFA057 /* VaultBrowserViewModel+Selection.swift */; };
+		A2639FB1C63D5C236CBE3731 /* MergeItemsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A2BFB6A7A3A0A8FC04FC94 /* MergeItemsSheet.swift */; };
+		228E9B6F2F3E2EA381008437 /* VaultBrowserViewModel+Merge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5330426D696135B031D12C92 /* VaultBrowserViewModel+Merge.swift */; };
 		D349E52812A7A33D12868B22 /* VaultBrowserViewModel+Search.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94A7979D490CBA7C6EB45CC7 /* VaultBrowserViewModel+Search.swift */; };
 		8980BCD73C452B37A552CF9D /* VaultBrowserViewModel+Refresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E0228A435278365C946C72 /* VaultBrowserViewModel+Refresh.swift */; };
 		9B0ECE859647EC559D8EEF22 /* VaultBrowserViewModel+List.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5E13983D5EBD6F4D226D741 /* VaultBrowserViewModel+List.swift */; };
@@ -615,6 +625,9 @@
 		0E9C37B9288C7D0F266B283A /* VaultRepositoryImplTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89DEE3A6154A8DB00115B14E /* VaultRepositoryImplTests.swift */; };
 		0F64719EEFB8BB86871DC019 /* SafariDisplayPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 756B0D4FACA7ACEB5290AEBC /* SafariDisplayPreferences.swift */; };
 		0FF2E5440756F9B251A9631C /* ItemAutomaticIconTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */; };
+		8B75EAC11F670F3A20E9E5BC /* SSOTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE988B2AE84823148E1BE84A /* SSOTests.swift */; };
+		1E4FB6F5F98F2060191DDFE6 /* MergeOperationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70D75BCD2AA1EAFB9C6397B4 /* MergeOperationTests.swift */; };
+		240A2DC8CD238E518FF57D60 /* ItemMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C79D9BFD2169329831AD19AE /* ItemMergeTests.swift */; };
 		1006E370AC2384448F3FE0A1 /* PermanentDeleteVaultItemUseCaseImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6B1A5D4E2F70B9D3C8A5EB /* PermanentDeleteVaultItemUseCaseImpl.swift */; };
 		1012B8E7EFAB128B187BAC53 /* LoginMatchRanking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39AF8566A01DFA3CAC1723A5 /* LoginMatchRanking.swift */; };
 		10935DAD8D1AB654ADAF456F /* SearchVaultUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09B93B56553644E49DE5C512 /* SearchVaultUseCase.swift */; };
@@ -712,6 +725,10 @@
 		39267B1D4ED608FB1FB20F82 /* RawCipher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95E5FF4D219144A18C2BC5AA /* RawCipher.swift */; };
 		397A4C05D9F88FFD1C2ED991 /* VaultPassAPIClientSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C1659253BEE84985D89CEF /* VaultPassAPIClientSendTests.swift */; };
 		39F9324F3DF2EDEDDC41B2C4 /* AuthRepositoryImpl+Login.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B87E5FC426D2E906E616988 /* AuthRepositoryImpl+Login.swift */; };
+		B3396651EE4D30024B97F263 /* SSOLoginImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = F23D416CF83ECBC63F31B791 /* SSOLoginImpl.swift */; };
+		8BD4503BE60B7DE29AA59147 /* SSORequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 778F25504ADF34B8ABB9CF93 /* SSORequest.swift */; };
+		4733B901AAB859BA674F1ABA /* SSOBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE2AEDF1F5B028254193B470 /* SSOBrowser.swift */; };
+		238BB636C83A6CFFDA9CE98D /* AuthRepositoryImpl+SSO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DFAABBBFE50B93B0B20AE75 /* AuthRepositoryImpl+SSO.swift */; };
 		3B3C753ABA8E6811385B2CB2 /* FolderTreeNodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34FDDC0BE3B2AF14B4255088 /* FolderTreeNodeTests.swift */; };
 		3C967CCC8F70DADFE0859E92 /* BiometricEnrollmentPromptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F53A563DEF9F47329635DE6F /* BiometricEnrollmentPromptView.swift */; };
 		3CD879A0180A5574D58650A0 /* LoginEditRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F605FBF485AEF5880680AB2 /* LoginEditRules.swift */; };
@@ -726,6 +743,7 @@
 		406ED69AD15D797C39E30725 /* IdentityDocumentTemplateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1AB0BE536A10107DE218563 /* IdentityDocumentTemplateTests.swift */; };
 		40B215E7EDC3661957E8CF50 /* UnlockUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FC64A993F0A48719EC3A078 /* UnlockUseCase.swift */; };
 		40B431ADAC2EA5F4AA495AD7 /* VaultPassAPIClient+Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8343B80841186949FDDCEA35 /* VaultPassAPIClient+Auth.swift */; };
+		A77AF9F76462D9F2EFE4116E /* VaultPassAPIClient+SSO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EBDA8557B178A300EF08ED6 /* VaultPassAPIClient+SSO.swift */; };
 		40E06B4C25128C9724990D22 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6870D0172AFCF27355E73145 /* PrivacyInfo.xcprivacy */; };
 		4104E03388B89C3F072FDFD3 /* UsernameGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60C871233A34140648BE585 /* UsernameGenerator.swift */; };
 		411289073E64B91E5790EF3E /* URIMatchRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E38AC811C875235B735AE44 /* URIMatchRulesTests.swift */; };
@@ -744,6 +762,7 @@
 		485FE901CB7E10D519A20149 /* CollectionUseCaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB8DAA2FA2FCCD7B2DF0EB1 /* CollectionUseCaseTests.swift */; };
 		48A7644CB3AB304D46FAD2C6 /* VaultSearchQueryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64FF18CC7D461703A35C9021 /* VaultSearchQueryTests.swift */; };
 		49548CE41370A2B6D58BC409 /* LoginUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 257FAE34CC064783806B6A5C /* LoginUseCase.swift */; };
+		125AF3F7EEDE1BE66BB632F2 /* SSOLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04693DD5546CC9AD3CB8261 /* SSOLogin.swift */; };
 		49C373C179850AA00D6BEDE2 /* VaultPassCryptoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8D710BEABBB4ADD9ADFCD1F /* VaultPassCryptoService.swift */; };
 		49D31D9F9BA4A861B4EFACE3 /* RestoreVaultItemUseCaseImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75776838723C412E94327CDD /* RestoreVaultItemUseCaseImpl.swift */; };
 		4A633734C3BD4F49438E9180 /* VaultBrowserViewModel+Folders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D826542A76B9F19E176B828 /* VaultBrowserViewModel+Folders.swift */; };
@@ -752,6 +771,8 @@
 		4B9A6FA8128AC3CAC19DDB48 /* VisionQRCodeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0BD75E902B6F7BA0BBA34E6 /* VisionQRCodeDetector.swift */; };
 		4D0F068EA39CD4A868DC2FCF /* ItemIconEditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34507968AD7058031B2313BB /* ItemIconEditorModel.swift */; };
 		4DA3A5416785396AE4CA14BC /* VaultBrowserViewModel+Selection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA7703055CFA14F562BFA057 /* VaultBrowserViewModel+Selection.swift */; };
+		077E0E4D5DE09CDEE2F33F4C /* MergeItemsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A2BFB6A7A3A0A8FC04FC94 /* MergeItemsSheet.swift */; };
+		DE4FE92BA5264DD8D0B3B4D9 /* VaultBrowserViewModel+Merge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5330426D696135B031D12C92 /* VaultBrowserViewModel+Merge.swift */; };
 		4E33BC66D02E8A18C0D0751A /* VaultPass_V3.icon in Resources */ = {isa = PBXBuildFile; fileRef = C044B6D8F02A362659589EE1 /* VaultPass_V3.icon */; };
 		4E8538D5002EDA9D5D5F5F32 /* MockBiometricKeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3CC73E4AC1EF443F4959F68 /* MockBiometricKeychainService.swift */; };
 		4F03EDE7393F13964957AFEC /* VaultTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4A8413C227960E1E7195DD /* VaultTabs.swift */; };
@@ -1071,6 +1092,7 @@
 		E2CA21A427D76223A8DEA917 /* VaultFileUseCasesImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30DFD10D0542BD34F196942E /* VaultFileUseCasesImpl.swift */; };
 		E2CCAE86618706627E38BD97 /* BiometricKeychainServiceImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16229ED9EF5043E1AC7EC30D /* BiometricKeychainServiceImpl.swift */; };
 		E33EC72D4D269CC76F5A3B69 /* ItemAutomaticIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F816108DF63A1AAC3F7551C /* ItemAutomaticIcon.swift */; };
+		40D385647B4F48E8FCFAE663 /* ItemMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3BE610DB99924C9B0D165F /* ItemMerge.swift */; };
 		E3885E27A7B83AEE8E64139F /* SyncTimestampRepositoryImplTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD40B59AB16B202B125A6B0 /* SyncTimestampRepositoryImplTests.swift */; };
 		E398F2383FCF58778E4F51BD /* SyncRepositoryImplTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84779963AC61DD447B18A2CA /* SyncRepositoryImplTests.swift */; };
 		E41019B90611F456EBFD507B /* LoginUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 773617915A92FEADA6122775 /* LoginUsage.swift */; };
@@ -1228,6 +1250,7 @@
 		A78FD920E3FABBE69183AEB2 /* SafariLoginAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0632B56CB1694603B7C966D2 /* SafariLoginAnalysis.swift */; };
 		F56AE473284ABBBE9BE4CD7D /* SafariFill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FC9476C2C7B44E29B0B511A /* SafariFill.swift */; };
 		04FBB8C410F464A350C5D45C /* SafariItemIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 620D67BBF7E047E693526033 /* SafariItemIndex.swift */; };
+		7C72306347D32DEC370BF696 /* SSOLoginControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF43CAF01A7D000B42B620B5 /* SSOLoginControls.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1369,6 +1392,7 @@
 		22F420DF3338449A8BDBACCD /* CreateCollectionUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateCollectionUseCase.swift; sourceTree = "<group>"; };
 		2508605E27F24F8FB577CE41 /* CreateFolderUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateFolderUseCaseImpl.swift; sourceTree = "<group>"; };
 		257FAE34CC064783806B6A5C /* LoginUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginUseCase.swift; sourceTree = "<group>"; };
+		F04693DD5546CC9AD3CB8261 /* SSOLogin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSOLogin.swift; sourceTree = "<group>"; };
 		25F06BFFFB169DF86C05992B /* PendingPasskeyChangeQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingPasskeyChangeQueue.swift; sourceTree = "<group>"; };
 		263ADC0184DCC58CD9756B92 /* Presentation/Settings/SettingsSyncViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation/Settings/SettingsSyncViewModel.swift; sourceTree = "<group>"; };
 		ED4455BC58F093DF3D34C97F /* Presentation/Settings/SettingsDurationFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation/Settings/SettingsDurationFormatter.swift; sourceTree = "<group>"; };
@@ -1470,6 +1494,7 @@
 		6EDCDA57D3434985AC25FF5F /* DeleteCollectionUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteCollectionUseCase.swift; sourceTree = "<group>"; };
 		713C4F352B6B4E8C92BB72B1 /* LoginViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginViewModel.swift; sourceTree = "<group>"; };
 		7429BBFA10E247D8AEACA59B /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		CF43CAF01A7D000B42B620B5 /* SSOLoginControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSOLoginControls.swift; sourceTree = "<group>"; };
 		7532D5A98726D59086E40477 /* VaultPassUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VaultPassUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		75776838723C412E94327CDD /* RestoreVaultItemUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestoreVaultItemUseCaseImpl.swift; sourceTree = "<group>"; };
 		C0B329062684AA741DBBC060 /* ArchiveVaultItemUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveVaultItemUseCaseImpl.swift; sourceTree = "<group>"; };
@@ -1540,6 +1565,7 @@
 		A20946549BFCBB87074E17FC /* VaultSearchIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSearchIndex.swift; sourceTree = "<group>"; };
 		A2E688CF85FCE80DFCB34DDC /* AuthenticatorMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticatorMigration.swift; sourceTree = "<group>"; };
 		7F816108DF63A1AAC3F7551C /* ItemAutomaticIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemAutomaticIcon.swift; sourceTree = "<group>"; };
+		7E3BE610DB99924C9B0D165F /* ItemMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMerge.swift; sourceTree = "<group>"; };
 		DD8BCACF74C052DD31BBA770 /* PasskeyAlias.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAlias.swift; sourceTree = "<group>"; };
 		A311A2F8DDF196C25E9DE2FD /* VerificationCodeCard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VerificationCodeCard.swift; sourceTree = "<group>"; };
 		A3AF8078B4F847EBACB42331 /* MoveItemToFolderUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveItemToFolderUseCase.swift; sourceTree = "<group>"; };
@@ -1670,6 +1696,7 @@
 		89577CDB4042B5C9AACC6A22 /* VaultPassAPIClient+Folders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultPassAPIClient+Folders.swift"; sourceTree = "<group>"; };
 		B1FC8C1893D798EF7E164A91 /* VaultPassAPIClient+Ciphers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultPassAPIClient+Ciphers.swift"; sourceTree = "<group>"; };
 		8343B80841186949FDDCEA35 /* VaultPassAPIClient+Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultPassAPIClient+Auth.swift"; sourceTree = "<group>"; };
+		0EBDA8557B178A300EF08ED6 /* VaultPassAPIClient+SSO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultPassAPIClient+SSO.swift"; sourceTree = "<group>"; };
 		5A41A9D6E170D840CB6C2B34 /* VaultPassAPIClient+Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultPassAPIClient+Attachments.swift"; sourceTree = "<group>"; };
 		E81B841ACA542674B24EA65B /* ItemMetadataEditSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMetadataEditSection.swift; sourceTree = "<group>"; };
 		E9EA3A6C1A304AAF9510682E /* CreateFolderUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateFolderUseCase.swift; sourceTree = "<group>"; };
@@ -1689,6 +1716,10 @@
 		5D445AB6B2D7895F15305AFC /* AuthRepositoryImpl+TwoFactor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AuthRepositoryImpl+TwoFactor.swift"; sourceTree = "<group>"; };
 		A4D79CBBED0136D3C61B9F5A /* AuthRepositoryImpl+Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AuthRepositoryImpl+Session.swift"; sourceTree = "<group>"; };
 		0B87E5FC426D2E906E616988 /* AuthRepositoryImpl+Login.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AuthRepositoryImpl+Login.swift"; sourceTree = "<group>"; };
+		F23D416CF83ECBC63F31B791 /* SSOLoginImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Auth/SSOLoginImpl.swift"; sourceTree = "<group>"; };
+		778F25504ADF34B8ABB9CF93 /* SSORequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Auth/SSORequest.swift"; sourceTree = "<group>"; };
+		FE2AEDF1F5B028254193B470 /* SSOBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Auth/SSOBrowser.swift"; sourceTree = "<group>"; };
+		0DFAABBBFE50B93B0B20AE75 /* AuthRepositoryImpl+SSO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AuthRepositoryImpl+SSO.swift"; sourceTree = "<group>"; };
 		F0E5C8073B744BF79C30A5E1 /* CipherMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CipherMapper.swift; sourceTree = "<group>"; };
 		BF66AF94FD4AB77BBBCCB24A /* EquivalentDomainsMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquivalentDomainsMapper.swift; sourceTree = "<group>"; };
 		F1A2B3C4D5E64896F2A3B4C5 /* SyncLabelFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncLabelFormatter.swift; sourceTree = "<group>"; };
@@ -1707,6 +1738,8 @@
 		C14439676BC72F4CE0058F49 /* VaultBrowserViewModel+Archive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Archive.swift"; sourceTree = "<group>"; };
 		BA8701C0C60543724869CBA0 /* VaultBrowserViewModel+Sync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Sync.swift"; sourceTree = "<group>"; };
 		BA7703055CFA14F562BFA057 /* VaultBrowserViewModel+Selection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Selection.swift"; sourceTree = "<group>"; };
+		88A2BFB6A7A3A0A8FC04FC94 /* MergeItemsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MergeItemsSheet.swift"; sourceTree = "<group>"; };
+		5330426D696135B031D12C92 /* VaultBrowserViewModel+Merge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Merge.swift"; sourceTree = "<group>"; };
 		94A7979D490CBA7C6EB45CC7 /* VaultBrowserViewModel+Search.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Search.swift"; sourceTree = "<group>"; };
 		D8E0228A435278365C946C72 /* VaultBrowserViewModel+Refresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Refresh.swift"; sourceTree = "<group>"; };
 		F5E13983D5EBD6F4D226D741 /* VaultBrowserViewModel+List.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+List.swift"; sourceTree = "<group>"; };
@@ -1799,6 +1832,9 @@
 		61841985576A87CD40BD3F6C /* ItemDuplicateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemDuplicateTests.swift; sourceTree = "<group>"; };
 		61E03343E8DBD3EFEABB6026 /* TokenRefreshRetryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenRefreshRetryTests.swift; sourceTree = "<group>"; };
 		62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemAutomaticIconTests.swift; sourceTree = "<group>"; };
+		EE988B2AE84823148E1BE84A /* SSOTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../SSO/SSOTests.swift; sourceTree = "<group>"; };
+		70D75BCD2AA1EAFB9C6397B4 /* MergeOperationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Merge/MergeOperationTests.swift; sourceTree = "<group>"; };
+		C79D9BFD2169329831AD19AE /* ItemMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Merge/ItemMergeTests.swift; sourceTree = "<group>"; };
 		640215261D52F2BD00867A71 /* ItemHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemHistoryTests.swift; sourceTree = "<group>"; };
 		64FF18CC7D461703A35C9021 /* VaultSearchQueryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSearchQueryTests.swift; sourceTree = "<group>"; };
 		6529FD2A56DDCFDE0AB5B02A /* AttachmentRepositoryImplTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentRepositoryImplTests.swift; sourceTree = "<group>"; };
@@ -2108,6 +2144,7 @@
 			isa = PBXGroup;
 			children = (
 				257FAE34CC064783806B6A5C /* LoginUseCase.swift */,
+				F04693DD5546CC9AD3CB8261 /* SSOLogin.swift */,
 				0FC64A993F0A48719EC3A078 /* UnlockUseCase.swift */,
 				AFE662DAC125386ACE050BAE /* SoftwareUpdate.swift */,
 				8AB3E5FF4A2CBD45E71B0868 /* GenerateForwardedAliasUseCase.swift */,
@@ -2190,6 +2227,7 @@
 				89577CDB4042B5C9AACC6A22 /* VaultPassAPIClient+Folders.swift */,
 				B1FC8C1893D798EF7E164A91 /* VaultPassAPIClient+Ciphers.swift */,
 				8343B80841186949FDDCEA35 /* VaultPassAPIClient+Auth.swift */,
+				0EBDA8557B178A300EF08ED6 /* VaultPassAPIClient+SSO.swift */,
 				5A41A9D6E170D840CB6C2B34 /* VaultPassAPIClient+Attachments.swift */,
 				50445584AD814B6EBD971FDA /* FaviconLoader.swift */,
 				78C5ED7A9D3C1232DA09EAE9 /* PwnedPasswordsRangeClient.swift */,
@@ -2250,6 +2288,10 @@
 				5D445AB6B2D7895F15305AFC /* AuthRepositoryImpl+TwoFactor.swift */,
 				A4D79CBBED0136D3C61B9F5A /* AuthRepositoryImpl+Session.swift */,
 				0B87E5FC426D2E906E616988 /* AuthRepositoryImpl+Login.swift */,
+				F23D416CF83ECBC63F31B791 /* SSOLoginImpl.swift */,
+				778F25504ADF34B8ABB9CF93 /* SSORequest.swift */,
+				FE2AEDF1F5B028254193B470 /* SSOBrowser.swift */,
+				0DFAABBBFE50B93B0B20AE75 /* AuthRepositoryImpl+SSO.swift */,
 				950410567AF5D365B0D3AFA4 /* AccountRegistry.swift */,
 				20036FC5AD7F4684C4FA258D /* ForwarderTokenStoreImpl.swift */,
 				4D6A671692BE497AA7E39F45 /* SyncRepositoryImpl.swift */,
@@ -2318,6 +2360,8 @@
 				C14439676BC72F4CE0058F49 /* VaultBrowserViewModel+Archive.swift */,
 				BA8701C0C60543724869CBA0 /* VaultBrowserViewModel+Sync.swift */,
 				BA7703055CFA14F562BFA057 /* VaultBrowserViewModel+Selection.swift */,
+				88A2BFB6A7A3A0A8FC04FC94 /* MergeItemsSheet.swift */,
+				5330426D696135B031D12C92 /* VaultBrowserViewModel+Merge.swift */,
 				94A7979D490CBA7C6EB45CC7 /* VaultBrowserViewModel+Search.swift */,
 				D8E0228A435278365C946C72 /* VaultBrowserViewModel+Refresh.swift */,
 				F5E13983D5EBD6F4D226D741 /* VaultBrowserViewModel+List.swift */,
@@ -2526,6 +2570,7 @@
 			children = (
 				713C4F352B6B4E8C92BB72B1 /* LoginViewModel.swift */,
 				7429BBFA10E247D8AEACA59B /* LoginView.swift */,
+				CF43CAF01A7D000B42B620B5 /* SSOLoginControls.swift */,
 				F641DA62DF364B3C9D896204 /* TOTPPromptView.swift */,
 			);
 			path = Login;
@@ -2604,6 +2649,7 @@
 				B87116D7EFD143826502738A /* OneTimeCodeQR.swift */,
 				A2E688CF85FCE80DFCB34DDC /* AuthenticatorMigration.swift */,
 				7F816108DF63A1AAC3F7551C /* ItemAutomaticIcon.swift */,
+				7E3BE610DB99924C9B0D165F /* ItemMerge.swift */,
 				DD8BCACF74C052DD31BBA770 /* PasskeyAlias.swift */,
 				4E236172D57CDD613AD98B2E /* ItemTemplate.swift */,
 				D27322466B33EAA8A364E5BD /* CountryRegion.swift */,
@@ -2782,6 +2828,9 @@
 				09C0829CC7C547312254E8E6 /* SecurityLockPolicyTests.swift */,
 				2C5EEA141F6A6DB74166111C /* SidebarSelectionTests.swift */,
 				62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */,
+				EE988B2AE84823148E1BE84A /* SSOTests.swift */,
+				70D75BCD2AA1EAFB9C6397B4 /* MergeOperationTests.swift */,
+				C79D9BFD2169329831AD19AE /* ItemMergeTests.swift */,
 				FCE44F37C689159509671582 /* PasskeyAliasTests.swift */,
 				FB3CE9D8474EA819B6982602 /* TOTPCodeTests.swift */,
 				250E7EBB452F7A90F2FD36D8 /* TOTPSeedParserTests.swift */,
@@ -3602,6 +3651,7 @@
 				B1C2D3E4F5A64791B2C3D4E5 /* SyncTimestampRepository.swift in Sources */,
 				D3E4F5A6B7C84892D4E5F6A7 /* GetLastSyncDateUseCase.swift in Sources */,
 				C290678FFC8F4FDDB215C261 /* LoginUseCase.swift in Sources */,
+				93E738C3B8A4D38E461CDCDC /* SSOLogin.swift in Sources */,
 				714B2A1113A34984901FCC03 /* UnlockUseCase.swift in Sources */,
 				9C538C11C5C8B4BB1413BBC8 /* SoftwareUpdate.swift in Sources */,
 				DA07C4755812BB4670D48DCA /* GenerateForwardedAliasUseCase.swift in Sources */,
@@ -3634,6 +3684,7 @@
 				67BBA13B11FFB8F8993848D7 /* VaultPassAPIClient+Folders.swift in Sources */,
 				49FEF5362F5B3025052F2386 /* VaultPassAPIClient+Ciphers.swift in Sources */,
 				84CBE029B879DE7F5B6A6605 /* VaultPassAPIClient+Auth.swift in Sources */,
+				36EDE74DEE47725A99AFA5C9 /* VaultPassAPIClient+SSO.swift in Sources */,
 				7D38C23F5CCC7BE8584AB92D /* VaultPassAPIClient+Attachments.swift in Sources */,
 				FF0FFCD0FDD849318EBBFF77 /* FaviconLoader.swift in Sources */,
 				91669C5E711235C1F6938A27 /* PwnedPasswordsRangeClient.swift in Sources */,
@@ -3644,6 +3695,10 @@
 				C47660BADDACA1A2AD010044 /* AuthRepositoryImpl+TwoFactor.swift in Sources */,
 				C6D570B9D0CE3B77BAC49EBC /* AuthRepositoryImpl+Session.swift in Sources */,
 				458608629246BA078F928529 /* AuthRepositoryImpl+Login.swift in Sources */,
+				B669106BD6982B125CF7E481 /* SSOLoginImpl.swift in Sources */,
+				9972F8C1EB22469AF72F8D28 /* SSORequest.swift in Sources */,
+				23B05B11543F325DD435CD3F /* SSOBrowser.swift in Sources */,
+				C82A02F89C22C43A3D41471D /* AuthRepositoryImpl+SSO.swift in Sources */,
 				696497656ECB8D4C683A2138 /* AccountRegistry.swift in Sources */,
 				A987FD6029B1A70E26F34E6A /* ForwarderTokenStoreImpl.swift in Sources */,
 				3CE951E495E649489E3DADAC /* SyncRepositoryImpl.swift in Sources */,
@@ -3680,6 +3735,7 @@
 				67C40399A4AF6EE5BA32640B /* RankedSearchVaultUseCaseImpl.swift in Sources */,
 				9D5A14583F6A4B3BAF956201 /* LoginViewModel.swift in Sources */,
 				5D0EC041FE98478CA9C6601B /* LoginView.swift in Sources */,
+				B6505A095783C992A4E3843C /* SSOLoginControls.swift in Sources */,
 				98329A0BFD094D69BF05D595 /* TOTPPromptView.swift in Sources */,
 				A2D9C5FB40924655AABA3088 /* SyncProgressView.swift in Sources */,
 				DB71D59F021648E1982C90FA /* UnlockView.swift in Sources */,
@@ -3710,6 +3766,8 @@
 				0972F5F05FFE520D8D919582 /* VaultBrowserViewModel+Archive.swift in Sources */,
 				BD48E01441F0D991EFF9D9F5 /* VaultBrowserViewModel+Sync.swift in Sources */,
 				BA8FD4EDE19AA2159C75AD3C /* VaultBrowserViewModel+Selection.swift in Sources */,
+				A2639FB1C63D5C236CBE3731 /* MergeItemsSheet.swift in Sources */,
+				228E9B6F2F3E2EA381008437 /* VaultBrowserViewModel+Merge.swift in Sources */,
 				D349E52812A7A33D12868B22 /* VaultBrowserViewModel+Search.swift in Sources */,
 				8980BCD73C452B37A552CF9D /* VaultBrowserViewModel+Refresh.swift in Sources */,
 				9B0ECE859647EC559D8EEF22 /* VaultBrowserViewModel+List.swift in Sources */,
@@ -3856,6 +3914,7 @@
 				49CACFF96081C619B07B16AD /* OneTimeCodeQR.swift in Sources */,
 				8C686B4A5D580D107E9C147C /* AuthenticatorMigration.swift in Sources */,
 				15772AD8DBD38E8F65D9CC3B /* ItemAutomaticIcon.swift in Sources */,
+				34E7A16F20D17210E4660F43 /* ItemMerge.swift in Sources */,
 				E46C4629EECAC3DACFE5E3A6 /* PasskeyAlias.swift in Sources */,
 				36A2C8170E2B3237386D2298 /* ItemTemplate.swift in Sources */,
 				48A8655FEA693E8565D5C08F /* CountryRegion.swift in Sources */,
@@ -4028,6 +4087,10 @@
 				1D00CA2DD4AAB6C863B9DFE0 /* AttachmentsSectionView.swift in Sources */,
 				83DFDB4559C2CE44978FF94D /* AuthRepository.swift in Sources */,
 				39F9324F3DF2EDEDDC41B2C4 /* AuthRepositoryImpl+Login.swift in Sources */,
+				B3396651EE4D30024B97F263 /* SSOLoginImpl.swift in Sources */,
+				8BD4503BE60B7DE29AA59147 /* SSORequest.swift in Sources */,
+				4733B901AAB859BA674F1ABA /* SSOBrowser.swift in Sources */,
+				238BB636C83A6CFFDA9CE98D /* AuthRepositoryImpl+SSO.swift in Sources */,
 				D9D6022D9EC519A8DA760E22 /* AuthRepositoryImpl+Session.swift in Sources */,
 				5519302C5FEA94DDD63ECF01 /* AuthRepositoryImpl+TwoFactor.swift in Sources */,
 				F6AA09474B0A52FA0236CDB2 /* AuthRepositoryImpl+Unlock.swift in Sources */,
@@ -4035,6 +4098,7 @@
 				ABDF2B584853214ABB9D9F0B /* AuthScreens.swift in Sources */,
 				DFF70AFF79D2DA99A936D42F /* AuthenticatorMigration.swift in Sources */,
 				E33EC72D4D269CC76F5A3B69 /* ItemAutomaticIcon.swift in Sources */,
+				40D385647B4F48E8FCFAE663 /* ItemMerge.swift in Sources */,
 				E0F0B3273AF372C8C16722B9 /* PasskeyAlias.swift in Sources */,
 				3C967CCC8F70DADFE0859E92 /* BiometricEnrollmentPromptView.swift in Sources */,
 				50FEF45BF8641D9CDA886C6E /* BiometricKeychainService.swift in Sources */,
@@ -4156,6 +4220,7 @@
 				1012B8E7EFAB128B187BAC53 /* LoginMatchRanking.swift in Sources */,
 				E41019B90611F456EBFD507B /* LoginUsage.swift in Sources */,
 				49548CE41370A2B6D58BC409 /* LoginUseCase.swift in Sources */,
+				125AF3F7EEDE1BE66BB632F2 /* SSOLogin.swift in Sources */,
 				D18953C063CEA06E82973112 /* LoginUseCaseImpl.swift in Sources */,
 				DC87AA8AA6941E642E3B8552 /* LoginViewModel.swift in Sources */,
 				95825DC8854D66A23B20C866 /* MacStyleCompatibility.swift in Sources */,
@@ -4293,6 +4358,8 @@
 				88EF584AB640F55215637815 /* VaultBrowserViewModel+Refresh.swift in Sources */,
 				825D402A89CFD09D8E01A790 /* VaultBrowserViewModel+Search.swift in Sources */,
 				4DA3A5416785396AE4CA14BC /* VaultBrowserViewModel+Selection.swift in Sources */,
+				077E0E4D5DE09CDEE2F33F4C /* MergeItemsSheet.swift in Sources */,
+				DE4FE92BA5264DD8D0B3B4D9 /* VaultBrowserViewModel+Merge.swift in Sources */,
 				7285E3EFB7A520427C9AE2EB /* VaultBrowserViewModel+Sync.swift in Sources */,
 				F3C9563266676C2482942CA0 /* VaultBrowserViewModel+Trash.swift in Sources */,
 				C5DC0898B1E0EF4C36D0D738 /* VaultBrowserViewModel+Undo.swift in Sources */,
@@ -4311,6 +4378,7 @@
 				A923A659858A286893D8E0DD /* VaultMutationControl.swift in Sources */,
 				C47402087FE94B4311F6BC38 /* VaultPassAPIClient+Attachments.swift in Sources */,
 				40B431ADAC2EA5F4AA495AD7 /* VaultPassAPIClient+Auth.swift in Sources */,
+				A77AF9F76462D9F2EFE4116E /* VaultPassAPIClient+SSO.swift in Sources */,
 				7D251A14E291F0BEAF899FAB /* VaultPassAPIClient+Ciphers.swift in Sources */,
 				E81EA98D21E0C1EF99E7389B /* VaultPassAPIClient+Folders.swift in Sources */,
 				1A2EA811F5D57861BF45FB33 /* VaultPassAPIClient+Organizations.swift in Sources */,
@@ -4350,6 +4418,7 @@
 				A78FD920E3FABBE69183AEB2 /* SafariLoginAnalysis.swift in Sources */,
 				F56AE473284ABBBE9BE4CD7D /* SafariFill.swift in Sources */,
 				04FBB8C410F464A350C5D45C /* SafariItemIndex.swift in Sources */,
+				7C72306347D32DEC370BF696 /* SSOLoginControls.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -4537,6 +4606,9 @@
 				CFF76BE991974ED387ADE541 /* SharingTests.swift in Sources */,
 				C59B0D812D6D4269B670EC2A /* SidebarSelectionTests.swift in Sources */,
 				0FF2E5440756F9B251A9631C /* ItemAutomaticIconTests.swift in Sources */,
+				8B75EAC11F670F3A20E9E5BC /* SSOTests.swift in Sources */,
+				1E4FB6F5F98F2060191DDFE6 /* MergeOperationTests.swift in Sources */,
+				240A2DC8CD238E518FF57D60 /* ItemMergeTests.swift in Sources */,
 				54FE7C3C80D687874757AD3C /* PasskeyAliasTests.swift in Sources */,
 				EA16042C9A61D006F7EB8690 /* SteamGuardTOTPTests.swift in Sources */,
 				465A9FC98A3649A696F265F7 /* StubURLProtocol.swift in Sources */,
@@ -4734,7 +4806,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0.0;
@@ -4751,7 +4823,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -4773,7 +4845,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -4825,7 +4897,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -4891,7 +4963,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -4923,7 +4995,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = VaultPass/VaultPass.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -4982,7 +5054,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = VaultPass/VaultPass.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -5036,7 +5108,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0.0;

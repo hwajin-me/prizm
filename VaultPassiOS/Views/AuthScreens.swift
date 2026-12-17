@@ -137,6 +137,8 @@ struct LoginScreen: View {
             AuthButton(title: "Sign In", busy: busy, action: signIn)
                 .disabled(busy || !isComplete)
                 .accessibilityIdentifier(AccessibilityID.Login.signInButton)
+            SSOLoginControls(model: model)
+                .disabled(busy)
             if accounts.isAddingAccount {
                 Button("Cancel") { accounts.onCancelAdd() }
                     .disabled(busy)
@@ -144,6 +146,7 @@ struct LoginScreen: View {
             }
         }
         .onAppear { focus = model.serverURL.isEmpty ? .server : (model.email.isEmpty ? .email : .password) }
+        .task(id: model.serverURL) { await model.discoverSSO() }
         .onDisappear { model.password = "" }
     }
 

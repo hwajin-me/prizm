@@ -5,6 +5,7 @@ import SwiftUI
 nonisolated enum VaultBulkAction: Equatable {
     case favorite(Bool)
     case trash
+    case merge
 }
 
 struct VaultMenuContext {
@@ -13,6 +14,7 @@ struct VaultMenuContext {
     var permissions: ItemPermissions = .full
     /// Number of selected list rows; above one the Item menu offers bulk actions instead.
     var selectionCount: Int = 0
+    var mergeReason: String? = "Select at least two items."
     var readOnly: Bool
     var canShare: Bool
     /// The server has Archive (see `VaultBrowserViewModel.isArchiveAvailable`).
@@ -149,6 +151,9 @@ struct VaultCommands: Commands {
                     .disabled(context.readOnly)
                 Button("Remove from Favorites", systemImage: "star.slash") { context.performBulk(.favorite(false)) }
                     .disabled(context.readOnly)
+                Button("Merge Items…", systemImage: "arrow.triangle.merge") { context.performBulk(.merge) }
+                    .disabled(context.readOnly || context.mergeReason != nil)
+                if let reason = context.mergeReason { Text(reason) }
                 moveMenu(context)
                 Divider()
                 Button("Move to Trash", systemImage: "trash") { context.performBulk(.trash) }

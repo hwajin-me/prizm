@@ -32,6 +32,65 @@ final class LoginViewModel: ObservableObject {
 
     var latestSyncResult: SyncResult? { loginUseCase.latestSyncResult }
 
+    /// AppContainer supplies the SSO coordinator and routes this account to the unlock screen.
+    var ssoLogin: (any SSOLogin)?
+    var onSSOAuthenticated: ((Account) -> Void)?
+    @Published var ssoIdentifier = ""
+    @Published private(set) var ssoAvailable = false
+    @Published private(set) var ssoDirect = false
+    private var ssoTask: Task<Void, Never>?
+
+    func discoverSSO() async {
+        ssoTask?.cancel()
+        ssoLogin?.cancel()
+        ssoAvailable = false
+        ssoDirect = false
+        guard let ssoLogin, onSSOAuthenticated != nil, let url = URL(string: serverURL), url.scheme == "https",
+              let host = url.host, url.user == nil, url.password == nil else { return }
+        let server = serverURL
+        ssoIdentifier = AppDefaults.store.string(forKey: "vaultpass.sso.identifier." + server) ?? ""
+        do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        guard server == serverURL, !Task.isCancelled else { return }
+        let official = ["bitwarden.com", "vault.bitwarden.com", "bitwarden.eu", "vault.bitwarden.eu"].contains(host.lowercased())
+        if official { ssoAvailable = true; return }
+        do {
+            try await ssoLogin.discover(serverURL: server, identifier: "vaultpass")
+            guard server == serverURL, !Task.isCancelled else { return }
+            ssoDirect = true
+            ssoAvailable = true
+        } catch is CancellationError { return }
+        catch {
+            // The server answered without SSO: offering it would only lead to an error page.
+            // Self-hosted Bitwarden with enterprise SSO is reached through the official hosts' path.
+            return
+        }
+    }
+
+    func signInWithSSO() {
+        guard let ssoLogin, let onSSOAuthenticated, flowState == .login else { return }
+        let server = serverURL
+        let identifier = ssoDirect ? "vaultpass" : ssoIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identifier.isEmpty else { errorMessage = "Enter your organization identifier."; return }
+        let attempt = generation
+        errorMessage = nil
+        password = ""
+        flowState = .loading
+        ssoTask = Task {
+            do {
+                let account = try await ssoLogin.execute(serverURL: server, identifier: identifier)
+                guard attempt == generation, server == serverURL, !Task.isCancelled else { return }
+                if !ssoDirect { AppDefaults.store.set(identifier, forKey: "vaultpass.sso.identifier." + server) }
+                flowState = .login
+                onSSOAuthenticated(account)
+            } catch {
+                guard attempt == generation, !Task.isCancelled else { return }
+                flowState = .login
+                if let safe = error as? SSOError { errorMessage = safe.localizedDescription }
+                else { errorMessage = "Single sign-on failed. Check your server and organization identifier, then try again." }
+            }
+        }
+    }
+
     private var loginTask: Task<Void, Never>?
     private var generation = 0
 
@@ -42,6 +101,8 @@ final class LoginViewModel: ObservableObject {
     /// next time it is shown it is not stuck on a spinner.
     func invalidate() {
         generation += 1
+        ssoTask?.cancel()
+        ssoLogin?.cancel()
         loginTask?.cancel()
         loginUseCase.cancelTOTP()
         password = ""
@@ -49,7 +110,10 @@ final class LoginViewModel: ObservableObject {
     }
 
     /// Waits for an abandoned sign-in to stop. The login task never waits on the caller.
-    func finishInvalidation() async { await loginTask?.value }
+    func finishInvalidation() async {
+        await loginTask?.value
+        await ssoTask?.value
+    }
 
     // MARK: - Dependencies
 
