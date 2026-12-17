@@ -8,7 +8,7 @@ extension PrizmAPIClientImpl {
 
     func createFolder(encryptedName: String) async throws -> RawFolder {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/folders")
+        let url = apiRoot(base).appendingPathComponent("folders")
         var request = baseRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -19,7 +19,7 @@ extension PrizmAPIClientImpl {
 
     func updateFolder(id: String, encryptedName: String) async throws -> RawFolder {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/folders/\(id)")
+        let url = apiRoot(base).appendingPathComponent("folders/\(id)")
         var request = baseRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -30,7 +30,7 @@ extension PrizmAPIClientImpl {
 
     func deleteFolder(id: String) async throws {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/folders/\(id)")
+        let url = apiRoot(base).appendingPathComponent("folders/\(id)")
         var request = baseRequest(url: url)
         request.httpMethod = "DELETE"
         authorize(&request)

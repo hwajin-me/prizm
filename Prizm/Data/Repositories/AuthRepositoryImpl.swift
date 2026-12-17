@@ -76,6 +76,12 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     /// The account list as last loaded (launch, sign-in, switch). Sign-out uses it instead of
     /// reading the keychain, like `loadedUserId`.
     var loadedAccountIDs: [String]?  // Internal, not private: used by the extensions in AuthRepositoryImpl+*.swift.
+    /// When the active account last proved its master password (sign-in or password unlock),
+    /// cached with `activeBiometricEnrolled` so `biometricUnlockAvailable` stays keychain-free.
+    var activePasswordUnlockAt: Date?
+    /// Settings > Security > "Require master password", in days (see
+    /// `AppVisibilityPolicy.reauthIntervalOptions`); applied by AppLifetimeController.
+    var masterPasswordIntervalDays = 14
 
     // MARK: - Init
 
@@ -116,13 +122,22 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
     func setServerEnvironment(_ environment: ServerEnvironment) async throws {
         // While another account is being added, the signed-in accounts keep their local data.
         if !isAddingAccount, let stored = storedAccount(), stored.serverEnvironment != environment {
-            LoginUsage.clear()
-            SyncTimestampRepositoryImpl.clearAll()
-            try await offlineCache?.wipe()
-            try await itemHistory?.clearAll()
+            let others = accountRegistry.accountIDs().filter { $0 != stored.userId }
+            if others.isEmpty {
+                LoginUsage.clear()
+                SyncTimestampRepositoryImpl.clearAll()
+                try await offlineCache?.wipe()
+                try await itemHistory?.clearAll()
+            } else {
+                // Only the active account's local data belongs to the old server; the other
+                // signed-in accounts keep their snapshots, history and sync times.
+                SyncTimestampRepositoryImpl.clear(accountID: stored.userId, email: stored.email)
+                try await offlineCache?.wipe(accountID: stored.userId)
+                try await itemHistory?.clear(accountID: stored.userId)
+            }
         }
         serverEnvironment = environment
-        await apiClient.setBaseURL(environment.base)
+        await apiClient.setServerEnvironment(environment)
     }
 
     // MARK: - Master password re-prompt state
@@ -245,6 +260,8 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             }
         }
         activeBiometricEnrolled = biometricEnrollment(for: userId)
+        // Signing in proves the master password, like a password unlock.
+        recordPasswordUnlock(for: userId)
         loadedAccountIDs = accountRegistry.accountIDs()
         isAddingAccount = false
         addingFromAccountID = nil
@@ -256,6 +273,47 @@ final class AuthRepositoryImpl: AuthRepository, EmbeddedBiometricUnlock {
             name:              name,
             serverEnvironment: environment
         )
+    }
+
+    // MARK: - Master password interval
+
+    static let passwordUnlockEntry = "passwordUnlockAt"
+
+    /// When `accountID` last proved its master password; nil when unknown, which the policy
+    /// treats as "password required" (fail closed).
+    func passwordUnlockDate(for accountID: String) -> Date? {
+        do {
+            let raw = try readString(key: KeychainKey.user(accountID, Self.passwordUnlockEntry))
+            guard let seconds = TimeInterval(raw), seconds.isFinite else {
+                logger.error("Stored master password unlock time is unreadable; the password is required")
+                return nil
+            }
+            return Date(timeIntervalSince1970: seconds)
+        } catch KeychainError.itemNotFound {
+            return nil
+        } catch {
+            logger.error("Reading the master password unlock time failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Starts a new "Require master password" interval after a sign-in or password unlock.
+    /// Kept in the keychain (not UserDefaults), so another process cannot extend Touch ID's
+    /// window by editing a preference file. A failed write only shortens the window: the
+    /// next launch reads no date and asks for the password.
+    func recordPasswordUnlock(for accountID: String) {
+        let now = Date()
+        activePasswordUnlockAt = now
+        do { try writeString(String(now.timeIntervalSince1970), key: KeychainKey.user(accountID, Self.passwordUnlockEntry)) }
+        catch { logger.error("Saving the master password unlock time failed: \(error.localizedDescription, privacy: .public)") }
+    }
+
+    /// True when Touch ID is set up but the master password must be entered first, because
+    /// the "Require master password" interval has run out (`AppVisibilityPolicy`).
+    var biometricPausedForPassword: Bool {
+        guard AppDefaults.store.bool(forKey: "biometricUnlockEnabled"), activeBiometricEnrolled != false else { return false }
+        return AppVisibilityPolicy.requiresMasterPassword(lastPasswordUnlock: activePasswordUnlockAt,
+                                                         intervalDays: masterPasswordIntervalDays, now: Date())
     }
 
     /// Reconstructs an `Account` from Keychain data for a known `userId`.

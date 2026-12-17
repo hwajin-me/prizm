@@ -14,4 +14,22 @@ nonisolated struct OrgCollection: Identifiable, Equatable, Hashable {
     var readOnly: Bool = false
     /// Passwords of items reached only through this collection are not shown to the user.
     var hidePasswords: Bool = false
+    /// The user may rename and delete this collection and change its access (Bitwarden
+    /// `CollectionDetailsResponseModel.Manage`), subject to `Organization.canEdit(_:)` and
+    /// `canDelete(_:)`. Absent on older servers: false.
+    var manage: Bool = false
+}
+
+/// Collections by ID, for permission checks that resolve every collection of every item
+/// (list rows, bulk actions). Build it once when the collections change; a linear search per
+/// collection ID was repeated for each item and each permission.
+nonisolated struct CollectionIndex: Sendable {
+    private let byID: [String: OrgCollection]
+
+    init(_ collections: [OrgCollection]) {
+        // The first of duplicate IDs wins, as the linear `first(where:)` search did.
+        byID = Dictionary(collections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    subscript(id: String) -> OrgCollection? { byID[id] }
 }

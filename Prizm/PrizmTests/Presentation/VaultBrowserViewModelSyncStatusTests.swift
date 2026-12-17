@@ -49,6 +49,26 @@ final class VaultBrowserViewModelSyncStatusTests: XCTestCase {
         XCTAssertTrue(sut.isReadOnly)
     }
 
+    /// Red-team P2: a lock during a multi-item undo stops the remaining restores and must not
+    /// refill the selection of the next session.
+    func testLockDuringUndoStopsRestoresAndLeavesSelectionUntouched() async throws {
+        @MainActor final class Restores { var ids: [String] = [] }
+        let restores = Restores()
+        sut.offerArchiveUndo(["a", "b", "c"]) { id in
+            restores.ids.append(id)
+            if id == "a" {
+                NotificationCenter.default.post(name: .vaultDidLock, object: nil)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        await sut.undoLastRemoval()
+        try await Task.sleep(for: .milliseconds(50))  // any reselection task would have run
+        XCTAssertEqual(restores.ids, ["a"], "b and c are not restored after the lock")
+        XCTAssertTrue(sut.selectedItemIDs.isEmpty, "no selection from the ended session")
+        XCTAssertNil(sut.itemSelection)
+        XCTAssertNil(sut.removalUndo.pending)
+    }
+
     func testLockIgnoresLateSuccessfulSync() async {
         var continuation: CheckedContinuation<SyncResult, Never>?
         sut.syncAction = { await withCheckedContinuation { continuation = $0 } }

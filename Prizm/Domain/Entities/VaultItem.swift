@@ -28,6 +28,11 @@ nonisolated struct VaultItem: Identifiable, Equatable, Hashable {
     /// Permissions the server computed for this user. Unrestricted for personal items and
     /// for servers that do not send them; see `canEdit(in:)` and `canViewPassword(in:)`.
     let access: ItemAccess
+    /// When the item was archived (Bitwarden `archivedDate`); nil when it is not archived.
+    /// Archived items keep everything but leave All Items, search, Watchtower, Quick Access and
+    /// AutoFill until unarchived, like 1Password's Archive. Trash wins: an item with both
+    /// `isDeleted` and an archive date is listed only in Trash.
+    let archivedDate: Date?
 
     /// Custom memberwise init with `reprompt` defaulted to 0, `attachments` defaulted to `[]`,
     /// `organizationId` defaulted to nil, and `collectionIds` defaulted to `[]` so existing
@@ -40,7 +45,8 @@ nonisolated struct VaultItem: Identifiable, Equatable, Hashable {
         folderId: String? = nil,
         organizationId: String? = nil,
         collectionIds: [String] = [],
-        access: ItemAccess = .unrestricted
+        access: ItemAccess = .unrestricted,
+        archivedDate: Date? = nil
     ) {
         self.id = id
         self.folderId = folderId
@@ -55,18 +61,25 @@ nonisolated struct VaultItem: Identifiable, Equatable, Hashable {
         self.organizationId = organizationId
         self.collectionIds = collectionIds
         self.access = access
+        self.archivedDate = archivedDate
     }
+
+    var isArchived: Bool { archivedDate != nil }
+
+    /// Neither in Trash nor archived: the items AutoFill, Watchtower and Quick Access may offer.
+    var isInActiveVault: Bool { !isDeleted && !isArchived }
 
     /// Copies the item with local metadata changes. Every other field, including the
     /// opaque update context and permissions, is carried over unchanged.
     func with(isDeleted: Bool? = nil, isFavorite: Bool? = nil, folderId: String?? = nil,
-              attachments: [Attachment]? = nil, collectionIds: [String]? = nil) -> VaultItem {
+              attachments: [Attachment]? = nil, collectionIds: [String]? = nil,
+              archivedDate: Date?? = nil) -> VaultItem {
         VaultItem(id: id, name: name, isFavorite: isFavorite ?? self.isFavorite,
                   isDeleted: isDeleted ?? self.isDeleted, creationDate: creationDate,
                   revisionDate: revisionDate, content: content, reprompt: reprompt,
                   attachments: attachments ?? self.attachments, folderId: folderId ?? self.folderId,
                   organizationId: organizationId, collectionIds: collectionIds ?? self.collectionIds,
-                  access: access)
+                  access: access, archivedDate: archivedDate ?? self.archivedDate)
     }
 }
 
@@ -82,36 +95,69 @@ nonisolated struct ItemAccess: Equatable, Hashable, Sendable {
 }
 
 nonisolated extension VaultItem {
+    // Each rule takes either a `CollectionIndex` (callers that check many items build it once)
+    // or the plain array (single checks). The array forms search linearly, which is cheaper
+    // than building an index for one item's one or two collection IDs.
+
     /// Bitwarden semantics: access is the most permissive of the collections that grant it.
     /// The server's own flag wins; without it an item is read-only only when every one of its
     /// collections is known and read-only. Unknown membership defers to the server.
-    func canEdit(in collections: [OrgCollection]) -> Bool {
-        guard organizationId != nil else { return true }
-        if let edit = access.edit { return edit }
-        return !restricted(by: collections, \.readOnly)
-    }
+    func canEdit(in collections: CollectionIndex) -> Bool { canEdit { collections[$0] } }
+    func canEdit(in collections: [OrgCollection]) -> Bool { canEdit(Self.lookup(collections)) }
 
     /// Whether passwords, hidden fields, TOTP seeds and passkey details may be shown or copied.
-    /// The value stays in memory either way: autofill and saving still need it.
-    func canViewPassword(in collections: [OrgCollection]) -> Bool {
+    /// The value stays in memory either way: saving and AutoFill still need it.
+    func canViewPassword(in collections: CollectionIndex) -> Bool { canViewPassword { collections[$0] } }
+    func canViewPassword(in collections: [OrgCollection]) -> Bool { canViewPassword(Self.lookup(collections)) }
+
+    func canDelete(in collections: CollectionIndex) -> Bool { canDelete { collections[$0] } }
+    func canDelete(in collections: [OrgCollection]) -> Bool { canDelete(Self.lookup(collections)) }
+
+    func canRestore(in collections: CollectionIndex) -> Bool { canRestore { collections[$0] } }
+    func canRestore(in collections: [OrgCollection]) -> Bool { canRestore(Self.lookup(collections)) }
+
+    /// Whether QuickType, the AutoFill extension and Safari may offer this item.
+    ///
+    /// Always true, as in Bitwarden's own clients: a collection's "hide passwords" setting means
+    /// members may *use* a login without *seeing* its password (the common family/team case),
+    /// so filling stays allowed while the app hides, and refuses to copy, the secret.
+    /// Intentionally NOT done: treating a fill as "showing" the password. A page can read a
+    /// filled value, but blocking fills would make such shared logins unusable; the server-side
+    /// permission is the real boundary. Kept as one function so the policy can be tightened in
+    /// one place (it would then need the item's collections again).
+    var offersAutoFill: Bool { true }
+
+    private typealias Lookup = (String) -> OrgCollection?
+
+    private static func lookup(_ collections: [OrgCollection]) -> Lookup {
+        { id in collections.first { $0.id == id } }
+    }
+
+    private func canEdit(_ find: Lookup) -> Bool {
+        guard organizationId != nil else { return true }
+        if let edit = access.edit { return edit }
+        return !restricted(by: find, \.readOnly)
+    }
+
+    private func canViewPassword(_ find: Lookup) -> Bool {
         guard organizationId != nil else { return true }
         if let view = access.viewPassword { return view }
-        return !restricted(by: collections, \.hidePasswords)
+        return !restricted(by: find, \.hidePasswords)
     }
 
-    func canDelete(in collections: [OrgCollection]) -> Bool {
+    private func canDelete(_ find: Lookup) -> Bool {
         guard organizationId != nil else { return true }
-        return access.delete ?? canEdit(in: collections)
+        return access.delete ?? canEdit(find)
     }
 
-    func canRestore(in collections: [OrgCollection]) -> Bool {
+    private func canRestore(_ find: Lookup) -> Bool {
         guard organizationId != nil else { return true }
-        return access.restore ?? canEdit(in: collections)
+        return access.restore ?? canEdit(find)
     }
 
-    private func restricted(by collections: [OrgCollection], _ flag: KeyPath<OrgCollection, Bool>) -> Bool {
+    private func restricted(by find: Lookup, _ flag: KeyPath<OrgCollection, Bool>) -> Bool {
         guard !collectionIds.isEmpty else { return false }
-        let known = collectionIds.compactMap { id in collections.first { $0.id == id } }
+        let known = collectionIds.compactMap(find)
         return known.count == collectionIds.count && known.allSatisfy { $0[keyPath: flag] }
     }
 }

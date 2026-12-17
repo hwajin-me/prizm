@@ -22,12 +22,40 @@ private final class MockUpdateService: SoftwareUpdateService, @unchecked Sendabl
         get { lock.withLock { _saveError } } set { lock.withLock { _saveError = newValue } }
     }
 
-    func check(current: SemanticVersion) async throws -> UpdateCheckResult {
-        lock.withLock { checks += 1 }
+    private(set) var prereleaseChecks = 0
+    func check(current: SemanticVersion, includePrereleases: Bool) async throws -> UpdateCheckResult {
+        lock.withLock {
+            checks += 1
+            if includePrereleases { prereleaseChecks += 1 }
+        }
         return try checkResult.get()
     }
 
-    func prepare(_ update: AvailableUpdate, current: SemanticVersion) async throws -> URL {
+    /// Results of successive `install` calls; empty means success.
+    private var _installResults: [Result<URL, Error>] = []
+    private var _installs = 0
+    private var _relaunched: [URL] = []
+    var relaunchError: Error?
+    var installs: Int { lock.withLock { _installs } }
+    var relaunched: [URL] { lock.withLock { _relaunched } }
+    func scriptInstalls(_ results: [Result<URL, Error>]) { lock.withLock { _installResults = results } }
+
+    func install(_ verifiedApp: URL, current: SemanticVersion) throws -> URL {
+        let next: Result<URL, Error>? = lock.withLock {
+            _installs += 1
+            return _installResults.isEmpty ? nil : _installResults.removeFirst()
+        }
+        return try next?.get() ?? URL(fileURLWithPath: "/Applications/Prizm.app")
+    }
+
+    func relaunch(_ app: URL) throws {
+        if let relaunchError = lock.withLock({ self.relaunchError }) { throw relaunchError }
+        lock.withLock { _relaunched.append(app) }
+    }
+
+    func prepare(_ update: AvailableUpdate, current: SemanticVersion,
+                 progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        progress(0.5)
         guard let (delay, result) = nextStep() else { return try prepareResult.get() }
         let milliseconds = Int(delay / .milliseconds(1))
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -277,6 +305,144 @@ final class SoftwareUpdateViewModelTests: XCTestCase {
         await waitUntil { model.state == .saved(destination) }
         // The installed copy first, then the new one, so the new one is in front for the drag.
         XCTAssertEqual(revealed, [installed, destination])
+    }
+
+    // MARK: - Install and relaunch
+
+    /// A model whose download is verified and ready to install, running from
+    /// `/Applications/Prizm.app` (injected, not the test host's bundle). Named apart from
+    /// `readyModel(_:)` above, which stops at `.available`: with a shared name, overload
+    /// resolution picked that one (no defaulted argument) and these tests never downloaded.
+    private func downloadedModel(_ service: MockUpdateService, defaults: UserDefaults = AppDefaults.ephemeral())
+        async -> SoftwareUpdateViewModel {
+        service.checkResult = .success(.available(update))
+        let model = SoftwareUpdateViewModel(service: service, currentVersion: current, defaults: defaults,
+                                            runningApp: URL(fileURLWithPath: "/Applications/Prizm.app"))
+        model.requestFolderAccess = { _ in XCTFail("no folder access expected"); return nil }
+        model.terminate = { XCTFail("no quit expected") }
+        model.checkNow()
+        await waitUntil { model.state == .available(self.update) }
+        model.download()
+        await waitUntil { if case .ready = model.state { true } else { false } }
+        return model
+    }
+
+    func testInstallReplacesThenRelaunchesAndQuits() async {
+        let service = MockUpdateService()
+        let model = await downloadedModel(service)
+        var quit = 0
+        model.terminate = { quit += 1 }
+        model.installAndRelaunch()
+        let installed = URL(fileURLWithPath: "/Applications/Prizm.app")
+        await waitUntil { model.state == .installed(self.update, installed) }
+        await waitUntil { quit == 1 }
+        XCTAssertEqual(service.relaunched, [installed], "the helper is started before quitting")
+        XCTAssertTrue(service.discarded.isEmpty, "the installed download is not discarded")
+    }
+
+    func testUnwritableFolderAsksOnceForAccessAndRetries() async {
+        let service = MockUpdateService()
+        service.scriptInstalls([.failure(UpdateError.installLocationNotWritable)])
+        let model = await downloadedModel(service)
+        var asked: [URL] = []
+        model.requestFolderAccess = { folder in asked.append(folder); return folder }
+        var quit = 0
+        model.terminate = { quit += 1 }
+        model.installAndRelaunch()
+        await waitUntil { quit == 1 }
+        XCTAssertEqual(asked.map(\.path), ["/Applications"], "the folder holding the running app")
+        XCTAssertEqual(service.installs, 2)
+    }
+
+    func testDeclinedAccessFallsBackToSavingWithAMessage() async {
+        let service = MockUpdateService()
+        service.scriptInstalls([.failure(UpdateError.installLocationNotWritable)])
+        let model = await downloadedModel(service)
+        model.requestFolderAccess = { _ in nil }
+        model.installAndRelaunch()
+        await waitUntil { model.installError == UpdateError.installLocationNotWritable.localizedDescription }
+        XCTAssertFalse(model.isInstalling)
+        guard case .ready = model.state else { return XCTFail("the verified download stays ready for saving") }
+        XCTAssertEqual(service.installs, 1)
+        XCTAssertTrue(service.discarded.isEmpty)
+    }
+
+    func testFailedRelaunchLeavesInstalledStateWithAMessage() async {
+        let service = MockUpdateService()
+        service.relaunchError = UpdateError.relaunchFailed
+        let model = await downloadedModel(service)
+        model.installAndRelaunch()
+        await waitUntil { model.installError == UpdateError.relaunchFailed.localizedDescription }
+        guard case .installed = model.state else { return XCTFail("installed even though it did not relaunch") }
+    }
+
+    func testHomebrewCopiesAreNotReplacedInPlace() async {
+        let service = MockUpdateService()
+        service.installationSource = .homebrew
+        let model = await downloadedModel(service)
+        XCTAssertFalse(model.canInstallInPlace)
+        model.installAndRelaunch()
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(service.installs, 0)
+        XCTAssertTrue(model.showsHomebrewCommand)
+    }
+
+    func testDownloadReportsProgress() async {
+        let service = MockUpdateService()
+        let model = await downloadedModel(service)
+        XCTAssertNotNil(model)
+        // The mock reports half way before finishing; the value lands on the main actor.
+        await waitUntil { model.downloadProgress == 0.5 }
+    }
+
+    // MARK: - Scheduling
+
+    func testFailedChecksBackOffAndRateLimitsWait() async {
+        let service = MockUpdateService()
+        let defaults = AppDefaults.ephemeral()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        var now = start
+        let model = SoftwareUpdateViewModel(service: service, currentVersion: current, defaults: defaults, now: { now })
+        service.checkResult = .failure(UpdateError.network)
+        model.checkIfDue(enabled: true)
+        await waitUntil { service.checks == 1 }
+        await waitUntil { model.schedule.consecutiveFailures == 1 }
+
+        now = start.addingTimeInterval(30 * 60)
+        model.checkIfDue(enabled: true)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(service.checks, 1, "no hourly retry hammering: wait the back-off first")
+
+        now = start.addingTimeInterval(61 * 60)
+        let reset = now.addingTimeInterval(3 * 60 * 60)
+        service.checkResult = .failure(UpdateError.rateLimited(until: reset))
+        model.checkIfDue(enabled: true)
+        await waitUntil { service.checks == 2 }
+        await waitUntil { model.schedule.retryAfter == reset }
+
+        now = start.addingTimeInterval(61 * 60 + 2 * 60 * 60 + 60)  // back-off over, deadline not
+        model.checkIfDue(enabled: true)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(service.checks, 2, "never before the rate-limit deadline")
+
+        now = reset.addingTimeInterval(60)
+        service.checkResult = .success(.upToDate)
+        model.checkIfDue(enabled: true)
+        await waitUntil { service.checks == 3 }
+        await waitUntil { model.schedule.consecutiveFailures == 0 }
+        XCTAssertNil(model.schedule.retryAfter)
+    }
+
+    func testPrereleaseOptInIsPassedToTheCheckAndStored() async {
+        let service = MockUpdateService()
+        let defaults = AppDefaults.ephemeral()
+        let model = SoftwareUpdateViewModel(service: service, currentVersion: current, defaults: defaults)
+        XCTAssertFalse(model.includePrereleases, "off by default")
+        model.includePrereleases = true
+        model.checkNow()
+        await waitUntil { service.prereleaseChecks == 1 }
+        let reopened = SoftwareUpdateViewModel(service: service, currentVersion: current, defaults: defaults)
+        XCTAssertTrue(reopened.includePrereleases)
     }
 
     func testRunningCopyOutsideApplicationsIsNotRevealed() {

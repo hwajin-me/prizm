@@ -36,6 +36,12 @@ protocol SafariPageChannel: AnyObject {
     /// when the message is dispatched; pass nil only for requests that carry no values.
     func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
               expectedOrigin: String?, timeout: Duration) async throws -> [String: SafariJSON]
+    /// `send`, with `gate` evaluated after the channel's own Safari lookups, as the last await
+    /// before the message leaves; `false` throws `.refused` and sends nothing. For values that
+    /// may only go to a page still in front (Open & Fill).
+    func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
+              expectedOrigin: String?, timeout: Duration,
+              gate: @MainActor () async -> Bool) async throws -> [String: SafariJSON]
     /// Asks Safari to reload the tab's current top-level page (`SFSafariPage.reload()`).
     /// Unlike `send`, this needs no content script: a page opened before Prizm was allowed has
     /// none, and only Safari can reload it so the script loads with the new page. Throws
@@ -97,6 +103,8 @@ nonisolated enum SafariPageChannelError: Error, Equatable, Sendable {
     case noAccess
     /// The reply did not have the agreed shape.
     case malformedReply
+    /// The caller's last-moment condition (`send(…, gate:)`) no longer held; nothing was sent.
+    case refused
 }
 
 /// JSON-shaped values that can cross actors, matching what `dispatchMessageToScript`
@@ -217,5 +225,16 @@ nonisolated final class SafariReplyGate: Sendable {
             state.expected[id] = left - 1
             return true
         }
+    }
+}
+
+extension SafariPageChannel {
+    /// For channels without lookups of their own (test doubles): the gate, then the send.
+    func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
+              expectedOrigin: String?, timeout: Duration,
+              gate: @MainActor () async -> Bool) async throws -> [String: SafariJSON] {
+        guard await gate() else { throw SafariPageChannelError.refused }
+        try Task.checkCancellation()
+        return try await send(name, payload, to: tab, expectedOrigin: expectedOrigin, timeout: timeout)
     }
 }

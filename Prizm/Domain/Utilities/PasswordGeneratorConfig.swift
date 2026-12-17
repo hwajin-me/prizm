@@ -2,7 +2,7 @@ import Foundation
 
 /// Configuration for the password/passphrase generator.
 /// Persisted to `UserDefaults` as individual keys (UI preference, not vault data).
-struct PasswordGeneratorConfig {
+struct PasswordGeneratorConfig: Equatable {
 
     enum Mode: String {
         case password
@@ -21,6 +21,10 @@ struct PasswordGeneratorConfig {
     var includeDigits: Bool = true
     var includeSymbols: Bool = true
     var avoidAmbiguous: Bool = false
+    /// Fewest digits / symbols when those sets are on. Set from an organization's generator
+    /// policy (`PolicyEvaluator.applying`), never stored: the policy is read again each time.
+    var minimumDigits: Int = 1
+    var minimumSymbols: Int = 1
 
     // MARK: - Passphrase mode
 
@@ -83,7 +87,7 @@ struct PasswordGeneratorConfig {
             config.avoidAmbiguous = defaults.bool(forKey: Key.avoidAmbiguous)
         }
         if defaults.object(forKey: Key.wordCount) != nil {
-            config.wordCount = max(3, min(10, defaults.integer(forKey: Key.wordCount)))
+            config.wordCount = max(3, min(PasswordGenerator.wordCountRange.upperBound, defaults.integer(forKey: Key.wordCount)))
         }
         if let sep = defaults.string(forKey: Key.separator) {
             config.separator = sep

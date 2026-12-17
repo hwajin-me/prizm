@@ -113,6 +113,12 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     var verifyPassword: ((Data) async throws -> Void)?
+    /// Archive and Unarchive (see `VaultBrowserViewModel+Archive.swift`). Wired by
+    /// `AppContainer`; nil in previews and tests that do not need it, which hides Archive.
+    var archiveUseCase: (any ArchiveVaultItemUseCase)?
+    /// False once the server said it has no Archive (until the vault locks); every Archive
+    /// control is hidden then.
+    @Published var archiveSupportedByServer = true
     @Published var verifiedItemID: String?
     @Published var verificationItem: VaultItem?
     @Published var verificationError: String?
@@ -355,12 +361,19 @@ final class VaultBrowserViewModel: ObservableObject {
         didSet { if oldValue != organizations { rebuildListSections() } }
     }
     @Published var collections: [OrgCollection] = [] {
-        didSet { if oldValue != collections { rebuildListSections() } }
+        didSet {
+            guard oldValue != collections else { return }
+            collectionIndex = CollectionIndex(collections)
+            rebuildListSections()
+        }
     }
+    /// Rebuilt with `collections`, so the many permission checks of menus, bulk actions and the
+    /// detail pane look collections up by ID instead of searching the array each time.
+    private(set) var collectionIndex = CollectionIndex([])
 
     /// Collection permissions for one item (detail pane, menus, shortcuts).
     func permissions(for item: VaultItem) -> ItemPermissions {
-        item.organizationId == nil ? .full : ItemPermissions(item: item, collections: collections)
+        item.organizationId == nil ? .full : ItemPermissions(item: item, collections: collectionIndex)
     }
     /// Text and file Sends; owns loading, create, edit and delete.
     let sendList: SendListViewModel
@@ -603,6 +616,10 @@ final class VaultBrowserViewModel: ObservableObject {
     // VaultBrowserViewModel+Clipboard.swift
     @Published var copyNotice: String?
     var copyNoticeTask: Task<Void, Never>?
+
+    // VaultBrowserViewModel+Undo.swift
+    /// "Moved to Trash · Undo"; observed by `RemovalUndoToast` directly.
+    let removalUndo = RemovalUndoModel()
 
     // VaultBrowserViewModel+List.swift
     /// Most recent first. IDs only, in memory, emptied when the vault locks or the user signs

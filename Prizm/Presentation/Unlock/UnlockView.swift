@@ -71,6 +71,13 @@ struct UnlockView: View {
             }
 
             // MARK: Touch ID
+            if viewModel.biometricPausedForPassword {
+                Text("Enter your master password. Touch ID is available again after that.")
+                    .font(Typography.screenBody)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(width: Spacing.lockFieldWidth)
+            }
             if viewModel.biometricUnlockAvailable {
                 // Re-arms with a fresh LAContext: one that already evaluated cannot run again.
                 Button {

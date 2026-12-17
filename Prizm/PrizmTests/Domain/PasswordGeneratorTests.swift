@@ -206,12 +206,15 @@ final class PasswordGeneratorTests: XCTestCase {
         XCTAssertEqual(words.count, 3)
     }
 
-    func testPassphrase_wordCountClamped_above10() async throws {
+    // The range grew to 3...20 so a 20-word organization policy is met; beyond that the
+    // generator refuses rather than silently producing fewer words than asked for.
+    func testPassphrase_twentyWordsGenerated_moreRefused() async throws {
         var config = PasswordGeneratorConfig()
         config.wordCount = 20
         let result = try generator.generatePassphrase(config: config, provider: provider)
-        let words = result.components(separatedBy: config.separator)
-        XCTAssertEqual(words.count, 10)
+        XCTAssertEqual(result.components(separatedBy: config.separator).count, 20)
+        config.wordCount = 25
+        XCTAssertThrowsError(try generator.generatePassphrase(config: config, provider: provider))
     }
 
     // MARK: - Unbiased selection

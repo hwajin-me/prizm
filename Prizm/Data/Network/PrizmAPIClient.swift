@@ -23,6 +23,10 @@ protocol PrizmAPIClientProtocol: Actor {
     /// Stores the base URL; sets up derived endpoint URLs.
     func setBaseURL(_ url: URL)
 
+    /// Points the client at an account's whole server configuration: the base URL plus any
+    /// separate API and identity hosts (`ServerURLOverrides`).
+    func setServerEnvironment(_ environment: ServerEnvironment)
+
     /// Stores the access token used for subsequent authenticated requests.
     func setAccessToken(_ token: String)
 
@@ -119,6 +123,11 @@ protocol PrizmAPIClientProtocol: Actor {
     ///
     /// Reference: Bitwarden Server API PUT /api/ciphers/{id}/restore
     func restoreCipher(id: String) async throws
+
+    /// PUT `/api/ciphers/{id}/archive` — sets `archivedDate`; `/unarchive` clears it.
+    /// See `PrizmAPIClientImpl.archiveCipher` for the API reference and unsupported servers.
+    func archiveCipher(id: String) async throws
+    func unarchiveCipher(id: String) async throws
 
     /// POST `/api/ciphers` — creates a new cipher with encrypted field values.
     ///
@@ -473,6 +482,8 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     // MARK: - Private state
 
     private(set) var baseURL: URL?
+    /// Separate API / identity hosts of the active account, if its server has them.
+    private(set) var serverOverrides: ServerURLOverrides?
     var accessToken: String?  // Internal, not private: used by the extensions in PrizmAPIClient+*.swift.
     /// Changes on lock, sign-out and server change, so a request from an ended session is
     /// neither refreshed nor repeated.
@@ -517,8 +528,31 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
 
     func setBaseURL(_ url: URL) {
         // A rejected request for the old server must never be repeated with a newer token.
-        if baseURL != url { sessionEpoch &+= 1 }
+        if baseURL != url || serverOverrides != nil { sessionEpoch &+= 1 }
         baseURL = url
+        // A bare base URL means the server's default paths; overrides of another server
+        // must not carry over to it.
+        serverOverrides = nil
+    }
+
+    func setServerEnvironment(_ environment: ServerEnvironment) {
+        // Fix: switching and unlocking set only the base URL, so accounts with separate API or
+        // identity hosts sent their requests to `<base>/api` and `<base>/identity` instead.
+        let changed = baseURL != environment.base || serverOverrides != environment.overrides
+        baseURL = environment.base
+        serverOverrides = environment.overrides
+        if changed { sessionEpoch &+= 1 }
+    }
+
+    /// Where `api/…` paths go: the API override when the account has one, else `<base>/api`.
+    /// The rule is `ServerEnvironment.apiURL`, so the client and the settings agree.
+    func apiRoot(_ base: URL) -> URL {  // Internal, not private: used by the extensions in PrizmAPIClient+*.swift.
+        ServerEnvironment(base: base, overrides: serverOverrides).apiURL
+    }
+
+    /// Where `identity/…` paths go: the identity override, else `<base>/identity`.
+    func identityRoot(_ base: URL) -> URL {  // Internal, not private: used by the extensions in PrizmAPIClient+*.swift.
+        ServerEnvironment(base: base, overrides: serverOverrides).identityURL
     }
 
     func setAccessToken(_ token: String) {

@@ -237,6 +237,15 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
 
     func setBaseURL(_ url: URL) {
         baseURL = url
+        configuredEnvironment = nil
+    }
+
+    /// The whole server configuration last applied (base URL plus overrides).
+    nonisolated(unsafe) var configuredEnvironment: ServerEnvironment?
+
+    func setServerEnvironment(_ environment: ServerEnvironment) {
+        baseURL = environment.base
+        configuredEnvironment = environment
     }
 
     func setAccessToken(_ token: String) {
@@ -330,7 +339,15 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         get { fetchedCipher.value }
         set { fetchedCipher.value = newValue }
     }
+    /// Thrown by `fetchCipher` before `fetchCipherResponse` is consulted.
+    nonisolated var fetchCipherError: Error? {
+        get { locked_fetchCipherError.value }
+        set { locked_fetchCipherError.value = newValue }
+    }
+    private nonisolated let locked_fetchCipherError = MockLockedValue<Error?>(nil)
+
     func fetchCipher(id: String) async throws -> RawCipher {
+        if let fetchCipherError { throw fetchCipherError }
         guard let response = fetchCipherResponse else { throw APIError.decodingFailed }
         return response
     }
@@ -497,6 +514,30 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         restoreCallCount += 1
         lastRestoredId = id
         if let err = restoreShouldThrow { throw err }
+    }
+
+    // MARK: - Stubs: archiveCipher / unarchiveCipher
+
+    private nonisolated let locked_archiveShouldThrow = MockLockedValue<Error?>(nil)
+    nonisolated var archiveShouldThrow: Error? {
+        get { locked_archiveShouldThrow.value }
+        set { locked_archiveShouldThrow.value = newValue }
+    }
+    private nonisolated let locked_archiveCalls = MockLockedValue<[String]>([])
+    /// "archive:<id>" or "unarchive:<id>", in call order.
+    nonisolated var archiveCalls: [String] {
+        get { locked_archiveCalls.value }
+        set { locked_archiveCalls.value = newValue }
+    }
+
+    func archiveCipher(id: String) async throws {
+        archiveCalls.append("archive:\(id)")
+        if let err = archiveShouldThrow { throw err }
+    }
+
+    func unarchiveCipher(id: String) async throws {
+        archiveCalls.append("unarchive:\(id)")
+        if let err = archiveShouldThrow { throw err }
     }
 
     // MARK: - Stubs: attachment endpoints

@@ -93,6 +93,17 @@ final class SafariAppChannel: SafariFrameChannel {
         return reply
     }
 
+    func send(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
+              expectedOrigin: String?, timeout: Duration,
+              gate: @MainActor () async -> Bool) async throws -> [String: SafariJSON] {
+        // The gate runs before `dispatch` returns; it never outlives this call.
+        let replies = try await withoutActuallyEscaping(gate) { gate in
+            try await dispatch(name, payload, tab: tab, expectedOrigin: expectedOrigin, mode: .top, wait: timeout, gate: gate)
+        }
+        guard let reply = replies.first else { throw SafariPageChannelError.timeout }
+        return reply
+    }
+
     func sendToDocument(_ name: String, _ payload: [String: SafariJSON], to tab: SafariTabID,
                         expectedOrigin: String, timeout: Duration) async throws -> [String: SafariJSON] {
         guard let reply = try await dispatch(name, payload, tab: tab, expectedOrigin: expectedOrigin, mode: .document, wait: timeout).first else {
@@ -128,7 +139,8 @@ final class SafariAppChannel: SafariFrameChannel {
     // MARK: - Dispatch
 
     private func dispatch(_ name: String, _ payload: [String: SafariJSON], tab: SafariTabID, expectedOrigin: String?,
-                          mode: Mode, wait: Duration, expected: Int = 1) async throws -> [[String: SafariJSON]] {
+                          mode: Mode, wait: Duration, expected: Int = 1,
+                          gate: (@MainActor () async -> Bool)? = nil) async throws -> [[String: SafariJSON]] {
         guard SafariPageMessage.all.contains(name) else { throw SafariPageChannelError.malformedReply }
         let page: SFSafariPage
         let url: URL
@@ -145,6 +157,11 @@ final class SafariAppChannel: SafariFrameChannel {
         if let expectedOrigin, SafariPageInfo(url: url, isPrivate: false, isActive: true).origin != expectedOrigin {
             throw SafariPageChannelError.navigated
         }
+        // The caller's condition, after the lookups above: nothing awaits between it and the send.
+        if let gate, !(await gate()) { throw SafariPageChannelError.refused }
+        // After the last await before the message leaves: a caller cancelled meanwhile (popover
+        // closed, vault locked) sends nothing, values least of all.
+        try Task.checkCancellation()
         let id = UUID().uuidString
         var message = payload
         message[SafariPageMessage.idKey] = .string(id)

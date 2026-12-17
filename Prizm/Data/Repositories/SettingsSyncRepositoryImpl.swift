@@ -200,6 +200,14 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
                     if key == "itemHistoryEnabled", let local = localValues[key] as? NSNumber {
                         accepted = NSNumber(value: AppVisibilityPolicy.stricterItemHistory(local: local.boolValue, remote: (value as? NSNumber)?.boolValue == true))
                     }
+                    if key == "reauthIntervalDays", let local = localValues[key] as? NSNumber, let number = value as? NSNumber {
+                        // Another Mac may ask for the master password sooner here, never later.
+                        accepted = NSNumber(value: AppVisibilityPolicy.stricterReauthInterval(local: local.intValue, remote: number.intValue))
+                    }
+                    if ["lockOnSleep", "lockOnScreenLock", "lockOnScreensaver", "lockOnUserSwitch", "lockWhenWindowClosed"].contains(key),
+                       let local = localValues[key] as? NSNumber {
+                        accepted = NSNumber(value: AppVisibilityPolicy.stricterLockTrigger(local: local.boolValue, remote: (value as? NSNumber)?.boolValue == true))
+                    }
                     if key == "biometricUnlockPreferred" {
                         // Remote preferences cannot disable an existing local protection.
                         accepted = NSNumber(value: settings.biometricUnlockPreferred || ((value as? NSNumber)?.boolValue == true && biometricSupported()))

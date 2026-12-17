@@ -254,6 +254,12 @@ extension VaultRepositoryImpl {
             throw VaultError.itemNotFound(createdId)
         }
         try await accessState?.requireWritable()
+        // One gate for every way an item is created (editor, imports, Safari, Apple sync,
+        // duplicates): with "Remove individual vault" in force nothing new goes personal.
+        if let refusal = PolicyEvaluator.creationRefusal(organizationId: draft.organizationId,
+                                                         policies: currentEffectivePolicies) {
+            throw VaultError.policyForbids(refusal)
+        }
         if draft.organizationId != nil { try requireWritableCollections(draft.collectionIds) }
         let vaultKeys = try await currentVaultKeys()
         let orgKeysSnapshot = await orgKeyCache.snapshot()

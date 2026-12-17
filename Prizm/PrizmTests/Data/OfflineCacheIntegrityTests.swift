@@ -9,7 +9,7 @@ final class OfflineCacheIntegrityTests: XCTestCase {
     private var directory: URL!
     private var keychain: EphemeralKeychain!
     private var cache: EncryptedVaultCache!
-    private var file: URL { directory.appendingPathComponent("vault.json") }
+    private var file: URL { directory.appendingPathComponent(EncryptedVaultCache.fileName(for: "account")) }
 
     override func setUp() {
         super.setUp()

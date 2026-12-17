@@ -69,7 +69,7 @@ final class SoftwareUpdatePolicyTests: XCTestCase {
                                      archiveURL: URL(string: "https://github.com/a/Prizm-9.0.0.zip")!,
                                      archiveSize: 1, releasePage: nil)
         do {
-            _ = try await service.prepare(update, current: SemanticVersion(major: 1, minor: 0, patch: 0))
+            _ = try await service.prepare(update, current: SemanticVersion(major: 1, minor: 0, patch: 0), progress: { _ in })
             XCTFail("An unsigned build must not download")
         } catch {
             XCTAssertEqual(error as? UpdateError, .unsignedBuild)

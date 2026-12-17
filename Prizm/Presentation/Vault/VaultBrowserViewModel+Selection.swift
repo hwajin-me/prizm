@@ -112,6 +112,8 @@ extension VaultBrowserViewModel {
                 ? "1 item was not moved to Trash: \(ItemPermissions.readOnlyReason.lowercased())."
                 : "\(blocked.count) items were not moved to Trash: \(ItemPermissions.readOnlyReason.lowercased())."
         }
+        // Undo covers exactly what moved, in the order given, even after a partial failure.
+        offerTrashUndo(ids.filter { removed.contains($0) })
         selectedItemIDs.subtract(removed)
         if let id = itemSelection?.id, removed.contains(id) { itemSelection = nil }
         refreshItems()

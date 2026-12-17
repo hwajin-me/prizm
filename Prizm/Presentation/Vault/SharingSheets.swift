@@ -26,9 +26,12 @@ struct ShareItemSheet: View {
     @State private var finishedWithWarning = false
     @FocusState private var pickerFocused: Bool
 
+    /// Moving an item into an organization needs a collection the user may add items to, not
+    /// a management role: Bitwarden lets any member share into a collection that is not
+    /// read-only. The role gate here used to hide that from regular members.
     private var eligibleOrganizations: [Organization] {
         organizations.filter { org in
-            org.canManageCollections && collections.contains { $0.organizationId == org.id && canWrite($0) }
+            collections.contains { $0.organizationId == org.id && canWrite($0) }
         }
     }
 

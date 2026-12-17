@@ -84,7 +84,12 @@ private final class FakeApp: @unchecked Sendable {
     var statuses: [String: [String]] = [:]
     /// Never answers; ends only when the request is cancelled.
     var hangs = false
+    /// Answers after this long, as a busy app would.
+    var delay: Duration = .zero
+    var renewFlags: [Bool] { lock.withLock { log.compactMap { $0["renew"] as? Bool } } }
     var rows: [[String: Any]] = [["id": "a", "title": "Shop", "requestID": "r1"]]
+    /// Added to every fill answer, as the app adds `codeCopied`.
+    var fillExtras: [String: Any] = [:]
     /// Rows for one kind instead of `rows`.
     var rowsByKind: [String: [[String: Any]]] = [:]
     var kinds: [String] { lock.withLock { log.compactMap { $0["kind"] as? String } } }
@@ -100,6 +105,7 @@ private final class FakeApp: @unchecked Sendable {
             let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             let action = request["action"] as? String ?? ""
             try Task.checkCancellation()
+            let fillExtras = lock.withLock { self.fillExtras }
             let (failure, status, rows, listing): (SafariFillError?, String?, [[String: Any]], Int) = lock.withLock {
                 log.append(request)
                 if action == "summaries" { listings += 1 }
@@ -107,13 +113,16 @@ private final class FakeApp: @unchecked Sendable {
                 return (self.failure ?? failures[action], status, rowsByKind[request["kind"] as? String ?? ""] ?? self.rows, listings)
             }
             if hangs { try await Task.sleep(for: .seconds(60)) }
+            if delay > .zero { try await Task.sleep(for: delay) }
             if let failure { throw failure }
             if let status { return try JSONSerialization.data(withJSONObject: ["version": 1, "status": status] as [String: Any]) }
             // Every listing hands out new one-use grants, as the app does.
             let granted = rows.map { row in row.merging(["requestID": "grant-\(listing)"]) { _, new in new } }
-            let reply: [String: Any] = request["action"] as? String == "fill"
-                ? ["version": 1, "status": "ok", "fields": ["username": "ann", "current-password": "pw"]]
-                : ["version": 1, "status": "ok", "items": granted]
+            let reply: [String: Any] = switch action {
+            case "fill": (["version": 1, "status": "ok", "fields": ["username": "ann", "current-password": "pw"]] as [String: Any]).merging(fillExtras) { _, extra in extra }
+            case "generate": ["version": 1, "status": "ok", "password": "Generated-Pass-42", "saveToken": "token-1"]
+            default: ["version": 1, "status": "ok", "items": granted]
+            }
             return try JSONSerialization.data(withJSONObject: reply)
         }
         return client
@@ -268,15 +277,149 @@ final class SafariPopoverModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .loading)
     }
 
-    func testOldRowsRenewTheirGrantBeforeFilling() async throws {
+    func testOldRowsFillInOneRequestThatRenewsTheGrant() async throws {
         let model = makeModel()
         await model.refresh()
         let row = try XCTUnwrap(model.rows.first)
         XCTAssertEqual(row.requestID, "grant-1")
         clock = clock + .seconds(30)
         await model.choose(row)
-        XCTAssertEqual(app.actions, ["summaries", "summaries", "fill"])
-        XCTAssertEqual(app.requestIDs, ["grant-2"], "The fill uses the renewed grant")
+        XCTAssertEqual(app.actions, ["summaries", "fill"], "No second listing before the fill")
+        XCTAssertEqual(app.requestIDs, ["grant-1"])
+        XCTAssertEqual(app.renewFlags, [true], "The app may renew the old grant itself")
+        XCTAssertEqual(page.fills.count, 1)
+    }
+
+    func testAFillTheAppNoLongerMatchesSaysSo() async throws {
+        let model = makeModel()
+        await model.refresh()
+        app.statuses["fill"] = ["noMatch"]
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(page.fills.count, 0)
+        XCTAssertEqual(model.notice?.isError, true)
+        XCTAssertTrue(model.notice?.text.contains("no longer matches") == true)
+    }
+
+    // MARK: - Remembered rows
+
+    /// Starts a listing that the app answers late (or never) and returns once its first
+    /// state shows, or after a bounded number of turns.
+    private func startListing(_ model: SafariPopoverModel, until shown: () -> Bool) async -> Task<Void, Never> {
+        let listing = Task { await model.refresh() }
+        for _ in 0..<200 where !shown() { await Task.yield() }
+        return listing
+    }
+
+    func testReopeningShowsTheLastRowsBeforeTheAppAnswers() async throws {
+        let model = makeModel()
+        await model.refresh()
+        model.close()
+        app.hangs = true
+        let listing = await startListing(model) { !model.rows.isEmpty }
+        XCTAssertTrue(model.rowsAreProvisional)
+        XCTAssertEqual(model.rows.map(\.itemID), ["a"])
+        XCTAssertEqual(model.phase, .ready)
+        model.close()
+        await listing.value
+    }
+
+    func testAFailedListingDropsRememberedRows() async throws {
+        let model = makeModel()
+        await model.refresh()
+        model.close()
+        app.statuses["summaries"] = ["locked"]
+        await model.refresh()
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(model.rows.isEmpty, "Remembered rows never stand in for a locked vault")
+        model.close()
+        app.hangs = true
+        let listing = await startListing(model) { false }
+        XCTAssertTrue(model.rows.isEmpty, "Nothing is remembered after the failure")
+        model.close()
+        await listing.value
+    }
+
+    func testTheLockSignalDropsRememberedRows() async throws {
+        let model = makeModel()
+        await model.refresh()
+        model.close()
+        model.vaultChanged()
+        app.hangs = true
+        let listing = await startListing(model) { false }
+        XCTAssertTrue(model.rows.isEmpty)
+        model.close()
+        await listing.value
+    }
+
+    func testPrivateWindowsRememberNothing() async throws {
+        page = FakePage()
+        page.info = SafariPageInfo(url: URL(string: "https://shop.test/")!, isPrivate: true, isActive: true)
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertFalse(model.rows.isEmpty)
+        model.close()
+        app.hangs = true
+        let listing = await startListing(model) { false }
+        XCTAssertTrue(model.rows.isEmpty)
+        model.close()
+        await listing.value
+    }
+
+    func testTheLockSignalClearsAnOpenListAndShowsTheLock() async throws {
+        let model = makeModel()
+        await model.refresh()
+        XCTAssertFalse(model.rowsAreProvisional)
+        XCTAssertEqual(model.rows.map(\.itemID), ["a"])
+        app.statuses["summaries"] = ["locked"]
+        model.vaultChanged()
+        XCTAssertTrue(model.rows.isEmpty, "Account A's rows leave the screen at once")
+        XCTAssertTrue(model.visibleRows.isEmpty)
+        XCTAssertEqual(model.phase, .loading)
+        for _ in 0..<200 where model.phase != .locked { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(model.rows.isEmpty)
+        model.close()
+    }
+
+    func testASwitchIgnoresTheOldSessionsLateListAndShowsTheNewOne() async throws {
+        let model = makeModel()
+        app.delay = .milliseconds(100)
+        let listing = Task { await model.refresh() }
+        for _ in 0..<200 where app.actions.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        // Account B's vault from here on; account A's answer is still on its way.
+        app.rows = [["id": "b", "title": "Other account"]]
+        model.vaultChanged()
+        await listing.value
+        for _ in 0..<200 where model.rows.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.rows.map(\.itemID), ["b"], "Only the current session's list is shown")
+        model.close()
+    }
+
+    func testTheSignalLeavesAClosedPopoverClosed() async {
+        let model = makeModel()
+        await model.refresh()
+        model.close()
+        model.vaultChanged()
+        XCTAssertEqual(app.actions, ["summaries"], "Nothing is listed for a closed popover")
+        XCTAssertTrue(model.rows.isEmpty)
+    }
+
+    func testChoosingARememberedRowFillsFromTheFreshList() async throws {
+        let model = makeModel()
+        await model.refresh()
+        model.close()
+        app.delay = .milliseconds(100)
+        let listing = await startListing(model) { model.rowsAreProvisional }
+        XCTAssertTrue(model.rowsAreProvisional)
+        XCTAssertEqual(model.provisionalStatus, "Checking matches…")
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertFalse(app.actions.contains("fill"), "Nothing is filled with a remembered grant")
+        XCTAssertTrue(model.provisionalStatus?.contains("fills your choice") == true, "The waiting choice is shown")
+        await listing.value
+        XCTAssertNil(model.provisionalStatus)
+        for _ in 0..<200 where page.fills.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(app.requestIDs, ["grant-2"], "The fill uses the fresh list's grant")
         XCTAssertEqual(page.fills.count, 1)
     }
 
@@ -529,6 +672,19 @@ final class SafariPopoverModelTests: XCTestCase {
 
     // MARK: - Search
 
+    func testASmallListIsSearchedAtOnce() async {
+        app = FakeApp()
+        app.rows = [["id": "bank", "title": "국민은행", "subtitle": "ann"], ["id": "mail", "title": "Mail", "subtitle": "bob"]]
+        let model = makeModel()
+        await model.refresh()
+        model.search = "mail"
+        XCTAssertEqual(model.visibleRows.map(\.itemID), ["mail"], "No task hop for a short list")
+        model.search = "ㄱㅁ"
+        XCTAssertEqual(model.visibleRows.map(\.itemID), ["bank"])
+        model.search = ""
+        XCTAssertEqual(model.visibleRows.count, 2)
+    }
+
     func testSearchCoversTitleUserHostAndTagsWithInitialConsonants() async {
         app = FakeApp()
         app.rows = [["id": "bank", "title": "국민은행", "subtitle": "ann"], ["id": "mail", "title": "Mail", "subtitle": "bob", "keywords": ["mail.shop.test", "Work"]],
@@ -551,5 +707,106 @@ final class SafariPopoverModelTests: XCTestCase {
         for text in ["1", "2", "Item 42"] { model.search = text }
         await model.searchSettled()
         XCTAssertEqual(model.visibleRows.map(\.id), ["42"])
+    }
+
+    // MARK: - Inline menu
+
+    private func inline(_ model: SafariPopoverModel, _ request: [String: SafariJSON], enabled: Bool = true) async -> [String: SafariJSON] {
+        await model.inline(request, tab: page.tab, enabled: enabled)
+    }
+
+    func testInlineListGivesTheLoginsNamesAndUserNamesOnly() async {
+        app = FakeApp()
+        app.rows = [["id": "a", "title": "Shop", "subtitle": "ann@shop.test", "requestID": "r1", "host": "shop.test", "keywords": ["work"]]]
+        let model = makeModel()
+        let answer = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        XCTAssertEqual(answer["status"]?.string, "ok")
+        let items = answer["items"]?.array ?? []
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(Set(items.first?.object.map { Array($0.keys) } ?? []), ["ref", "title", "subtitle"], "Nothing else of the item reaches the page")
+        XCTAssertEqual(items.first?.object?["title"]?.string, "Shop")
+        XCTAssertEqual(items.first?.object?["subtitle"]?.string, "ann@shop.test")
+        XCTAssertEqual(app.actions, ["summaries"])
+        XCTAssertEqual(app.kinds, ["login"])
+    }
+
+    func testInlineChoiceFillsThroughTheFillPathOncePerGrant() async throws {
+        let model = makeModel()
+        let listed = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        let listing = try XCTUnwrap(listed["listing"])
+        let choice: [String: SafariJSON] = ["action": .string("fill"), "ref": .number(0), "listing": listing]
+        let filled = await inline(model, choice)
+        XCTAssertEqual(filled["status"]?.string, "ok")
+        XCTAssertEqual(app.actions, ["summaries", "fill"])
+        XCTAssertEqual(app.requestIDs.last, "grant-1", "The listed grant is used")
+        XCTAssertEqual(page.fills.count, 1)
+        XCTAssertEqual(used, ["a"])
+        let again = await inline(model, choice)
+        XCTAssertEqual(again["status"]?.string, "failed", "A grant fills once")
+        XCTAssertEqual(page.fills.count, 1)
+    }
+
+    func testInlineMenuRespectsTheSetting() async {
+        let model = makeModel()
+        let state = await inline(model, ["action": .string("state")], enabled: false)
+        XCTAssertEqual(state["enabled"]?.bool, false)
+        let list = await inline(model, ["action": .string("list"), "kind": .string("login")], enabled: false)
+        XCTAssertEqual(list["status"]?.string, "off")
+        XCTAssertEqual(app.actions, [], "Turned off: Prizm is not asked")
+    }
+
+    func testInlineMenuOffersUnlockWhenLocked() async {
+        page = FakePage()
+        app = FakeApp()
+        app.statuses["summaries"] = ["locked"]
+        var opened = 0
+        let model = SafariPopoverModel(.init(channel: page, app: app.client, openApp: { opened += 1 }, defaults: AppDefaults.ephemeral()))
+        let list = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        XCTAssertEqual(list["status"]?.string, "locked")
+        _ = await inline(model, ["action": .string("unlock")])
+        XCTAssertEqual(opened, 1)
+    }
+
+    func testInlineMenuListsNothingOnPlainHTTPOrForDocuments() async {
+        page = FakePage()
+        page.info = SafariPageInfo(url: URL(string: "http://shop.test/login")!, isPrivate: false, isActive: true)
+        let model = makeModel()
+        let http = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        XCTAssertEqual(http["status"]?.string, "failed")
+        let passport = await inline(model, ["action": .string("list"), "kind": .string("passport-number")])
+        XCTAssertEqual(passport["status"]?.string, "invalid")
+        XCTAssertEqual(app.actions, [])
+    }
+
+    func testInlineGeneratorFillsBothNewPasswordBoxesThenOffersSaving() async throws {
+        page = FakePage()
+        var form = SignInPage(shop)
+        form.field("email", autocomplete: "email")
+        form.field("password", autocomplete: "new-password")
+        form.field("password", autocomplete: "new-password")
+        page.content = form
+        let model = makeModel()
+        let answer = await inline(model, ["action": .string("generate")])
+        XCTAssertEqual(answer["status"]?.string, "ok")
+        XCTAssertEqual(app.actions.filter { $0 != "summaries" }, ["generate", "save"], "Generated by Prizm, then its Save Login window")
+        let assignments = try XCTUnwrap(page.fills.last?["assignments"]?.array)
+        XCTAssertEqual(assignments.count, 2, "The new password and its confirmation")
+        XCTAssertEqual(Set(assignments.compactMap { $0.object?["value"]?.string }), ["Generated-Pass-42"])
+    }
+
+    func testACopiedVerificationCodeIsAnnouncedBeforeThePopoverCloses() async throws {
+        page = FakePage()
+        app = FakeApp()
+        app.fillExtras = ["codeCopied": true]
+        let model = SafariPopoverModel(.init(channel: page, app: app.client, dismiss: { [weak self] in self?.dismissals += 1 },
+                                             defaults: AppDefaults.ephemeral(), copiedNoteDuration: .zero))
+        await model.open()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertEqual(model.notice?.text, "Filled Shop. Verification code copied.")
+        XCTAssertEqual(model.announcement, "Verification code copied")
+        XCTAssertEqual(dismissals, 1, "Closed after the note")
+        let inline = await model.inline(["action": .string("list"), "kind": .string("login")], tab: page.tab, enabled: true)
+        let filled = await model.inline(["action": .string("fill"), "ref": .number(0), "listing": try XCTUnwrap(inline["listing"])], tab: page.tab, enabled: true)
+        XCTAssertEqual(filled["codeCopied"]?.bool, true, "The inline menu says it too, without the code")
     }
 }

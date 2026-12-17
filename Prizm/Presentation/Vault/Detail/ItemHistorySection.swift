@@ -15,6 +15,11 @@ struct ItemHistorySection: View {
 
     @Environment(\.secretGate) private var gate
 
+    /// Visible, not only in help text: the two histories differ in where they live, which
+    /// decides what another device or a new Mac will show.
+    static let passwordHistorySubtitle = "Synced with your vault"
+    static let changeHistorySubtitle = "Stored on this Mac"
+
     static func passwordHistoryCount(_ item: VaultItem) -> Int {
         if case .login(let login) = item.content { return login.passwordHistory.count }
         return 0
@@ -30,16 +35,19 @@ struct ItemHistorySection: View {
                 let count = Self.passwordHistoryCount(item)
                 if count > 0 { passwordHistoryRow(count: count) }
                 if hasChangeHistory {
-                    Button(action: onShowChangeHistory) {
-                        Label("Change History…", systemImage: "clock.arrow.circlepath")
+                    VStack(alignment: .leading, spacing: Spacing.compact) {
+                        Button(action: onShowChangeHistory) {
+                            Label("Change History…", systemImage: "clock.arrow.circlepath")
+                        }
+                        // A row action inside a content card: an accent row, like Settings, not a glass
+                        // control (glass is for the layer floating above content, and grey glass read as disabled).
+                        .accentLinkButton()
+                        .help(gate.isLocked ? "Verify your master password to see earlier values"
+                                            : "Show earlier values of this item's fields")
+                        .accessibilityHint("Shows earlier values of this item's fields, kept on this Mac")
+                        subtitle(Self.changeHistorySubtitle)
                     }
-                    // A row action inside a content card: an accent row, like Settings, not a glass
-                    // control (glass is for the layer floating above content, and grey glass read as disabled).
-                    .accentLinkButton()
                     .padding(.vertical, Spacing.formRowVertical)
-                    .help(gate.isLocked ? "Verify your master password to see earlier values"
-                                        : "Show earlier values of this item's fields")
-                    .accessibilityHint("Shows earlier values of this item's fields, kept on this Mac")
                 }
             }
         }
@@ -48,22 +56,31 @@ struct ItemHistorySection: View {
     @ViewBuilder
     private func passwordHistoryRow(count: Int) -> some View {
         let title = "Password History (\(count))"
-        if let reason = gate.hiddenReason {
-            LabeledContent(title) {
-                Label(reason, systemImage: "eye.slash").labelStyle(.iconOnly).help(reason)
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            if let reason = gate.hiddenReason {
+                LabeledContent(title) {
+                    Label(reason, systemImage: "eye.slash").labelStyle(.iconOnly).help(reason)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(reason)
+            } else {
+                Button(action: onShowPasswordHistory) {
+                    Label(title, systemImage: "key.horizontal")
+                }
+                .accentLinkButton()
+                .help(gate.isLocked ? "Verify your master password to see earlier passwords" : "Show earlier passwords")
+                .accessibilityHint("Shows earlier passwords, synced with your vault")
             }
-            .padding(.vertical, Spacing.formRowVertical)
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(reason)
-        } else {
-            Button(action: onShowPasswordHistory) {
-                Label(title, systemImage: "key.horizontal")
-            }
-            .accentLinkButton()
-            .padding(.vertical, Spacing.formRowVertical)
-            .help(gate.isLocked ? "Verify your master password to see earlier passwords" : "Show earlier passwords")
-            .accessibilityHint("Shows earlier passwords, synced with your vault")
+            subtitle(Self.passwordHistorySubtitle)
         }
+        .padding(.vertical, Spacing.formRowVertical)
+    }
+
+    /// Secondary line under a history row; read by VoiceOver as its own short text.
+    private func subtitle(_ text: String) -> some View {
+        Text(text)
+            .font(Typography.listSubtitle)
+            .foregroundStyle(.secondary)
     }
 }
 

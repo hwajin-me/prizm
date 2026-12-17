@@ -184,7 +184,7 @@ extension AuthRepositoryImpl {
         // Restore API client state so the post-unlock sync can make authenticated requests.
         // Both baseURL and accessToken are nil on a fresh app launch until restored here.
         serverEnvironment = restoredAccount.serverEnvironment
-        await apiClient.setBaseURL(restoredAccount.serverEnvironment.base)
+        await apiClient.setServerEnvironment(restoredAccount.serverEnvironment)
 
         if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
             await apiClient.setAccessToken(accessToken)
@@ -196,6 +196,8 @@ extension AuthRepositoryImpl {
             logger.error("Unlock: access token not found in Keychain — sync will fail with 401")
         }
 
+        // A password unlock starts a new "Require master password" interval.
+        recordPasswordUnlock(for: userId)
         logger.info("Unlock succeeded")
         await MainActor.run {
             NotificationCenter.default.post(name: .vaultDidUnlock, object: nil)
@@ -339,6 +341,8 @@ extension AuthRepositoryImpl {
         // Fast synchronous check for UI binding (design Decision 5).
         // Actual Keychain item existence is verified only inside unlockWithBiometrics().
         guard AppDefaults.store.bool(forKey: "biometricUnlockEnabled"), activeBiometricEnrolled != false else { return false }
+        // The interval ran out: the unlock screen hides Touch ID and asks for the password.
+        guard !biometricPausedForPassword else { return false }
         var error: NSError?
         let available = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
         logBiometricAvailabilityFailure(error)
@@ -398,6 +402,10 @@ extension AuthRepositoryImpl {
     func unlockWithBiometrics() async throws -> Account {
         let generation = unlockGeneration
         logger.info("Biometric unlock attempt")
+        guard !biometricPausedForPassword else {
+            logger.info("Biometric unlock refused: the master password is required first")
+            throw AuthError.biometricUnavailable
+        }
         guard let userId = try? readString(key: KeychainKey.activeUserId) else {
             throw AuthError.biometricUnavailable
         }
@@ -469,7 +477,7 @@ extension AuthRepositoryImpl {
 
         // Restore API client state — same as unlockWithPassword().
         serverEnvironment = restoredAccount.serverEnvironment
-        await apiClient.setBaseURL(restoredAccount.serverEnvironment.base)
+        await apiClient.setServerEnvironment(restoredAccount.serverEnvironment)
 
         if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
             await apiClient.setAccessToken(accessToken)
@@ -492,6 +500,10 @@ extension AuthRepositoryImpl {
     func unlockWithBiometrics(context: LAContext) async throws -> Account {
         let generation = unlockGeneration
         logger.info("Embedded biometric unlock attempt")
+        guard !biometricPausedForPassword else {
+            logger.info("Biometric unlock refused: the master password is required first")
+            throw AuthError.biometricUnavailable
+        }
         guard let userId = try? readString(key: KeychainKey.activeUserId) else {
             throw AuthError.biometricUnavailable
         }
@@ -539,7 +551,7 @@ extension AuthRepositoryImpl {
             throw SyncError.sessionChanged
         }
         serverEnvironment = restoredAccount.serverEnvironment
-        await apiClient.setBaseURL(restoredAccount.serverEnvironment.base)
+        await apiClient.setServerEnvironment(restoredAccount.serverEnvironment)
 
         if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
             await apiClient.setAccessToken(accessToken)

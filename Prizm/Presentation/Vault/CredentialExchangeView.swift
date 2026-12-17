@@ -375,7 +375,8 @@ final class CredentialExchangeViewModel: ObservableObject {
                     let loadedCollections = try await vault.collections()
                     // The export use case takes a fresh bulk snapshot after selection. Items whose
                     // passwords an organization hides from this user cannot be sent at all.
-                    let loadedItems = try await vault.allItems().filter { $0.canViewPassword(in: loadedCollections) }
+                    // Archived items are kept vault data, so they can be exported too.
+                    let loadedItems = try await vault.itemsIncludingArchived().filter { $0.canViewPassword(in: loadedCollections) }
                     try Task.checkCancellation()
                     folders = loadedFolders
                     exportItems = loadedItems
@@ -756,7 +757,7 @@ final class CredentialExchangeViewModel: ObservableObject {
         guard !keys.isEmpty else { return }
         do {
             let records = try await historyStore.records(scope: scope)
-            let items = try await vault.allItems()
+            let items = try await vault.itemsIncludingArchived()
             let links = CredentialTransferPlanner.links(sourceKeys: keys, records: records, items: items)
             guard !links.isEmpty else { return }
             let linkedIDs = Set(links.values.map(\.itemID))

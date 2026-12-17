@@ -30,6 +30,11 @@ final class ItemHistorySectionTests: XCTestCase {
         XCTAssertEqual(ItemHistorySection.passwordHistoryCount(note), 0)
     }
 
+    func testRowsSayWhereEachHistoryIsKept() {
+        XCTAssertEqual(ItemHistorySection.passwordHistorySubtitle, "Synced with your vault")
+        XCTAssertEqual(ItemHistorySection.changeHistorySubtitle, "Stored on this Mac")
+    }
+
     func testShowHistoryRequestIsTakenOnceByItsItem() {
         let commands = ItemHistoryCommands()
         commands.request(itemID: "a")

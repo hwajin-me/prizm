@@ -181,8 +181,19 @@ nonisolated protocol AppleSyncStateStore: Sendable {
     func load(scope: String) async throws -> AppleSyncState
     func save(_ state: AppleSyncState, scope: String) async throws
     func hasher(scope: String) async throws -> any AppleSyncKeyedHasher
-    /// Removes every account's state and the digest key. Called on sign-out.
+    /// Removes every account's state and the digest key. Called when the last account signs out.
     func clearAll() async throws
+    /// Removes one account's state when it signs out while others stay signed in. The digest
+    /// key stays: the other accounts' links are digests under it.
+    func clear(scope: String) async throws
+}
+
+/// The Apple Passwords sync scope of one account: its server and local account ID, so two
+/// accounts (or one user ID on two servers) never share links.
+nonisolated enum AppleSyncScope {
+    static func of(_ account: Account) -> String {
+        account.serverEnvironment.base.absoluteString + "\n" + account.userId
+    }
 }
 
 /// Problems with the sync record that only starting over fixes.

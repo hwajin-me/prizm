@@ -12,9 +12,12 @@ extension VaultBrowserViewModel {
             do {
                 let loadedOrganizations = try await vault.organizations()
                 let loadedCollections = try await vault.collections()
+                // Loaded with the organizations: role exemptions depend on them.
+                let loadedPolicies = try await vault.effectivePolicies()
                 guard generation == lockGeneration else { return }
                 organizations = loadedOrganizations
                 collections = loadedCollections
+                OrganizationPolicyState.shared.update(loadedPolicies)
             } catch {
                 logger.error("Failed to load organizations: \(error.localizedDescription, privacy: .public)")
             }

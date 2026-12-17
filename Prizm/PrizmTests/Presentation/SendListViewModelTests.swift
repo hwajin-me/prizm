@@ -43,6 +43,23 @@ final class SendListViewModelTests: XCTestCase {
         XCTAssertEqual(copied, ["https://vault.example/#/send/a/key"])
     }
 
+    func testDisableSendPolicyBlocksCreatingWithItsReason() async {
+        let fake = FakeSendUseCase()
+        let sut = SendListViewModel(useCase: fake, copyToClipboard: { _ in })
+        let create = SendEditorModel(mode: .create, actions: sut.editorActions)
+        create.policies = { EffectivePolicies(sendDisabled: true) }
+        create.name = "Note"
+        create.text = "t"
+        XCTAssertEqual(create.editBlockedReason, PolicyEvaluator.sendDisabledMessage)
+        create.submit()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(fake.created, "Nothing reaches the server")
+        XCTAssertEqual(create.errorMessage, PolicyEvaluator.sendDisabledMessage)
+
+        create.policies = { .none }
+        XCTAssertNil(create.editBlockedReason)
+    }
+
     func testEditorValidationAndAccessLimitFloor() {
         let sut = SendListViewModel(useCase: FakeSendUseCase(), copyToClipboard: { _ in })
         let create = SendEditorModel(mode: .create, actions: sut.editorActions)

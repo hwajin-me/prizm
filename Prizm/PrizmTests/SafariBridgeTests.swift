@@ -48,6 +48,105 @@ final class SafariBridgeTests: XCTestCase {
             do { _ = try await s.handle(request(fill), peerTrusted: true, generation: 1, items: [card]); XCTFail("Binding") } catch {}
         }
     }
+    // MARK: - Grant renewal inside the fill request
+
+    private static let shopLogin = VaultItem(
+        id: "login", name: "Shop", isFavorite: false, isDeleted: false, creationDate: Date(timeIntervalSince1970: 0),
+        revisionDate: Date(timeIntervalSince1970: 0),
+        content: .login(LoginContent(username: "ann", password: "pw", uris: [.init(uri: "https://shop.test", matchType: nil)],
+                                     totp: nil, notes: nil, customFields: [])))
+
+    private func listed(_ s: SafariFillSession, _ items: [VaultItem], kind: String = "card", now: Date) async throws -> String {
+        let data = try await s.handle(request(["kind": kind]), peerTrusted: true, generation: 1, items: items, now: now)
+        let rows = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["items"] as? [[String: Any]])
+        return try XCTUnwrap(rows.first?["requestID"] as? String)
+    }
+
+    func testAnExpiredGrantIsRenewedInTheFillRequestOnce() async throws {
+        let s = SafariFillSession(); let now = Date(); let items = [card]
+        let id = try await listed(s, items, now: now)
+        let fill = try request(["action": "fill", "itemID": "one", "requestID": id, "renew": true])
+        let data = try await s.handle(fill, peerTrusted: true, generation: 1, items: items, now: now.addingTimeInterval(60))
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("4111111111111111"))
+        do { _ = try await s.handle(fill, peerTrusted: true, generation: 1, items: items, now: now.addingTimeInterval(61)); XCTFail("Replay") } catch {}
+    }
+
+    func testRenewalKeepsTabTopGenerationAndItsWindow() async throws {
+        let cases: [(String, [String: Any], TimeInterval, UInt64)] = [
+            ("window", [:], SafariFillSession.grantRenewalWindow + 1, 1),
+            ("tab", ["tabID": 8], 60, 1),
+            ("top", ["origin": "https://other.test", "topOrigin": "https://other.test"], 60, 1),
+            ("item", ["itemID": "two"], 60, 1),
+            ("generation", [:], 60, 2),
+        ]
+        for (name, change, offset, generation) in cases {
+            let s = SafariFillSession(); let now = Date(); let items = [card]
+            let id = try await listed(s, items, now: now)
+            var fill: [String: Any] = ["action": "fill", "itemID": "one", "requestID": id, "renew": true]
+            fill.merge(change) { _, b in b }
+            do {
+                _ = try await s.handle(request(fill), peerTrusted: true, generation: generation, items: items, now: now.addingTimeInterval(offset))
+                XCTFail(name)
+            } catch {}
+        }
+    }
+
+    func testRenewalMovesACardIntoAConfirmedPaymentFrame() async throws {
+        let s = SafariFillSession(); let now = Date(); let items = [card]
+        let id = try await listed(s, items, now: now)
+        let fill = try request(["action": "fill", "itemID": "one", "requestID": id, "renew": true, "frameID": 1,
+                                "origin": "https://pay.test", "confirmFrame": true])
+        let data = try await s.handle(fill, peerTrusted: true, generation: 1, items: items, now: now)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("4111111111111111"))
+    }
+
+    func testRenewalMatchesTheItemToThePageAgain() async throws {
+        let s = SafariFillSession(); let now = Date()
+        let id = try await listed(s, [Self.shopLogin], kind: "login", now: now)
+        // Edited meanwhile: the login now belongs to another site.
+        let moved = VaultItem(id: "login", name: "Shop", isFavorite: false, isDeleted: false, creationDate: Date(timeIntervalSince1970: 0),
+                              revisionDate: Date(timeIntervalSince1970: 1),
+                              content: .login(LoginContent(username: "ann", password: "pw", uris: [.init(uri: "https://elsewhere.test", matchType: nil)],
+                                                           totp: nil, notes: nil, customFields: [])))
+        let fill = try request(["action": "fill", "kind": "login", "itemID": "login", "requestID": id, "renew": true])
+        do {
+            _ = try await s.handle(fill, peerTrusted: true, generation: 1, items: [moved], now: now.addingTimeInterval(60))
+            XCTFail("Renewed for a page the item no longer matches")
+        } catch SafariFillError.noLongerListed {
+        } catch {
+            XCTFail("Expected noLongerListed, got \(type(of: error))")
+        }
+    }
+
+    func testRenewIsAcceptedOnFillsOnly() throws {
+        XCTAssertThrowsError(try SafariFillRequest.decode(request(["renew": true])))
+        XCTAssertNoThrow(try SafariFillRequest.decode(request(["action": "fill", "itemID": "one", "requestID": "x", "renew": true])))
+    }
+
+    // MARK: - Listing reuse
+
+    func testAnUnchangedVaultReusesTheListingButMintsNewGrants() async throws {
+        let s = SafariFillSession(); let now = Date(); let items = [card, Self.shopLogin]
+        let first = try await listed(s, items, now: now)
+        let second = try await listed(s, items, now: now)
+        XCTAssertNotEqual(first, second, "Every listing hands out its own grants")
+        var built = await s.listingsBuilt
+        XCTAssertEqual(built, 1)
+        // Both grants work: reuse changed nothing about them.
+        for id in [first, second] {
+            _ = try await s.handle(request(["action": "fill", "itemID": "one", "requestID": id]), peerTrusted: true, generation: 1, items: items, now: now)
+        }
+        let edited = VaultItem(id: "one", name: "Card 2", isFavorite: false, isDeleted: false, creationDate: Date(timeIntervalSince1970: 0),
+                               revisionDate: Date(timeIntervalSince1970: 5), content: card.content, reprompt: 0)
+        _ = try await listed(s, [edited, Self.shopLogin], now: now)
+        built = await s.listingsBuilt
+        XCTAssertEqual(built, 2, "An edited item lists again")
+        await s.forget()
+        _ = try await listed(s, [edited, Self.shopLogin], now: now)
+        built = await s.listingsBuilt
+        XCTAssertEqual(built, 3, "Locking forgets every listing")
+    }
+
     func testFramedTransportAndUnverifiablePeer() throws {
         var fds: [Int32] = [-1,-1]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)

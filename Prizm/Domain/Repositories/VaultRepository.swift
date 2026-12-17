@@ -18,7 +18,7 @@ protocol VaultRepository: AnyObject, Sendable {
     func populate(items: [VaultItem], folders: [Folder], organizations: [Organization],
                   collections: [OrgCollection], syncedAt: Date, expectedGeneration: UInt64) async throws
 
-    /// All non-deleted vault items, sorted alphabetically by name (case-insensitive).
+    /// Vault items neither in Trash nor archived, sorted by name (case-insensitive).
     func allItems() async throws -> [VaultItem]
 
     /// Changes with every change to the items `allItems()` returns (sync, save, delete,
@@ -58,6 +58,14 @@ protocol VaultRepository: AnyObject, Sendable {
     /// All collections across all organizations, sorted alphabetically by name.
     func collections() async throws -> [OrgCollection]
 
+    /// Enabled policies of this account's organizations from the last sync (before role
+    /// exemptions; see `effectivePolicies()`). Empty when locked or signed out.
+    func organizationPolicies() async -> [OrganizationPolicy]
+
+    /// Replaces the stored policies after a sync. Refused when the session changed meanwhile,
+    /// so one account's policies never reach another account's vault.
+    func replaceOrganizationPolicies(_ policies: [OrganizationPolicy], expectedGeneration: UInt64) async throws
+
     /// Items assigned to the given collection, sorted alphabetically by name.
     func items(for collection: String) async throws -> [VaultItem]
 
@@ -79,6 +87,13 @@ protocol VaultRepository: AnyObject, Sendable {
 
     /// Restores a trashed item by calling `PUT /ciphers/{id}/restore`.
     func restoreItem(id: String) async throws
+
+    /// Archives (`PUT /ciphers/{id}/archive`) or unarchives an item on the server. Throws
+    /// `VaultError.archiveUnsupported` when the server has no Archive; nothing changes locally then.
+    func setArchived(_ archived: Bool, id: String) async throws
+
+    /// False once this server answered that it has no Archive (until the vault locks).
+    func isArchiveSupported() async -> Bool
 
     /// Encrypts a new `draft`, calls `POST /api/ciphers`, inserts the server-confirmed item
     /// into the in-memory cache, and returns it.
@@ -120,6 +135,15 @@ protocol VaultRepository: AnyObject, Sendable {
 extension VaultRepository {
     func beginBulkChanges() async {}
     func endBulkChanges() async {}
+
+    // Defaults for stores without organization support (test doubles, AutoFill): no policies.
+    func organizationPolicies() async -> [OrganizationPolicy] { [] }
+    func replaceOrganizationPolicies(_ policies: [OrganizationPolicy], expectedGeneration: UInt64) async throws {}
+
+    /// The policies that apply to this user, with role exemptions applied.
+    func effectivePolicies() async throws -> EffectivePolicies {
+        PolicyEvaluator.effective(policies: await organizationPolicies(), organizations: try await organizations())
+    }
 }
 
 // MARK: - Errors
@@ -137,6 +161,13 @@ nonisolated enum VaultError: Error, LocalizedError {
     /// Permanent deletion of an item that is not (or no longer) in Trash, for example one
     /// restored by a sync while a batch was running. Only trashed items are ever deleted for good.
     case notInTrash
+    /// An organization policy forbids this change; the message says which and what to do.
+    case policyForbids(String)
+    /// The server has no cipher Archive (for example Vaultwarden). Never emulated locally:
+    /// a local-only flag would not reach other devices.
+    case archiveUnsupported
+    /// The server no longer has the item (deleted elsewhere, or access removed).
+    case itemNoLongerExists
 
     var errorDescription: String? {
         switch self {
@@ -156,6 +187,24 @@ nonisolated enum VaultError: Error, LocalizedError {
             return "You can't add items to a read-only collection. Choose a collection you can edit."
         case .notInTrash:
             return "This item is no longer in Trash, so it was not deleted."
+        case .policyForbids(let message):
+            return message
+        case .archiveUnsupported:
+            return "This server doesn't support Archive."
+        case .itemNoLongerExists:
+            return "This item no longer exists."
         }
+    }
+}
+
+extension VaultRepository {
+    /// Every item outside Trash, archived ones included. Exports, duplicate checks and sync
+    /// bookkeeping use this so archived items are never lost; lists, search, Watchtower, Quick
+    /// Access and AutoFill use `allItems()`, which leaves them out.
+    func itemsIncludingArchived() async throws -> [VaultItem] {
+        let active = try await allItems()
+        let activeIDs = Set(active.map(\.id))
+        // De-duplicated so a store that lists archived items in both never doubles them.
+        return active + (try await items(for: .archive)).filter { !activeIDs.contains($0.id) }
     }
 }

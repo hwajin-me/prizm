@@ -343,4 +343,37 @@ final class SafariSaveTests: XCTestCase {
         XCTAssertEqual(model.masterPassword, "")
         XCTAssertFalse(model.canSave)
     }
+
+    // MARK: - Update existing login
+
+    func testSameUserNewPasswordOffersAnUpdate() {
+        let items = [login("a", username: "Ann@Example.com", password: "old"), login("b", username: "bob", password: "x")]
+        XCTAssertEqual(SafariSavePolicy.decision(items, username: " ann@example.com ", password: "new"), .update(itemID: "a"))
+    }
+
+    func testSameUserSamePasswordChangesNothing() {
+        let items = [login("a", username: "ann", password: "same")]
+        XCTAssertEqual(SafariSavePolicy.decision(items, username: "ann", password: "same"), .unchanged(itemID: "a"))
+    }
+
+    func testAnotherOrNoUserNameSavesNew() {
+        let items = [login("a", username: "ann", password: "old")]
+        XCTAssertEqual(SafariSavePolicy.decision(items, username: "carol", password: "new"), .saveNew)
+        XCTAssertEqual(SafariSavePolicy.decision(items, username: "  ", password: "new"), .saveNew)
+        XCTAssertEqual(SafariSavePolicy.decision([], username: "ann", password: "new"), .saveNew)
+    }
+
+    func testALoginTheUserMayNotEditIsNeverUpdated() {
+        let readOnly = login("shared", username: "ann", password: "old")
+        let own = login("own", username: "ann", password: "old")
+        XCTAssertEqual(SafariSavePolicy.decision([readOnly], username: "ann", password: "new", canEdit: { $0.id != "shared" }), .saveNew)
+        XCTAssertEqual(SafariSavePolicy.decision([readOnly, own], username: "ann", password: "new", canEdit: { $0.id != "shared" }),
+                       .update(itemID: "own"))
+    }
+
+    func testTheSheetProposesTheUpdateItDecided() {
+        let model = sheet(candidates: [login("a", username: "ann", password: "old")])
+        XCTAssertEqual(model.target, .update("a"))
+        XCTAssertEqual(model.changes, [.password], "The old password goes to history through the edit")
+    }
 }

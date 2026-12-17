@@ -151,8 +151,8 @@ nonisolated enum CredentialImportReview {
     @MainActor
     static func preview(_ batch: CredentialImportBatch, vault: any VaultRepository,
                         generation: UInt64) async throws -> CredentialImportPreview {
-        // Trash counts too: re-importing something just deleted is still a duplicate.
-        let existing = try await vault.items(for: .allItems) + vault.items(for: .trash)
+        // Trash and Archive count too: re-importing something just deleted or archived is still a duplicate.
+        let existing = try await vault.itemsIncludingArchived() + vault.items(for: .trash)
         let collections = try await vault.collections()
         guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
         var identities = Set<CredentialImportIdentity.Key>()
@@ -257,7 +257,8 @@ struct ExportCredentialsUseCaseImpl: ExportCredentialsUseCase {
         let generation = await vault.sessionGeneration
         var items: [VaultItem] = []
         items.reserveCapacity(itemIDs.count)
-        let indexed = Dictionary((try await vault.allItems()).map { ($0.id, $0) },
+        // Archived items can be chosen for export too.
+        let indexed = Dictionary((try await vault.itemsIncludingArchived()).map { ($0.id, $0) },
                                  uniquingKeysWith: { first, _ in first })
         for id in itemIDs.sorted() {
             guard let item = indexed[id] else { throw VaultError.itemNotFound(id) }
@@ -265,6 +266,10 @@ struct ExportCredentialsUseCaseImpl: ExportCredentialsUseCase {
         }
         guard repromptVerified || !items.contains(where: { $0.reprompt != 0 }) else {
             throw CredentialExchangeError.reauthenticationRequired
+        }
+        if let refusal = PolicyEvaluator.exportRefusal(organizationIds: items.map(\.organizationId),
+                                                       policies: try await vault.effectivePolicies()) {
+            throw VaultError.policyForbids(refusal)
         }
         try Task.checkCancellation()
         return try await service.send(items: items, expectedGeneration: generation)

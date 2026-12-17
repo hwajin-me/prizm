@@ -12,14 +12,17 @@ extension VaultRepositoryImpl {
     func createCollection(name: String, organizationId: String) async throws -> OrgCollection {
         let generation = sessionGeneration
         try await accessState?.requireWritable()
-        try requireCollectionManager(organizationId)
+        try requireCollectionCreator(organizationId)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultError.decryptionFailed("empty collection name") }
         let encName = try await encryptCollectionName(trimmed, organizationId: organizationId)
         let raw = try await apiClient.createCollection(organizationId: organizationId,
                                                         encryptedName: encName)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
-        let collection = OrgCollection(id: raw.id, organizationId: organizationId, name: trimmed)
+        // Bitwarden gives the member who creates a collection Manage access to it; the next
+        // sync confirms. Without it a manager could not rename what they just created.
+        let collection = OrgCollection(id: raw.id, organizationId: organizationId, name: trimmed,
+                                       readOnly: raw.readOnly, hidePasswords: raw.hidePasswords, manage: true)
         collectionStore.append(collection)
         indexesChanged()
         await notifyChanged(generation)
@@ -31,7 +34,7 @@ extension VaultRepositoryImpl {
     func renameCollection(id: String, organizationId: String, name: String) async throws -> OrgCollection {
         let generation = sessionGeneration
         try await accessState?.requireWritable()
-        try requireCollectionManager(organizationId)
+        try requireCollectionEditor(id, organizationId: organizationId)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultError.decryptionFailed("empty collection name") }
         let encName = try await encryptCollectionName(trimmed, organizationId: organizationId)
@@ -41,7 +44,8 @@ extension VaultRepositoryImpl {
         let existing = collectionStore.first(where: { $0.id == id })
         let collection = OrgCollection(id: id, organizationId: organizationId, name: trimmed,
                                        readOnly: existing?.readOnly ?? false,
-                                       hidePasswords: existing?.hidePasswords ?? false)
+                                       hidePasswords: existing?.hidePasswords ?? false,
+                                       manage: existing?.manage ?? false)
         if let idx = collectionStore.firstIndex(where: { $0.id == id }) {
             collectionStore[idx] = collection
         }
@@ -58,7 +62,7 @@ extension VaultRepositoryImpl {
     func deleteCollection(id: String, organizationId: String) async throws {
         let generation = sessionGeneration
         try await accessState?.requireWritable()
-        try requireCollectionManager(organizationId)
+        try requireCollectionDeleter(id, organizationId: organizationId)
         try await apiClient.deleteCollection(id: id, organizationId: organizationId)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         collectionStore.removeAll { $0.id == id }

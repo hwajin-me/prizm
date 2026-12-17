@@ -130,6 +130,10 @@ final class UnlockViewModel: ObservableObject {
     /// Read live: Touch ID can be turned off in Settings or invalidated by an attempt.
     var biometricUnlockAvailable: Bool { auth.biometricUnlockAvailable }
 
+    /// Touch ID is set up but the master password is due (Settings > Security > "Require
+    /// master password"); the unlock screen says why Touch ID is missing.
+    var biometricPausedForPassword: Bool { auth.biometricPausedForPassword }
+
     // MARK: - Actions
 
     /// Unlocks with the typed master password. Works while a Touch ID prompt is waiting.

@@ -12,7 +12,7 @@ final class OfflineVaultTests: XCTestCase {
         try await cache.write(snapshot)
         let restored = try await cache.read(accountID: "account")
         XCTAssertEqual(restored?.payload, payload)
-        let bytes = try Data(contentsOf: directory.appendingPathComponent("vault.json"))
+        let bytes = try Data(contentsOf: directory.appendingPathComponent(EncryptedVaultCache.fileName(for: "account")))
         XCTAssertNil(String(data: bytes, encoding: .utf8)?.range(of: "my-secret-password"))
         let other = try await cache.read(accountID: "other")
         XCTAssertNil(other)
@@ -176,7 +176,7 @@ final class OfflineVaultTests: XCTestCase {
         let cached = try await fixture.cache.read(accountID: "account")
         XCTAssertEqual(cached?.payload, fixture.payload)
         XCTAssertFalse(String(decoding: cached!.payload, as: UTF8.self).contains("my-secret-password"))
-        let bytes = try Data(contentsOf: fixture.directory.appendingPathComponent("vault.json"))
+        let bytes = try Data(contentsOf: fixture.directory.appendingPathComponent(EncryptedVaultCache.fileName(for: "account")))
         XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("my-secret-password"))
         let mode = await fixture.access.mode
         XCTAssertEqual(mode, .online)

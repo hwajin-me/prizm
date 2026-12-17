@@ -47,7 +47,10 @@ final class SafariSaveLoginViewModel: Identifiable {
         self.username = username
         self.password = password
         self.name = SafariSavePolicy.suggestedName(origin: origin)
-        self.target = SafariSavePolicy.defaultTarget(candidates, username: username).map { .update($0.id) } ?? .new
+        switch SafariSavePolicy.decision(candidates, username: username, password: password) {
+        case .saveNew: self.target = .new
+        case .update(let id), .unchanged(let id): self.target = .update(id)
+        }
         self.create = create
         self.edit = edit
         self.verifyPassword = verifyPassword

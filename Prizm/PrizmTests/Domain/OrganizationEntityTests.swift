@@ -1,41 +1,28 @@
 import XCTest
 @testable import Prizm
 
-/// Unit tests for `Organization.canManageCollections` role gate.
-///
-/// Spec: org-collections/spec.md — "canManageCollections reflects role"
-/// Covers every `OrgRole` case including `.custom` (deny-by-default, §4 of Bitwarden
-/// Security Whitepaper — custom-role permission flags are not present in the sync response).
+/// Role-level collection rights. Per-collection rules (`manage`, custom grants, limits) are
+/// covered in `CollectionPermissionTests`.
 @MainActor
 final class OrganizationEntityTests: XCTestCase {
 
-    // MARK: - canManageCollections
+    // MARK: - Role-level rights
 
-    func testOwnerCanManageCollections() {
-        let org = Organization(id: "1", name: "Test", role: .owner)
-        XCTAssertTrue(org.canManageCollections)
+    func testOwnerAndAdminAreAdmins() {
+        XCTAssertTrue(Organization(id: "1", name: "Test", role: .owner).isAdmin)
+        XCTAssertTrue(Organization(id: "1", name: "Test", role: .admin).isAdmin)
     }
 
-    func testAdminCanManageCollections() {
-        let org = Organization(id: "1", name: "Test", role: .admin)
-        XCTAssertTrue(org.canManageCollections)
-    }
-
-    func testManagerCanManageCollections() {
-        let org = Organization(id: "1", name: "Test", role: .manager)
-        XCTAssertTrue(org.canManageCollections)
-    }
-
-    func testUserCannotManageCollections() {
-        let org = Organization(id: "1", name: "Test", role: .user)
-        XCTAssertFalse(org.canManageCollections)
-    }
-
-    func testCustomRoleCannotManageCollections() {
-        // Custom role defaults to false — server-side permission flags for custom roles
-        // are not available in the sync `type` integer (Bitwarden Security Whitepaper §4).
-        let org = Organization(id: "1", name: "Test", role: .custom)
-        XCTAssertFalse(org.canManageCollections)
+    func testOtherRolesGetNoOrganizationWideCollectionRights() {
+        // Bitwarden flexible collections: managers, users and custom members without grants
+        // manage only collections assigned to them with Manage access.
+        for role in [OrgRole.manager, .user, .custom] {
+            let org = Organization(id: "1", name: "Test", role: role)
+            XCTAssertFalse(org.isAdmin, "\(role)")
+            XCTAssertFalse(org.canEditAnyCollection, "\(role)")
+            XCTAssertFalse(org.canDeleteAnyCollection, "\(role)")
+            XCTAssertFalse(org.canCreateCollections, "\(role)")
+        }
     }
 
     // MARK: - OrgRole raw values

@@ -56,6 +56,18 @@ final class ItemEditorRulesTests: XCTestCase {
         XCTAssertEqual(SetupKeyValidation.error("https://example.com"), SetupKeyValidation.message)
     }
 
+    // MARK: Code preview schedule
+
+    func testPreviewWakesJustAfterThePeriodEnds() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000) // A multiple of 30.
+        let margin = OneTimeCodePreviewSchedule.boundaryMargin
+        XCTAssertEqual(OneTimeCodePreviewSchedule.secondsUntilNextPeriod(period: 30, now: start), 30 + margin, accuracy: 0.001)
+        XCTAssertEqual(OneTimeCodePreviewSchedule.secondsUntilNextPeriod(period: 30, now: start + 29.5), 0.5 + margin, accuracy: 0.001)
+        XCTAssertEqual(OneTimeCodePreviewSchedule.secondsUntilNextPeriod(period: 60, now: start + 45), 15 + margin, accuracy: 0.001)
+        XCTAssertEqual(OneTimeCodePreviewSchedule.secondsUntilNextPeriod(period: 0, now: start + 0.25), 0.75 + margin, accuracy: 0.001,
+                       "A zero period is treated as one second, never a busy loop")
+    }
+
     // MARK: Website prefill
 
     func testUntouchedPrefixCountsAsEmpty() {
@@ -98,6 +110,41 @@ final class ItemEditorRulesTests: XCTestCase {
         XCTAssertEqual(CustomFieldsEditSection.draggedField(CustomFieldsEditSection.fieldDragPrefix + "4"), 4)
         XCTAssertNil(CustomFieldsEditSection.draggedField("prizm-custom-field-section:4"))
         XCTAssertNil(CustomFieldsEditSection.draggedSection(CustomFieldsEditSection.fieldDragPrefix + "4"))
+    }
+
+    // MARK: Organization ownership
+
+    private struct NoCreate: CreateVaultItemUseCase {
+        func execute(draft: DraftVaultItem) async throws -> VaultItem { throw CancellationError() }
+    }
+
+    func testPersonalOwnershipPolicyOpensNewItemsOnAnOrganization() {
+        let organizations = [Organization(id: "org", name: "Team", role: .user)]
+        let collections = [OrgCollection(id: "col", organizationId: "org", name: "Shared")]
+        let policies = EffectivePolicies(personalOwnershipOrganizationIds: ["org"])
+        let model = ItemEditViewModel(type: .login, useCase: NoCreate(), organizations: organizations,
+                                      collections: collections, policies: policies)
+        XCTAssertEqual(model.draft.organizationId, "org")
+        XCTAssertEqual(model.draft.collectionIds, ["col"])
+        XCTAssertFalse(model.hasChanges, "The default owner is the starting point, not an edit")
+        XCTAssertNil(model.ownershipRefusal)
+        XCTAssertFalse(model.allowsPersonalOwnership)
+
+        model.setOwner(nil)
+        XCTAssertEqual(model.ownershipRefusal, PolicyEvaluator.personalOwnershipMessage)
+        model.draft.name = "Bank"
+        XCTAssertFalse(model.canSave, "A personal item cannot be saved under the policy")
+        model.save()
+        XCTAssertEqual(model.saveError, PolicyEvaluator.personalOwnershipMessage)
+    }
+
+    func testWithoutAPolicyNewItemsStayPersonal() {
+        let model = ItemEditViewModel(type: .login, useCase: NoCreate(),
+                                      organizations: [Organization(id: "org", name: "Team", role: .user)],
+                                      policies: .none)
+        XCTAssertNil(model.draft.organizationId)
+        XCTAssertTrue(model.allowsPersonalOwnership)
+        XCTAssertNil(model.ownershipRefusal)
     }
 
     // MARK: Linked fields

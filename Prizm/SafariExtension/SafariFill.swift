@@ -29,6 +29,10 @@ nonisolated struct SafariFillRequest: Decodable {
     /// The page is in a private window (Safari's own page property, sent by the extension).
     /// The session then records nothing: no last-used entry and no sign-in hint.
     let privateWindow: Bool?
+    /// "fill" only: the popover accepts that an expired grant, or one listed for another frame
+    /// of the tab, is renewed within this request after the item is matched to this target
+    /// again. Without it such a grant is refused, as before.
+    let renew: Bool?
 
     /// Document fills. Each fills one national or document number, so each needs the popup's
     /// named per-fill confirmation; companions (expiry, issue date, licence serial) ride along.
@@ -37,7 +41,7 @@ nonisolated struct SafariFillRequest: Decodable {
     static let kinds: Set<String> = Set(["card", "identity", "login", "otp"]).union(sensitiveKinds)
     private static let keys: Set<String> = ["version", "action", "origin", "topOrigin", "kind", "itemID", "confirmHTTP",
                                             "confirmFrame", "confirmSensitive", "tabID", "frameID", "requestID",
-                                            "username", "password", "saveToken", "rules", "minLength", "maxLength", "privateWindow"]
+                                            "username", "password", "saveToken", "rules", "minLength", "maxLength", "privateWindow", "renew"]
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= 8192,
@@ -48,7 +52,8 @@ nonisolated struct SafariFillRequest: Decodable {
               kinds.contains(request.kind),
               request.action != "fill" || request.itemID?.isEmpty == false,
               request.action != "fill" || !sensitiveKinds.contains(request.kind) || request.confirmSensitive == true,
-              request.itemID?.utf8.count ?? 0 <= 256, request.requestID?.utf8.count ?? 0 <= 64 else { throw SafariFillError.invalid }
+              request.itemID?.utf8.count ?? 0 <= 256, request.requestID?.utf8.count ?? 0 <= 64,
+              request.renew == nil || request.action == "fill" else { throw SafariFillError.invalid }
         if ["save", "generate"].contains(request.action) {
             // Saving and generating concern the top page's own login only.
             guard request.kind == "login", request.frameID ?? 0 == 0,
@@ -93,7 +98,18 @@ nonisolated struct SafariFillRequest: Decodable {
 /// `unavailable`: no listener (Prizm not running). `untrusted`: the peer's code signature
 /// failed verification (ad-hoc, different team or missing Hardened Runtime). `noAnswer`: the
 /// request was sent but no reply came, so the app may have carried it out; never send it again.
-nonisolated enum SafariFillError: Error { case invalid, origin, unavailable, untrusted, noAnswer }
+nonisolated enum SafariFillError: Error {
+    case invalid, origin, unavailable, untrusted, noAnswer
+    /// A fill renewed its expired grant, but the item no longer matches the page it is for.
+    case noLongerListed
+}
+
+/// The app tells a running extension that the vault locked, unlocked or switched accounts, so
+/// rows it remembers for an instant listing are dropped before anyone can see them. A Darwin
+/// notification carries no data: any process may post it, and all it can cause is a wipe.
+nonisolated enum SafariVaultSignal {
+    static let name = "us.myong.prizm.safari.vaultChanged"
+}
 
 /// Popup row. Contains no secret: card numbers are reduced to the last four digits and
 /// the cardholder name is never included.
@@ -729,6 +745,27 @@ nonisolated enum SafariSavePolicy {
         }
     }
 
+    /// What the save sheet proposes for a submitted login.
+    nonisolated enum Decision: Equatable {
+        /// No editable login of this site has that user name.
+        case saveNew
+        /// Same user name, another password: "Update password for <item>". The edit keeps
+        /// the old password in history (`PasswordHistoryRule`).
+        case update(itemID: String)
+        /// Same user name and password: nothing to save; the sheet still names the item.
+        case unchanged(itemID: String)
+    }
+
+    /// The match decision. `candidates` are this site's logins (`candidates(_:origin:)`); one
+    /// the user may not edit (a read-only collection) is never proposed, so the submitted login
+    /// is offered as a new one instead.
+    static func decision(_ candidates: [VaultItem], username: String, password: String,
+                         canEdit: (VaultItem) -> Bool = { _ in true }) -> Decision {
+        guard let item = defaultTarget(candidates.filter(canEdit), username: username),
+              case .login(let login) = item.content else { return .saveNew }
+        return password == (login.password ?? "") ? .unchanged(itemID: item.id) : .update(itemID: item.id)
+    }
+
     nonisolated enum Change: Equatable {
         case username(from: String?, to: String)
         /// The previous password moves to password history through the normal edit path.
@@ -808,6 +845,10 @@ actor SafariFillSession {
     nonisolated struct Grant: Sendable {
         let item: String; let origin: String; let top: String; let kind: String
         let tab: Int; let frame: Int; let generation: UInt64; let expires: Date
+        /// Until then a fill may still use this grant after `expires`, or for another frame of
+        /// the same tab and top page, once the item is matched again against the fill's own
+        /// target: the check a new listing would make, without its round trip.
+        let renewable: Date
     }
     /// The provider login a user is about to use after choosing a linked site item.
     nonisolated struct SignInHint: Sendable {
@@ -818,9 +859,18 @@ actor SafariFillSession {
     /// and an old row renews its grant once; 60 keeps that fast without allowing a scrape.
     static let requestsPerMinute = 60
     static let grantLifetime: TimeInterval = 20
+    /// A popover left open this long still fills in one request; older grants are gone.
+    static let grantRenewalWindow: TimeInterval = 300
+    /// Grants kept at most; expired ones go first when the bound is reached.
+    static let maxGrants = 400
     static let signInHintLifetime: TimeInterval = 300
 
     private var grants: [String: Grant] = [:]
+    /// What a listing needs that depends only on the vault state and the target page, kept
+    /// for the index it was made with; grants and order (recent, suggested) stay per request.
+    private var listings: [ListingKey: Listing] = [:]
+    /// Listings worked out so far; tests check that an unchanged vault reuses them.
+    private(set) var listingsBuilt = 0
     private var hints: [Int: (hint: SignInHint, created: Date)] = [:]
     private var lastUsed: [String: String] = [:]
     /// The login filled last in each tab, for the one-time-code step that follows it.
@@ -869,11 +919,41 @@ actor SafariFillSession {
     /// Navigation or screen changes: outstanding grants are void, remembered order stays.
     func invalidate() { grants.removeAll() }
 
+    nonisolated struct ListingKey: Hashable {
+        let index: Int; let generation: UInt64
+        let kind: String; let origin: String; let topOrigin: String; let confirmHTTP: Bool; let confirmFrame: Bool
+    }
+    nonisolated struct Listing {
+        let eligible: [VaultItem]
+        let links: [String: SafariFillProjection.SignIn]
+        /// Row fields that depend on the item and the origin only, made when first shown.
+        var rows: [String: [String: Any]] = [:]
+    }
+
+    /// The eligible items and sign-in links for this request's target, reused while the index
+    /// (vault items and field settings) and session generation are unchanged.
+    private func cachedListing(for request: SafariFillRequest, lookup: SafariItemIndex, items: [VaultItem],
+                         generation: UInt64) -> (key: ListingKey, listing: Listing) {
+        let key = ListingKey(index: lookup.fingerprint, generation: generation, kind: request.kind, origin: request.origin,
+                             topOrigin: request.topOrigin, confirmHTTP: request.confirmHTTP, confirmFrame: request.confirmFrame)
+        if let known = listings[key] { return (key, known) }
+        // Another index or generation makes every kept listing stale.
+        if listings.keys.contains(where: { $0.index != key.index || $0.generation != generation }) || listings.count >= 64 {
+            listings.removeAll()
+        }
+        let eligible = lookup.candidates(for: request, in: items).filter { SafariFillProjection.eligible($0, request: request) }
+        let links = request.kind == "login" ? signIns(for: eligible, index: lookup, items: items) : [:]
+        let made = Listing(eligible: eligible, links: links)
+        listings[key] = made
+        listingsBuilt += 1
+        return (key, made)
+    }
+
     /// Lock, sign-out and account switch: forget every grant and remembered item ID.
     func forget() {
         forgotten &+= 1
         grants.removeAll(); hints.removeAll(); lastUsed.removeAll(); tabLogins.removeAll()
-        memoryGeneration = nil; index = nil; indexRevision = nil
+        memoryGeneration = nil; index = nil; indexRevision = nil; listings.removeAll()
     }
 
     func handlePending(_ data: Data, peerTrusted: Bool, generation: UInt64,
@@ -925,15 +1005,17 @@ actor SafariFillSession {
         if memoryGeneration != generation {
             hints.removeAll(); lastUsed.removeAll(); tabLogins.removeAll(); memoryGeneration = generation
         }
-        grants = grants.filter { $0.value.expires > now && $0.value.generation == generation }
+        grants = grants.filter { $0.value.renewable > now && $0.value.generation == generation }
+        if generation != listings.keys.first?.generation { listings.removeAll() }
         hints = hints.filter { $0.value.hint.expires > now && $0.value.hint.generation == generation }
         tabLogins = tabLogins.filter { $0.value.expires > now }
         let recentKey = r.kind + " " + r.origin
         var response: [String: Any] = ["version": 1, "status": "ok"]
         let lookup = index(for: items, revision: revision)
         if r.action == "summaries" {
-            let eligible = lookup.candidates(for: r, in: items).filter { SafariFillProjection.eligible($0, request: r) }
-            let links = r.kind == "login" ? signIns(for: eligible, index: lookup, items: items) : [:]
+            let (key, found) = cachedListing(for: r, lookup: lookup, items: items, generation: generation)
+            var kept = found
+            let eligible = kept.eligible, links = kept.links
             let suggested = r.kind == "login" ? suggestedProvider(tab: tab) : nil
             // After a password fill, the second step of the same sign-in asks for that login's code.
             // The tab decides first: the code page may be on another host of the same site.
@@ -941,38 +1023,41 @@ actor SafariFillSession {
             let recent = justUsed ?? lastUsed[recentKey] ?? (r.kind == "otp" ? lastUsed["login " + r.origin] : nil)
             let ordered = SafariFillProjection.order(eligible, origin: r.origin, suggested: suggested ?? justUsed, recent: recent)
             var rows: [[String: Any]] = []
+            if grants.count >= Self.maxGrants { grants = grants.filter { $0.value.expires > now } }
+            if grants.count >= Self.maxGrants { grants.removeAll() }
             for entry in ordered.prefix(100) {
                 let item = entry.item
                 let id = UUID().uuidString
-                if grants.count >= 200 { grants.removeAll() }
                 grants[id] = Grant(item: item.id, origin: r.origin, top: r.topOrigin, kind: r.kind, tab: tab, frame: frame,
-                                   generation: generation, expires: now.addingTimeInterval(Self.grantLifetime))
-                // Only what the list shows; no code is computed or flagged per row.
-                let summary = SafariFillProjection.summary(item, signIn: links[item.id]?.label, otp: false)
-                var row: [String: Any] = ["id": summary.id, "title": summary.title, "requestID": id]
-                if let subtitle = summary.subtitle { row["subtitle"] = subtitle }
-                if let last4 = summary.last4 { row["last4"] = last4 }
-                if let signIn = summary.signIn { row["signIn"] = signIn }
+                                   generation: generation, expires: now.addingTimeInterval(Self.grantLifetime),
+                                   renewable: now.addingTimeInterval(Self.grantRenewalWindow))
+                var row: [String: Any]
+                if let known = kept.rows[item.id] {
+                    row = known
+                } else {
+                    row = Self.baseRow(entry, request: r, signIn: links[item.id]?.label)
+                    kept.rows[item.id] = row
+                }
+                row["requestID"] = id
                 if item.id == suggested { row["suggested"] = true }
                 if item.id == recent { row["recent"] = true }
-                if item.isFavorite { row["favorite"] = true }
-                if r.kind == "login" || r.kind == "otp" {
-                    if let host = entry.reason.displayedSavedHost { row["host"] = String(host.prefix(253)) }
-                    if !entry.reason.isAutoSelectable { row["sibling"] = true }
-                }
-                if r.kind == "login", case .login(let login) = item.content, SafariFillProjection.hasPasskey(login, origin: r.origin) {
-                    row["passkey"] = true
-                }
-                let keywords = SafariFillProjection.keywords(item)
-                if !keywords.isEmpty { row["keywords"] = keywords }
                 rows.append(row)
             }
+            listings[key] = kept
             response["items"] = rows
         } else {
             guard r.action == "fill", let id = r.requestID, let grant = grants.removeValue(forKey: id),
-                  grant.expires > now, grant.generation == generation, grant.tab == tab, grant.frame == frame,
-                  grant.origin == r.origin, grant.top == r.topOrigin, grant.kind == r.kind, grant.item == r.itemID,
-                  let item = lookup.item(grant.item, in: items), SafariFillProjection.eligible(item, request: r) else { throw SafariFillError.invalid }
+                  grant.generation == generation, grant.tab == tab, grant.top == r.topOrigin, grant.kind == r.kind,
+                  grant.item == r.itemID else { throw SafariFillError.invalid }
+            // Exactly what was listed, while fresh: as before. Otherwise the grant is renewed in
+            // this request (an old popover, or a card fill moved into a payment frame), so the
+            // item must match this fill's own origin again, as a new listing would require.
+            let exact = grant.expires > now && grant.frame == frame && grant.origin == r.origin
+            guard exact || (r.renew == true && grant.renewable > now) else { throw SafariFillError.invalid }
+            guard let item = lookup.item(grant.item, in: items), SafariFillProjection.eligible(item, request: r),
+                  exact || lookup.candidates(for: r, in: items).contains(where: { $0.id == item.id }) else {
+                throw exact ? SafariFillError.invalid : SafariFillError.noLongerListed
+            }
             let link = r.kind == "login" ? signIns(for: [item], index: lookup, items: items)[item.id] : nil
             if let link, case .login(let login) = item.content, login.password == nil {
                 // Nothing to type on this site: name the button to press, and list the
@@ -1007,6 +1092,28 @@ actor SafariFillSession {
         return encoded
     }
 
+    /// The row fields that depend only on the item and the listing's origin. Only what the
+    /// list shows; no code is computed or flagged per row.
+    nonisolated private static func baseRow(_ entry: LoginMatchRanking.Ranked, request r: SafariFillRequest, signIn: String?) -> [String: Any] {
+        let item = entry.item
+        let summary = SafariFillProjection.summary(item, signIn: signIn, otp: false)
+        var row: [String: Any] = ["id": summary.id, "title": summary.title]
+        if let subtitle = summary.subtitle { row["subtitle"] = subtitle }
+        if let last4 = summary.last4 { row["last4"] = last4 }
+        if let signIn = summary.signIn { row["signIn"] = signIn }
+        if item.isFavorite { row["favorite"] = true }
+        if r.kind == "login" || r.kind == "otp" {
+            if let host = entry.reason.displayedSavedHost { row["host"] = String(host.prefix(253)) }
+            if !entry.reason.isAutoSelectable { row["sibling"] = true }
+        }
+        if r.kind == "login", case .login(let login) = item.content, SafariFillProjection.hasPasskey(login, origin: r.origin) {
+            row["passkey"] = true
+        }
+        let keywords = SafariFillProjection.keywords(item)
+        if !keywords.isEmpty { row["keywords"] = keywords }
+        return row
+    }
+
     /// This tab's hint first; a provider page opened as a separate sign-in window has its
     /// own tab, so fall back to the newest hint. Either way it only reorders items that
     /// already match this page by their own URIs.
@@ -1037,5 +1144,34 @@ actor SafariFillSession {
             result[item.id] = SafariFillProjection.signIn(for: item, metadata: metadata, items: chain)
         }
         return result
+    }
+}
+
+// MARK: - Open & Fill
+
+/// "Open & Fill": the app asks the Safari extension (`SFSafariApplication.dispatchMessage`,
+/// `messageName`) to open an item's website; the extension opens that tab itself and fills the
+/// login there once, without a click (`SafariOpenAndFill`). Only the item ID and the URL cross
+/// over; the values still come from the app through the usual grant, origin and session checks.
+nonisolated struct PendingOpenFill: Equatable, Sendable {
+    let itemID: String
+    /// Lowercased host of the opened website; the page must have exactly this host.
+    let host: String
+    let created: Date
+
+    /// An Open & Fill whose page is not ready by then fills nothing.
+    static let lifetime: TimeInterval = 60
+    static let messageName = "openAndFill"
+    static let extensionIdentifier = "us.myong.prizm.safari"
+
+    /// The website to open: the item's primary (first) URI when it is http(s) with a host and
+    /// may match at all. Nil for reprompt items (filling needs the master password), deleted
+    /// items and logins without a password.
+    static func website(of item: VaultItem) -> URL? {
+        guard item.reprompt == 0, !item.isDeleted, case .login(let login) = item.content, login.password?.isEmpty == false,
+              let first = login.uris.first, first.matchType != .never,
+              let url = URL(string: first.uri), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        return url
     }
 }

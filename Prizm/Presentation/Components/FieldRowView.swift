@@ -45,6 +45,13 @@ struct FieldRowView: View {
     private var isHidden: Bool { gate.hiddenReason != nil && isMasked }
     private var isLocked: Bool { isHidden || (gate.isLocked && (isSecret ?? isMasked)) }
 
+    /// Drag into other apps, under the same rules as Copy (`FieldDragPolicy`).
+    private var dragPayload: FieldDragPayload? {
+        FieldDragPolicy.payload(value: value, isMasked: isMasked, isSecret: isSecret ?? isMasked,
+                                hiddenByPolicy: gate.hiddenReason != nil, repromptLocked: gate.isLocked,
+                                canCopy: onCopy != nil)
+    }
+
     var body: some View {
         // Label above value, as in 1Password and Contacts: each field reads as its own unit
         // instead of a label and a value at opposite edges of the row.
@@ -78,6 +85,7 @@ struct FieldRowView: View {
                     browserLink
                 }
             }
+            .fieldDrag(dragPayload)
         }
         .padding(.vertical, Spacing.formRowVertical)
         .contentShape(Rectangle())
@@ -195,9 +203,10 @@ nonisolated enum RowAction: Hashable, Sendable { case reveal, copy, open }
 /// strength when `emphasized` (row hovered or focused) or focused itself, with a focus ring
 /// drawn here so it shows on borderless buttons too.
 ///
-/// Liquid Glass: while emphasized the action sits on a small interactive glass circle, a
-/// control floating over the row (Apple HIG, "Materials"). Hover changes only how it looks;
-/// the button is always there for the keyboard and VoiceOver.
+/// Plain, not Liquid Glass: these actions sit inside a field (detail and editor rows), where
+/// glass would read as a second control on the field; glass is for the toolbar and floating
+/// controls (Apple HIG, "Materials"). Secondary at rest, a quiet circle while emphasized.
+/// Hover changes only how it looks; the button is always there for the keyboard and VoiceOver.
 struct RowActionButton: View {
     let symbol: String
     /// VoiceOver label; also the tooltip unless `help` is given.
@@ -219,6 +228,7 @@ struct RowActionButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .imageScale(.medium)
+                .foregroundStyle(emphasized || isFocused ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
                 .frame(width: ControlMetrics.rowAction, height: ControlMetrics.rowAction)
                 .background { RowActionGlass(visible: emphasized || isFocused) }
                 .contentShape(Circle())
@@ -239,14 +249,14 @@ struct RowActionButton: View {
     }
 }
 
-/// The glass circle behind a row action. Always in the hierarchy (only its opacity changes),
-/// so hovering never inserts views or moves the button's identity; falls back to an opaque
-/// control background with Reduce Transparency (`GlassSurface`).
+/// The hover highlight behind a row action: a plain quaternary circle, no longer glass (see
+/// `RowActionButton`). The name is kept for the callers. Always in the hierarchy (only its
+/// opacity changes), so hovering never inserts views or moves the button's identity.
 struct RowActionGlass: View {
     let visible: Bool
     var body: some View {
-        Color.clear
-            .glassSurface(Circle(), interactive: true)
+        Circle()
+            .fill(HierarchicalShapeStyle.quaternary)
             .opacity(visible ? 1 : 0)
             .accessibilityHidden(true)
     }

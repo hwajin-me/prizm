@@ -36,7 +36,12 @@ extension EnvironmentValues {
 // MARK: - Live preview
 
 /// The code the typed setup key produces right now, so a mistyped key is caught in the editor
-/// and not at the next sign-in. Refreshed every second while shown; nothing is stored or logged.
+/// and not at the next sign-in. Nothing is stored or logged.
+///
+/// Idle cost: the code is regenerated only when its period ends, not every second, and not at
+/// all while every window is covered or the app is hidden or minimized; it is regenerated at
+/// once when the window shows again. The seconds come from the shared countdown ring
+/// (`CountdownRingView`), which pauses the same way.
 struct OneTimeCodePreview: View {
     let seed: String
     let generator: any GenerateTOTPCodeUseCase
@@ -44,7 +49,17 @@ struct OneTimeCodePreview: View {
     @State private var code: TOTPCode?
     @State private var problem: String?
     @State private var isHovered = false
+    @State private var appIsVisible = true
+    @Environment(\.windowIsCovered) private var windowIsCovered
     private let logger = Logger(subsystem: "com.prizm", category: "OneTimeCodePreview")
+
+    private var isRunning: Bool { appIsVisible && !windowIsCovered }
+
+    /// Restarts the refresh when the key changes or the window is shown or hidden.
+    private struct Run: Hashable {
+        let seed: String
+        let isRunning: Bool
+    }
 
     var body: some View {
         LabeledContent("Current Code") {
@@ -53,14 +68,15 @@ struct OneTimeCodePreview: View {
                     Text(code.grouped)
                         .font(Typography.fieldValue.monospacedDigit())
                         .accessibilityLabel("Current code")
-                        .accessibilityValue("\(code.digits.map(String.init).joined(separator: " ")), \(code.secondsRemaining) seconds remaining")
+                        // Digits one by one; the time left is not spoken, it would be stale.
+                        .accessibilityValue(code.digits.map(String.init).joined(separator: " "))
+                        .accessibilityHint("Changes every \(code.period) seconds")
                         .accessibilityAddTraits(.updatesFrequently)
-                    Text("\(code.secondsRemaining)s")
-                        .font(Typography.utility.monospacedDigit())
-                        .secondaryText()
+                    CountdownRingView(period: code.period, isRunning: isRunning)
+                        .frame(width: ControlMetrics.countdownRing, height: ControlMetrics.countdownRing)
                         .accessibilityHidden(true)
                     RowActionButton(symbol: "doc.on.doc", label: "Copy current code", emphasized: isHovered) {
-                        SecretClipboard.shared.copy(code.digits)
+                        copyCurrentCode()
                     }
                 } else if let problem {
                     InlineNotice(message: problem, isError: true)
@@ -70,23 +86,57 @@ struct OneTimeCodePreview: View {
             }
         }
         .onHover { isHovered = $0 }
-        .task(id: seed) { await refresh() }
+        .onAppVisibilityChange { appIsVisible = $0 }
+        .task(id: Run(seed: seed, isRunning: isRunning)) { await refresh(running: isRunning) }
     }
 
-    private func refresh() async {
+    /// One code now; then, while running, one per period boundary.
+    private func refresh(running: Bool) async {
         problem = nil
+        // Paused with a code on screen: keep it; the next visible moment regenerates.
+        if !running && code != nil { return }
         while !Task.isCancelled {
-            do {
-                code = try await generator.execute(seed: seed, at: Date())
-            } catch {
-                // Only the error type: its description could quote the key.
-                logger.error("Code preview failed: \(String(describing: type(of: error)), privacy: .public)")
-                code = nil
-                problem = "This setup key cannot make a code."
-                return
-            }
-            do { try await Task.sleep(for: .seconds(1)) } catch { return } // Cancelled: key changed or row left.
+            guard let next = await generate(at: Date()) else { return }
+            code = next
+            guard running else { return }
+            let wait = OneTimeCodePreviewSchedule.secondsUntilNextPeriod(period: next.period, now: Date())
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return } // Cancelled: key or visibility changed.
         }
+    }
+
+    private func generate(at date: Date) async -> TOTPCode? {
+        do {
+            return try await generator.execute(seed: seed, at: date)
+        } catch {
+            // Only the error type: its description could quote the key.
+            logger.error("Code preview failed: \(String(describing: type(of: error)), privacy: .public)")
+            code = nil
+            problem = "This setup key cannot make a code."
+            return nil
+        }
+    }
+
+    /// Copies the code valid at the moment of the click: the one on screen may belong to a
+    /// period that ended while the window was covered.
+    private func copyCurrentCode() {
+        Task {
+            guard let current = await generate(at: Date()) else { return }
+            code = current
+            SecretClipboard.shared.copy(current.digits)
+        }
+    }
+}
+
+/// When the preview's next code is due.
+nonisolated enum OneTimeCodePreviewSchedule {
+    /// Past the boundary by this much, so the regenerated code belongs to the new period even
+    /// if the sleep wakes a little early.
+    static let boundaryMargin: TimeInterval = 0.05
+
+    static func secondsUntilNextPeriod(period: Int, now: Date) -> TimeInterval {
+        let length = Double(max(1, period))
+        let elapsed = now.timeIntervalSince1970.truncatingRemainder(dividingBy: length)
+        return length - elapsed + boundaryMargin
     }
 }
 

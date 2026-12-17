@@ -10,7 +10,7 @@ extension PrizmAPIClientImpl {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         // Vaultwarden 1.37 serves prelogin only under /identity (b0x42/prizm#80);
         // /api/accounts/prelogin answers 404 there.
-        let url = base.appendingPathComponent("identity/accounts/prelogin")
+        let url = identityRoot(base).appendingPathComponent("accounts/prelogin")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] preLogin → POST \(url.absoluteString, privacy: .private)")
@@ -41,7 +41,7 @@ extension PrizmAPIClientImpl {
         twoFactorRemember: Bool
     ) async throws -> TokenResponse {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("identity/connect/token")
+        let url = identityRoot(base).appendingPathComponent("connect/token")
 
         if DebugConfig.isEnabled {
             let isTOTP = twoFactorToken != nil
@@ -184,7 +184,7 @@ extension PrizmAPIClientImpl {
 
     func refreshAccessToken(refreshToken: String) async throws -> (accessToken: String, refreshToken: String?) {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("identity/connect/token")
+        let url = identityRoot(base).appendingPathComponent("connect/token")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] refreshAccessToken → POST \(url.absoluteString, privacy: .private)")

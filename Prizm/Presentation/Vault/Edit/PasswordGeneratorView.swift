@@ -27,6 +27,10 @@ struct PasswordGeneratorView: View {
             }
             .pickerStyle(.radioGroup)
             .accessibilityIdentifier(AccessibilityID.Generator.modePicker)
+            // Says why some controls cannot go lower or be turned off.
+            if let notice = viewModel.policyNotice {
+                InlineNotice(message: notice)
+            }
 
             Divider()
 
@@ -77,25 +81,28 @@ struct PasswordGeneratorView: View {
                     get: { Double(viewModel.length) },
                     set: { viewModel.length = Int($0) }
                 ),
-                in: 5...128,
+                in: Double(viewModel.minimumLength)...Double(PasswordGenerator.lengthRange.upperBound),
                 step: 1
             )
             .accessibilityLabel("Password length")
             .accessibilityValue("\(viewModel.length) characters")
             .accessibilityIdentifier(AccessibilityID.Generator.lengthSlider)
-            Stepper("Length: \(viewModel.length) characters", value: $viewModel.length, in: 5...128)
+            Stepper("Length: \(viewModel.length) characters", value: $viewModel.length,
+                    in: viewModel.minimumLength...PasswordGenerator.lengthRange.upperBound)
 
             NativeToggle(title: "Uppercase (A–Z)", isOn: $viewModel.includeUppercase)
-                .disabled(isLastEnabledSet(\.includeUppercase))
+                .disabled(isLastEnabledSet(\.includeUppercase) || viewModel.policy?.useUppercase == true)
                 .accessibilityIdentifier(AccessibilityID.Generator.uppercaseToggle)
             NativeToggle(title: "Lowercase (a–z)", isOn: $viewModel.includeLowercase)
-                .disabled(isLastEnabledSet(\.includeLowercase))
+                .disabled(isLastEnabledSet(\.includeLowercase) || viewModel.policy?.useLowercase == true)
                 .accessibilityIdentifier(AccessibilityID.Generator.lowercaseToggle)
             NativeToggle(title: "Digits (0–9)", isOn: $viewModel.includeDigits)
-                .disabled(isLastEnabledSet(\.includeDigits))
+                .disabled(isLastEnabledSet(\.includeDigits)
+                          || viewModel.policy.map { $0.useNumbers || $0.minNumbers > 0 } == true)
                 .accessibilityIdentifier(AccessibilityID.Generator.digitsToggle)
             NativeToggle(title: "Symbols (!@#$…)", isOn: $viewModel.includeSymbols)
-                .disabled(isLastEnabledSet(\.includeSymbols))
+                .disabled(isLastEnabledSet(\.includeSymbols)
+                          || viewModel.policy.map { $0.useSpecial || $0.minSpecial > 0 } == true)
                 .accessibilityIdentifier(AccessibilityID.Generator.symbolsToggle)
             NativeToggle(title: "Avoid ambiguous characters", isOn: $viewModel.avoidAmbiguous)
                 .accessibilityIdentifier(AccessibilityID.Generator.avoidAmbiguousToggle)
@@ -107,7 +114,8 @@ struct PasswordGeneratorView: View {
     @ViewBuilder
     private var passphraseControls: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            Stepper("Words: \(viewModel.wordCount)", value: $viewModel.wordCount, in: 3...10)
+            Stepper("Words: \(viewModel.wordCount)", value: $viewModel.wordCount,
+                    in: viewModel.minimumWordCount...PasswordGenerator.wordCountRange.upperBound)
                 .accessibilityIdentifier(AccessibilityID.Generator.wordCountStepper)
             LabeledContent("Separator") {
                 TextField("Separator", text: $viewModel.separator, prompt: Text("-"))
@@ -117,8 +125,10 @@ struct PasswordGeneratorView: View {
                     .accessibilityIdentifier(AccessibilityID.Generator.separatorField)
             }
             NativeToggle(title: "Capitalize each word", isOn: $viewModel.capitalize)
+                .disabled(viewModel.policy?.capitalize == true)
                 .accessibilityIdentifier(AccessibilityID.Generator.capitalizeToggle)
             NativeToggle(title: "Include number", isOn: $viewModel.includeNumber)
+                .disabled(viewModel.policy?.includeNumber == true)
                 .accessibilityIdentifier(AccessibilityID.Generator.includeNumberToggle)
         }
     }

@@ -41,7 +41,9 @@ actor CredentialIdentitySync {
         indexedPriorityFieldNames = names
         let records = items.flatMap { item -> [CredentialIdentityRecord] in
             let rank = LoginMatchRanking.identityRank(for: item, order: order, priorityFieldNames: names)
-            guard !item.isDeleted, item.reprompt == 0, case .login(let login) = item.content else { return [] }
+            // Archived items are kept but never suggested (also filtered by `allItems()`).
+            guard item.isInActiveVault, item.reprompt == 0, item.offersAutoFill,
+                  case .login(let login) = item.content else { return [] }
             let username = login.username ?? ""
             let passkeys: [CredentialIdentityRecord] = login.passkeys.compactMap { passkey in
                 guard let rpId = passkey.rpId, !rpId.isEmpty,

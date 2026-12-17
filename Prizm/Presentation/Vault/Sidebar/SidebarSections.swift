@@ -33,18 +33,54 @@ struct SidebarCategoryOption: Identifiable, Equatable {
 struct SidebarLabel: View {
     let title: String
     let symbol: String
+    /// A fixed color for the symbol (`SidebarIconTint`); nil keeps the sidebar's accent tint,
+    /// as Finder does for user folders.
+    var tint: Color? = nil
 
-    init(_ title: String, systemImage symbol: String) {
+    init(_ title: String, systemImage symbol: String, tint: Color? = nil) {
         self.title = title
         self.symbol = symbol
+        self.tint = tint
     }
 
     var body: some View {
         Label {
             Text(title)
         } icon: {
-            Image(systemName: symbol)
-                .frame(width: ControlMetrics.sidebarSymbolWidth)
+            if let tint {
+                Image(systemName: symbol)
+                    .foregroundStyle(tint)
+                    .frame(width: ControlMetrics.sidebarSymbolWidth)
+            } else {
+                // No explicit style: the sidebar applies its own tint and selection treatment.
+                Image(systemName: symbol)
+                    .frame(width: ControlMetrics.sidebarSymbolWidth)
+            }
+        }
+    }
+}
+
+/// Colors for the fixed sidebar rows, like Apple Passwords' categories, so a row is found by
+/// color before its name is read. System colors adapt to light and dark appearance and to
+/// Increase Contrast. Yellow is avoided: on the light sidebar it falls well under the 3:1
+/// WCAG 1.4.11 asks of graphics. User-made folders, collections and tags keep the accent.
+enum SidebarIconTint {
+    static func color(for selection: SidebarSelection) -> Color? {
+        switch selection {
+        case .favorites: .orange
+        case .verificationCodes: .green
+        case .securityCheck: .red
+        case .trash: .gray
+        case .archive: .brown
+        case .type(let type):
+            switch type {
+            case .login: .blue
+            case .secureNote: .brown
+            case .card: .indigo
+            case .identity: .teal
+            case .sshKey: .purple
+            }
+        default: nil
         }
     }
 }
@@ -191,14 +227,16 @@ struct SidebarSendRows: View {
             .selectionDisabled()
         }
         ForEach(list.sends) { send in
-            SidebarSendRow(send: send) { onEdit(send) }
-                .contextMenu {
-                    Button("Copy Link") { list.copyLink(send) }
-                    Button("Edit Send…") { onEdit(send) }
-                        .vaultMutationControl()
-                    Button("Delete Send", role: .destructive) { onDelete(send) }
-                        .vaultMutationControl()
-                }
+            SidebarActionRow(actionsLabel: "Actions for \(send.name)") {
+                SidebarSendRow(send: send) { onEdit(send) }
+            } actions: {
+                Button("Copy Link", systemImage: "link") { list.copyLink(send) }
+                Button("Edit Send…", systemImage: "pencil") { onEdit(send) }
+                    .vaultMutationControl()
+                Divider()
+                Button("Delete Send…", systemImage: "trash", role: .destructive) { onDelete(send) }
+                    .vaultMutationControl()
+            }
         }
         if !list.isLoading, list.sends.isEmpty, list.unreadableCount == 0, list.errorMessage == nil || quietErrors {
             // A quiet empty row with the way forward, not a header with nothing under it.
@@ -268,5 +306,112 @@ private struct SidebarSendRow: View {
         .accessibilityLabel("\(send.kind == .file ? "File" : "Text") Send \(send.name)")
         .accessibilityValue(details.joined(separator: ", "))
         .accessibilityHint("Opens the Send to edit it")
+    }
+}
+
+// MARK: - Row actions
+
+/// A sidebar row with its actions behind a trailing "…" button as well as in its context
+/// menu. A context menu alone hides rename, delete and copy from people who never
+/// right-click, and from keyboard (Full Keyboard Access) users. The button stays clear until
+/// the row is hovered, selected or the button has focus, like the section headers' +, so a
+/// long list is not a column of identical symbols. The selected row shows it because a keyboard
+/// user moves the selection with the arrow keys and never hovers. Always in the accessibility
+/// tree under `actionsLabel`, visible or not.
+struct SidebarActionRow<Content: View, Actions: View>: View {
+    let actionsLabel: String
+    /// The row's sidebar tag, compared with the sidebar's selection; nil for rows that are not
+    /// selectable (Sends open on click instead).
+    let selectionTag: SidebarSelection?
+    let content: Content
+    let actions: Actions
+
+    @Environment(\.sidebarSelection) private var sidebarSelection
+    @State private var isHovered = false
+    @FocusState private var menuFocused: Bool
+
+    init(actionsLabel: String, selectionTag: SidebarSelection? = nil,
+         @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) {
+        self.actionsLabel = actionsLabel
+        self.selectionTag = selectionTag
+        self.content = content()
+        self.actions = actions()
+    }
+
+    private var isSelected: Bool { selectionTag != nil && selectionTag == sidebarSelection }
+
+    /// Only then does the button take room: a clear placeholder on every row cut each name
+    /// short by a button's width (design review: "the … crowds the text").
+    private var showsMenu: Bool { isHovered || menuFocused || isSelected }
+
+    var body: some View {
+        HStack(spacing: Spacing.small) {
+            content
+            Spacer(minLength: Spacing.none)
+            if showsMenu {
+                Menu {
+                    actions
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .imageScale(.small)
+                        .foregroundStyle(HierarchicalShapeStyle.secondary)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .controlSize(.small)
+                .fixedSize()
+                .focused($menuFocused)
+                .help("Actions")
+                .accessibilityLabel(actionsLabel)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu { actions }
+        // VoiceOver reaches the same actions on every row, shown button or not.
+        .accessibilityActions { actions }
+    }
+}
+
+extension EnvironmentValues {
+    /// The sidebar's selection, for rows that show more while selected (`SidebarActionRow`).
+    /// Read only by those rows, so a selection change does not redraw the others.
+    @Entry var sidebarSelection: SidebarSelection? = nil
+}
+
+// MARK: - Edit target
+
+/// What File › Rename… and Delete… act on: the folder or collection selected in the sidebar.
+/// Folders follow the vault's write access; collections also need the per-collection rights
+/// (`Organization.canEdit(_:)`, `canDelete(_:)`).
+nonisolated struct SidebarEditTarget: Equatable {
+    enum Kind: Equatable { case folder, collection }
+
+    let kind: Kind
+    let id: String
+    let organizationId: String?
+    let canRename: Bool
+    let canDelete: Bool
+
+    /// "Folder" or "Collection", for the menu titles.
+    var noun: String { kind == .folder ? "Folder" : "Collection" }
+
+    static func resolve(selection: SidebarSelection?, folders: [Folder], organizations: [Organization],
+                        collections: [OrgCollection], readOnly: Bool) -> SidebarEditTarget? {
+        switch selection {
+        case .folder(let id)?:
+            guard folders.contains(where: { $0.id == id }) else { return nil }
+            return SidebarEditTarget(kind: .folder, id: id, organizationId: nil,
+                                     canRename: !readOnly, canDelete: !readOnly)
+        case .collection(let id)?:
+            guard let collection = collections.first(where: { $0.id == id }) else { return nil }
+            let org = organizations.first { $0.id == collection.organizationId }
+            return SidebarEditTarget(kind: .collection, id: id, organizationId: collection.organizationId,
+                                     canRename: !readOnly && org?.canEdit(collection) == true,
+                                     canDelete: !readOnly && org?.canDelete(collection) == true)
+        default:
+            return nil
+        }
     }
 }

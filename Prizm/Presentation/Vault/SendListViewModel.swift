@@ -264,8 +264,15 @@ final class SendEditorModel {
     var isEditing: Bool { if case .edit = mode { true } else { false } }
     var canCreateFiles: Bool { actions.createFile != nil }
     var canDownload: Bool { actions.download != nil && original?.kind == .file }
-    /// Nil when the Send can be edited; otherwise why not (shown instead of the Save button).
-    var editBlockedReason: String? { original?.editBlockedReason }
+    /// The organization policies in force; replaceable in tests.
+    @ObservationIgnored var policies: @MainActor () -> EffectivePolicies = { OrganizationPolicyState.shared.effective }
+
+    /// Nil when the Send can be created or edited; otherwise why not (shown instead of the
+    /// Save button). An organization's "Disable Send" policy blocks both; deleting stays possible.
+    var editBlockedReason: String? {
+        if let refusal = PolicyEvaluator.sendRefusal(policies: policies()) { return refusal }
+        return original?.editBlockedReason
+    }
     var canEditPassword: Bool {
         if case .emails = original?.access { false } else { true }
     }
@@ -355,7 +362,7 @@ final class SendEditorModel {
 
     func submit() {
         attempted = true
-        if let reason = editBlockedReason, isEditing {
+        if let reason = editBlockedReason, isEditing || policies().sendDisabled {
             errorMessage = reason
             announce(reason)
             return

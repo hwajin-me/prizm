@@ -71,6 +71,7 @@ struct ItemDetailView: View {
     @State private var pendingPasswordRestore: String?
 
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.vaultCanArchive) private var canArchive
 
     @ViewBuilder private var offlineEditingNotice: some View {
         if readOnly {
@@ -108,6 +109,7 @@ struct ItemDetailView: View {
             Form {
                 Group {
                     if item.isDeleted { trashBanner(for: item) }
+                    else if item.isArchived { archiveBanner(for: item) }
 
                     // A section header, not a row: the title sits on the page, not in a card.
                     Section { } header: { itemHeader(for: item) }
@@ -330,6 +332,27 @@ struct ItemDetailView: View {
         .background(Color.secondary.opacity(Opacity.trashBanner(contrast)))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(AccessibilityID.Trash.statusBanner)
+    }
+
+    /// Says why the item is missing from All Items, search and AutoFill, with the way back.
+    @ViewBuilder
+    private func archiveBanner(for item: VaultItem) -> some View {
+        HStack(spacing: Spacing.headerGap) {
+            Image(systemName: "archivebox").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("This item is archived. It stays out of search, Watchtower and AutoFill.")
+                .font(Typography.bannerText).foregroundStyle(.secondary)
+            Spacer()
+            if canArchive, !readOnly, let onMenuAction,
+               permissions(for: item).blockedReason(for: .unarchive) == nil {
+                Button("Unarchive") { onMenuAction(.unarchive, item) }
+                    .accessibilityHint("Returns the item to All Items.")
+                    .vaultMutationControl()
+            }
+        }
+        .padding(.vertical, Spacing.headerGap)
+        .background(Color.secondary.opacity(Opacity.trashBanner(contrast)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AccessibilityID.Archive.statusBanner)
     }
 
     // MARK: - Change History

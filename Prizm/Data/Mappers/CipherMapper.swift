@@ -167,7 +167,10 @@ nonisolated final class CipherMapper: Sendable {
             organizationId: raw.organizationId,
             collectionIds:  raw.collectionIds,
             access:         ItemAccess(edit: raw.edit, viewPassword: raw.viewPassword,
-                                       delete: raw.permission("delete"), restore: raw.permission("restore"))
+                                       delete: raw.permission("delete"), restore: raw.permission("restore")),
+            // Unparseable dates count as archived (now) rather than silently un-archiving an item
+            // the server says is archived; the next sync replaces the value.
+            archivedDate:   raw.archivedDate.map { Self.parseDate($0) ?? Date() }
         )
         return (item: item, cipherKey: cipherKey)
     }

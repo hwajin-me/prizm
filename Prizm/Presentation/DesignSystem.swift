@@ -79,6 +79,9 @@ enum Typography {
 //
 // Prefer these over inline CGFloat literals so that layout rhythm
 // stays consistent and tweaks propagate everywhere at once.
+/// Values follow macOS-native density (Apple Passwords, 1Password 8 compact): an earlier pass
+/// used roomier, iOS-like gaps that left little content on a laptop screen. They move together,
+/// so proportions between margins, cards and rows stay as they were.
 enum Spacing {
     static let none: CGFloat = 0
     /// Top and bottom padding of a vault list row; follows List density as well as size.
@@ -91,45 +94,45 @@ enum Spacing {
     static var pickerMinWidth: CGFloat { InterfaceAppearance.points(400) }
     static var pickerMinHeight: CGFloat { InterfaceAppearance.points(380) }
     /// Horizontal margin at the left and right edges of the detail pane.
-    static var pageMargin: CGFloat { InterfaceAppearance.points(20) }
+    static var pageMargin: CGFloat { InterfaceAppearance.points(16) }
     /// Top padding above the item title / page header.
-    static var pageTop: CGFloat { InterfaceAppearance.points(28) }
+    static var pageTop: CGFloat { InterfaceAppearance.points(20) }
     /// Bottom padding below the item title before the first section card.
-    static var pageHeaderBottom: CGFloat { InterfaceAppearance.points(12) }
+    static var pageHeaderBottom: CGFloat { InterfaceAppearance.points(8) }
     /// Vertical padding above a section card (between cards or from the top).
-    static var cardTop: CGFloat { InterfaceAppearance.points(12) }
-    /// Vertical padding below a section card. 12, was 18: with `cardTop` the gap between two
-    /// cards read as a break between unrelated pages (design review, detail pane).
-    static var cardBottom: CGFloat { InterfaceAppearance.points(12) }
+    static var cardTop: CGFloat { InterfaceAppearance.points(8) }
+    /// Vertical padding below a section card. Equal to `cardTop`, so two cards read as one page
+    /// rather than separate pages (design review, detail pane).
+    static var cardBottom: CGFloat { InterfaceAppearance.points(8) }
     /// Gap between a section header label and the card below it.
-    static var headerGap: CGFloat { InterfaceAppearance.points(8) }
+    static var headerGap: CGFloat { InterfaceAppearance.points(6) }
     /// Vertical padding inside a field row (top and bottom).
-    static var rowVertical: CGFloat { InterfaceAppearance.points(9) }
+    static var rowVertical: CGFloat { InterfaceAppearance.points(6) }
     /// Extra vertical padding for a row of a grouped Form. The Form already insets its rows, so
     /// `rowVertical` there would count twice.
     static var formRowVertical: CGFloat { InterfaceAppearance.points(1) }
     /// Horizontal padding inside a field row (left and right).
-    static var rowHorizontal: CGFloat { InterfaceAppearance.points(12) }
+    static var rowHorizontal: CGFloat { InterfaceAppearance.points(10) }
     /// Uniform padding inside the item metadata footer (created / updated dates).
-    static var footerPadding: CGFloat { InterfaceAppearance.points(12) }
+    static var footerPadding: CGFloat { InterfaceAppearance.points(10) }
     /// Horizontal padding inside status banners (sync error, trash banner).
-    static var bannerHorizontal: CGFloat { InterfaceAppearance.points(12) }
+    static var bannerHorizontal: CGFloat { InterfaceAppearance.points(10) }
     /// Horizontal padding for sidebar footer elements (e.g. sync status label).
     /// Matches the visual inset of sidebar section headers.
     static var sidebarHorizontal: CGFloat { InterfaceAppearance.points(20) }
     /// Bottom padding for the sidebar sync status label — slightly more than `rowVertical`
     /// to give the footer visual breathing room above the window edge.
-    static var sidebarStatusBottom: CGFloat { InterfaceAppearance.points(14) }
+    static var sidebarStatusBottom: CGFloat { InterfaceAppearance.points(10) }
     /// Space between an item icon and its text in the native list row.
-    static var itemRowGap: CGFloat { InterfaceAppearance.points(10) }
+    static var itemRowGap: CGFloat { InterfaceAppearance.points(8) }
     /// Favicon/type symbol dimension in the item list.
-    static var itemRowIconSize: CGFloat { InterfaceAppearance.points(26) }
+    static var itemRowIconSize: CGFloat { InterfaceAppearance.points(24) }
     /// Vertical gap between title and subtitle in an item row.
-    static var itemRowTextGap: CGFloat { InterfaceAppearance.points(3) }
+    static var itemRowTextGap: CGFloat { InterfaceAppearance.points(2) }
     /// Minimum space between an account name and its one-time code in the Codes list.
     static var codeNameGap: CGFloat { InterfaceAppearance.points(16) }
     /// Vertical padding inside status banners.
-    static var bannerVertical: CGFloat { InterfaceAppearance.points(8) }
+    static var bannerVertical: CGFloat { InterfaceAppearance.points(6) }
     /// Gap between wrapped tags (type, folder, collection) under the item title.
     nonisolated static var tagGap: CGFloat { InterfaceAppearance.points(6) }
     /// Inner padding for read-only display fields (e.g. the email chip on UnlockView).
@@ -141,15 +144,15 @@ enum Spacing {
     /// Corner radius for inline badge labels.
     static var badgeCornerRadius: CGFloat { InterfaceAppearance.points(4) }
     /// Horizontal padding on full-screen auth/sync flows (Login, TOTP, Unlock, SyncProgress).
-    static var screenHorizontal: CGFloat { InterfaceAppearance.points(40) }
+    static var screenHorizontal: CGFloat { InterfaceAppearance.points(32) }
     /// Width shared by the centered Login and Unlock cards, including their inner padding.
     static var authCardWidth: CGFloat { InterfaceAppearance.points(440) }
     /// Breathing room around the fields in centered authentication cards.
-    static var authCardPadding: CGFloat { InterfaceAppearance.points(40) }
+    static var authCardPadding: CGFloat { InterfaceAppearance.points(32) }
     /// Native-glass outline and opaque accessibility fallback use the same shape.
     static var authCardCornerRadius: CGFloat { InterfaceAppearance.points(28) }
     /// Vertical rhythm between authentication header, fields, errors, and actions.
-    static var authCardGap: CGFloat { InterfaceAppearance.points(24) }
+    static var authCardGap: CGFloat { InterfaceAppearance.points(20) }
     /// Compact spacing inside an authentication header or loading indicator.
     static var authHeaderGap: CGFloat { InterfaceAppearance.points(6) }
     /// Width of the unlock password field and progress indicator.
@@ -265,7 +268,7 @@ enum ControlMetrics {
     static var progressWindowMinWidth: CGFloat { InterfaceAppearance.points(480) }
     static var progressWindowMinHeight: CGFloat { InterfaceAppearance.points(320) }
     /// Item list rows hold a 26 pt icon plus two text lines.
-    static var listRowMinHeight: CGFloat { InterfaceAppearance.listPoints(52) }
+    static var listRowMinHeight: CGFloat { InterfaceAppearance.listPoints(44) }
     /// Middle column. Codes rows carry name, code and countdown on one line, so they need more.
     static var listColumnMin: CGFloat { InterfaceAppearance.points(220) }
     static var listColumnIdeal: CGFloat { InterfaceAppearance.points(280) }
@@ -297,8 +300,8 @@ enum ControlMetrics {
     static var shortFieldWidth: CGFloat { InterfaceAppearance.points(60) }
     /// Count fields (e.g. a Send's access limit): wide enough for "1,000,000" at body size.
     static var countFieldWidth: CGFloat { InterfaceAppearance.points(96) }
-    /// Monogram tile corner radius, proportional to the 26 pt list icon.
-    static var monogramCornerRadius: CGFloat { InterfaceAppearance.points(6) }
+    /// Monogram tile corner radius, proportional to the 24 pt list icon (as 6 was to 26).
+    static var monogramCornerRadius: CGFloat { InterfaceAppearance.points(5.5) }
 }
 
 /// Secondary text that stays readable: labels above values and footer dates in detail cards.

@@ -3,13 +3,14 @@ import AppKit
 import Foundation
 import os.log
 
-/// Drives "Check for Updates…": check, download and verify, then hand the verified app to
-/// the user. Prizm is sandboxed and never replaces its running bundle, so the last step is
-/// always the user's: quit Prizm and move the new copy into Applications. Homebrew installs
-/// are pointed at `brew` instead, so Homebrew's record of the installed version stays right.
+/// Drives "Check for Updates…": check, download and verify, then install and relaunch.
+/// Installing in place needs write access to the folder holding Prizm, which the App Sandbox
+/// grants only through an open panel; without it the verified copy is saved where the user
+/// chooses and moved by hand. Homebrew installs are pointed at `brew` instead, so Homebrew's
+/// record of the installed version stays right.
 ///
-/// AppKit is imported only for the pasteboard (via `AppPasteboard`); SwiftUI has no API to
-/// write to it on macOS.
+/// AppKit is imported for the pasteboard (via `AppPasteboard`), the folder-access open panel
+/// and quitting for the relaunch; SwiftUI has no API for any of them on macOS.
 @MainActor
 final class SoftwareUpdateViewModel: ObservableObject {
 
@@ -24,15 +25,31 @@ final class SoftwareUpdateViewModel: ObservableObject {
         case ready(AvailableUpdate, app: URL)
         /// Saved where the user chose; revealed in Finder.
         case saved(URL)
+        /// Installed in place of the running app; shown only if the relaunch did not happen.
+        case installed(AvailableUpdate, URL)
         case failed(String)
     }
 
+    /// Time of the last successful check.
     static let lastCheckKey = "prizm.lastUpdateCheck"
+    static let lastFailedCheckKey = "prizm.lastUpdateCheckFailure"
+    static let failedChecksKey = "prizm.updateCheckFailures"
+    static let retryAfterKey = "prizm.updateCheckRetryAfter"
+    static let includePrereleasesKey = "prizm.updateIncludePrereleases"
 
     @Published private(set) var state: State = .idle
     @Published private(set) var isSaving = false
+    @Published private(set) var isInstalling = false
     /// Why the last save failed; the verified download is kept for another try.
     @Published private(set) var saveError: String?
+    /// Why installing in place failed; saving remains the way to finish.
+    @Published private(set) var installError: String?
+    /// Downloaded fraction while downloading, when the size is known.
+    @Published private(set) var downloadProgress: Double?
+    /// Offer pre-releases too. Off by default; stored on this Mac only.
+    @Published var includePrereleases: Bool {
+        didSet { defaults.set(includePrereleases, forKey: Self.includePrereleasesKey) }
+    }
     let currentVersion: SemanticVersion
 
     /// Unsigned or ad-hoc builds can check and link to the release page, not download.
@@ -51,6 +68,22 @@ final class SoftwareUpdateViewModel: ObservableObject {
     /// App layer: a save panel in a user-approved location (sandbox), and Finder reveal.
     var chooseDestination: ((String) -> URL?)?
     var reveal: ((URL) -> Void)?
+    /// Asks the user to grant the folder holding Prizm; returns the chosen folder.
+    /// Defaults to `askForFolderAccess`; tests replace it.
+    var requestFolderAccess: ((URL) -> URL?)?
+    /// Quits after the relaunch helper is waiting. Defaults to quitting the app; tests replace it.
+    var terminate: () -> Void
+
+    /// Signed builds not installed by Homebrew can replace themselves.
+    var canInstallInPlace: Bool { canDownload && installationSource != .homebrew }
+
+    /// When the next automatic check may run (daily, backing off after failures).
+    var schedule: UpdateCheckSchedule {
+        UpdateCheckSchedule(lastSuccess: lastChecked,
+                            lastFailure: defaults.object(forKey: Self.lastFailedCheckKey) as? Date,
+                            consecutiveFailures: defaults.integer(forKey: Self.failedChecksKey),
+                            retryAfter: defaults.object(forKey: Self.retryAfterKey) as? Date)
+    }
 
     /// Set after the Homebrew command was copied, for the button's confirmation.
     @Published private(set) var copiedHomebrewCommand = false
@@ -81,6 +114,42 @@ final class SoftwareUpdateViewModel: ObservableObject {
         self.currentVersion = currentVersion
         self.defaults = defaults
         self.now = now
+        self.includePrereleases = defaults.bool(forKey: Self.includePrereleasesKey)
+        // Formed here, on the main actor, like the App layer's panel closures.
+        self.requestFolderAccess = { Self.askForFolderAccess($0) }
+        self.terminate = { NSApplication.shared.terminate(nil) }
+    }
+
+    /// The sandbox lets Prizm write only where the user pointed it, so replacing itself needs
+    /// the folder that contains it chosen in an open panel.
+    static func askForFolderAccess(_ folder: URL) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = "Allow Prizm to Update Itself"
+        panel.message = "Choose the folder that contains Prizm, then click Allow. Prizm replaces only its own app there; the previous version goes to the Trash."
+        panel.prompt = "Allow"
+        panel.directoryURL = folder
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        NSApp.activate()
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func store(_ schedule: UpdateCheckSchedule) {
+        func set(_ value: Any?, _ key: String) {
+            if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+        set(schedule.lastSuccess, Self.lastCheckKey)
+        set(schedule.lastFailure, Self.lastFailedCheckKey)
+        set(schedule.consecutiveFailures == 0 ? nil : schedule.consecutiveFailures, Self.failedChecksKey)
+        set(schedule.retryAfter, Self.retryAfterKey)
+    }
+
+    /// The rate-limit deadline an error carries, if any.
+    static func retryDeadline(of error: Error) -> Date? {
+        if case .rateLimited(let until)? = error as? UpdateError { return until }
+        return nil
     }
 
     /// Not a secret, so it goes to the shared pasteboard directly rather than through
@@ -107,14 +176,14 @@ final class SoftwareUpdateViewModel: ObservableObject {
 
     /// The running app's `CFBundleShortVersionString`, or 0.0.0 when unreadable.
     static func runningVersion(_ bundle: Bundle = .main) -> SemanticVersion {
-        (bundle.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap(SemanticVersion.init)
+        (bundle.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap { SemanticVersion($0) }
             ?? SemanticVersion(major: 0, minor: 0, patch: 0)
     }
 
     private var isBusy: Bool {
         switch state {
         case .checking, .downloading: true
-        default: false
+        default: isInstalling
         }
     }
 
@@ -125,9 +194,10 @@ final class SoftwareUpdateViewModel: ObservableObject {
     }
 
     /// Daily background check; silent unless it finds a release. Never interrupts a
-    /// download or a verified update waiting to be saved.
+    /// download or a verified update waiting to be saved. After failures it backs off
+    /// (1 h, 2 h, … 24 h) and it never runs before a rate-limit deadline.
     func checkIfDue(enabled: Bool) {
-        guard enabled, task == nil, SoftwareUpdatePolicy.isDue(lastCheck: lastChecked, now: now()) else { return }
+        guard enabled, task == nil, schedule.isDue(now: now()) else { return }
         switch state {
         case .idle, .upToDate, .noReleasePublished, .failed: check(userInitiated: false)
         default: return
@@ -144,12 +214,15 @@ final class SoftwareUpdateViewModel: ObservableObject {
         let id = startTask()
         if userInitiated { state = .checking }
         let current = currentVersion
+        let includePrereleases = includePrereleases
         task = Task { [service] in
             defer { finish(id) }
             do {
-                let result = try await service.check(current: current)
+                let result = try await service.check(current: current, includePrereleases: includePrereleases)
                 guard isCurrent(id) else { return }
-                defaults.set(now(), forKey: Self.lastCheckKey)
+                var schedule = self.schedule
+                schedule.recordSuccess(at: now())
+                store(schedule)
                 switch result {
                 case .upToDate: if userInitiated { state = .upToDate }
                 case .noReleasePublished: if userInitiated { state = .noReleasePublished }
@@ -159,6 +232,10 @@ final class SoftwareUpdateViewModel: ObservableObject {
                 // Superseded or cancelled: whoever replaced this task owns the state.
                 guard isCurrent(id), !(error is CancellationError) else { return }
                 logger.error("Update check failed: \(error.localizedDescription, privacy: .public)")
+                // Recorded for manual checks too, so the background schedule backs off.
+                var schedule = self.schedule
+                schedule.recordFailure(at: now(), retryAfter: Self.retryDeadline(of: error))
+                store(schedule)
                 if userInitiated { state = .failed(error.localizedDescription) }
             }
         }
@@ -168,11 +245,19 @@ final class SoftwareUpdateViewModel: ObservableObject {
         guard case .available(let update) = state, canDownload else { return }
         let id = startTask()
         state = .downloading(update)
+        downloadProgress = nil
         let current = currentVersion
+        // Called on URLSession's queue; hops to the main actor and ignores superseded tasks.
+        let progress: @Sendable (Double) -> Void = { [weak self] fraction in
+            Task { @MainActor in
+                guard let self, self.taskID == id else { return }
+                self.downloadProgress = fraction
+            }
+        }
         task = Task { [service] in
             defer { finish(id) }
             do {
-                let app = try await service.prepare(update, current: current)
+                let app = try await service.prepare(update, current: current, progress: progress)
                 guard isCurrent(id) else {
                     // Nobody will save it: the prepared copy must not outlive this task.
                     discard(app)
@@ -229,6 +314,51 @@ final class SoftwareUpdateViewModel: ObservableObject {
         }
     }
 
+    /// Replaces the running app with the verified download and relaunches it. When the sandbox
+    /// refuses the folder, asks once for access to it; if that is declined or still refused,
+    /// the error is shown and "Save New Version…" remains the way to finish.
+    func installAndRelaunch() {
+        guard case .ready(let update, let app) = state, !isSaving, !isInstalling, canInstallInPlace else { return }
+        let current = currentVersion
+        // Set first: `startTask` keeps the prepared download only while an install is running.
+        isInstalling = true
+        let id = startTask()
+        task = Task { [service] in
+            defer { finish(id) }
+            do {
+                let installed: URL
+                do {
+                    // Copying and verifying a bundle is file I/O; keep it off the main actor.
+                    installed = try await Task.detached { try service.install(app, current: current) }.value
+                } catch UpdateError.installLocationNotWritable {
+                    let folder = runningApp.deletingLastPathComponent()
+                    guard isCurrent(id), let granted = requestFolderAccess?(folder),
+                          granted.standardizedFileURL.resolvingSymlinksInPath().path
+                            == folder.standardizedFileURL.resolvingSymlinksInPath().path else {
+                        throw UpdateError.installLocationNotWritable
+                    }
+                    installed = try await Task.detached { try service.install(app, current: current) }.value
+                }
+                // `install` removed the temporary folder.
+                if preparedApp == app { preparedApp = nil }
+                isInstalling = false
+                state = .installed(update, installed)
+                do {
+                    try service.relaunch(installed)
+                    terminate()
+                } catch {
+                    logger.error("Relaunching after the update failed: \(error.localizedDescription, privacy: .public)")
+                    installError = error.localizedDescription
+                }
+            } catch {
+                isInstalling = false
+                logger.error("Installing the update failed: \(error.localizedDescription, privacy: .public)")
+                guard isCurrent(id) else { return }
+                installError = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - Task ownership
 
     /// Cancels the running task, releases a prepared download that will no longer be
@@ -238,7 +368,8 @@ final class SoftwareUpdateViewModel: ObservableObject {
         task = nil
         taskID += 1
         saveError = nil
-        if !isSaving, let preparedApp {
+        installError = nil
+        if !isSaving, !isInstalling, let preparedApp {
             self.preparedApp = nil
             discard(preparedApp)
         }

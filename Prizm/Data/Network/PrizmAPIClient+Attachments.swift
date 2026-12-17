@@ -9,7 +9,7 @@ extension PrizmAPIClientImpl {
     func createAttachmentMetadata(cipherId: String, body: AttachmentMetadataRequest) async throws -> AttachmentMetadataResponse {
         try requireTrustedCipher(cipherId)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment/v2")
+        let url = apiRoot(base).appendingPathComponent("ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment/v2")
         var request = baseRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -26,7 +26,7 @@ extension PrizmAPIClientImpl {
                                          progress: (@Sendable (Double) -> Void)?) async throws {
         try requireTrustedCipher(cipherId)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment").appendingPathComponent(attachmentId)
+        let url = apiRoot(base).appendingPathComponent("ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment").appendingPathComponent(attachmentId)
         try await uploadMultipart(to: url, fileName: "attachment", blob: encryptedBlob, progress: progress)
     }
 
@@ -53,7 +53,7 @@ extension PrizmAPIClientImpl {
 
     func fetchAttachmentDownloadURL(cipherId: String, attachmentId: String) async throws -> AttachmentDownloadResponse {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment").appendingPathComponent(attachmentId)
+        let url = apiRoot(base).appendingPathComponent("ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment").appendingPathComponent(attachmentId)
         var request = baseRequest(url: url)
         request.httpMethod = "GET"
         authorize(&request)
@@ -65,7 +65,7 @@ extension PrizmAPIClientImpl {
     func deleteAttachment(cipherId: String, attachmentId: String) async throws {
         try requireTrustedCipher(cipherId)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment").appendingPathComponent(attachmentId)
+        let url = apiRoot(base).appendingPathComponent("ciphers").appendingPathComponent(cipherId).appendingPathComponent("attachment").appendingPathComponent(attachmentId)
         var request = baseRequest(url: url)
         request.httpMethod = "DELETE"
         authorize(&request)
@@ -135,7 +135,7 @@ extension PrizmAPIClientImpl {
                                          progress: (@Sendable (Double) -> Void)?) async throws {
         try requireTrustedCipher(cipherId)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers").appendingPathComponent(cipherId)
+        let url = apiRoot(base).appendingPathComponent("ciphers").appendingPathComponent(cipherId)
             .appendingPathComponent("attachment").appendingPathComponent(attachmentId)
         try await uploadMultipart(to: url, fileName: "attachment", fileURL: encryptedFileURL, progress: progress)
     }
@@ -158,7 +158,7 @@ extension PrizmAPIClientImpl {
     func uploadSendFile(sendId: String, fileId: String, encryptedFileName: String,
                         encryptedFileURL: URL, progress: (@Sendable (Double) -> Void)?) async throws {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/sends").appendingPathComponent(sendId)
+        let url = apiRoot(base).appendingPathComponent("sends").appendingPathComponent(sendId)
             .appendingPathComponent("file").appendingPathComponent(fileId)
         try await uploadMultipart(to: url, fileName: encryptedFileName, fileURL: encryptedFileURL, progress: progress)
     }

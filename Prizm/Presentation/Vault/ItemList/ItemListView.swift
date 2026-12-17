@@ -185,9 +185,13 @@ struct ItemListView: View {
                     ForEach(section.rows) { row in
                         ItemRowView(row: row, faviconLoader: faviconLoader, searchQuery: searchQuery)
                             .tag(row.id)
-                            // Dragging a selected row carries the whole selection to a folder.
-                            .draggable(selection.contains(row.id) && selection.count > 1
-                                       ? selection.sorted().joined(separator: "\n") : row.id)
+                            // Dragging a selected row carries the whole selection to a folder;
+                            // dropped in another app, a single row is its website.
+                            .onDrag {
+                                let many = selection.contains(row.id) && selection.count > 1
+                                return ItemDragPolicy.provider(itemIDs: many ? selection.sorted() : [row.id],
+                                                               website: many ? nil : ItemDragPolicy.websiteURL(for: row.item))
+                            }
                             .listRowSeparator(.hidden)
                             .accessibilityIdentifier(AccessibilityID.ItemList.row(row.id))
                     }

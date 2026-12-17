@@ -109,6 +109,8 @@ final class MockVaultRepository: VaultRepository {
             return populatedItems.filter { $0.folderId == folderId }
         case .trash:
             return populatedItems.filter(\.isDeleted)
+        case .archive:
+            return populatedItems.filter { $0.isArchived && !$0.isDeleted }
         case .verificationCodes:
             return populatedItems.filter { item in
                 guard !item.isDeleted, case .login(let l) = item.content, let t = l.totp else { return false }
@@ -212,6 +214,22 @@ final class MockVaultRepository: VaultRepository {
         lastRestoredId = id
         if let error = stubbedRestoreError { throw error }
     }
+
+    // MARK: - Archive stubbing
+
+    var stubbedArchiveError: Error?
+    var archiveSupported = true
+    private(set) var archiveCalls: [(archived: Bool, id: String)] = []
+
+    func setArchived(_ archived: Bool, id: String) async throws {
+        archiveCalls.append((archived, id))
+        if let error = stubbedArchiveError { throw error }
+        if let index = populatedItems.firstIndex(where: { $0.id == id }) {
+            populatedItems[index] = populatedItems[index].with(archivedDate: .some(archived ? Date() : nil))
+        }
+    }
+
+    func isArchiveSupported() async -> Bool { archiveSupported }
 
     // MARK: - updateAttachments stubbing
 

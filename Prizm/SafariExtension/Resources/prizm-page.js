@@ -1,13 +1,14 @@
 /* Prizm's only page script (Safari App Extension content script, every frame).
-   It decides nothing and does nothing until the extension asks. It never sends a message on
-   its own, keeps no value, adds nothing to the page and defines no global: it lives in
+   It decides nothing and does nothing until the extension asks, with one exception: the
+   inline menu (see "Inline menu"), which asks Prizm on its own when the user focuses a field
+   and adds Prizm's icon in a closed shadow root. It keeps no value and defines no global: it lives in
    Safari's isolated script world, inside this closure. All analysis is Swift
    (SafariPageAnalysis); this file only reports facts and applies a plan to exactly the
    elements a snapshot named, after rechecking them. Contract: SafariPageSnapshot.swift. */
 (() => {
     'use strict';
     if (typeof safari === 'undefined' || !safari.self || !safari.extension) return;
-    const LIMIT = {fields: 300, controls: 300, frames: 50, options: 300, totalOptions: 3000, text: 512, page: 4000, nodes: 30000, texts: 30000, near: 120};
+    const LIMIT = {fields: 300, controls: 300, frames: 50, options: 300, totalOptions: 3000, text: 512, page: 4000, nodes: 30000, near: 120};
     const isTop = window === window.top;
     let token = null;
     let sequence = 0;
@@ -163,90 +164,328 @@
 
     const HEADING = /^H[1-6]$/;
 
-    /* The one pass over the document: form controls, buttons, frames, labels, and for every
-       field the nearest heading and the last texts before it. In document order, descending
-       into open shadow roots in place; closed ones stay private to the page by design.
-       Structure only: it reads no style and no layout. Bounded. */
-    function scan() {
-        const found = {fields: [], controls: [], frames: [], alerts: [], labels: [], buttons: [], roots: [], hosts: [], truncated: false};
-        let budget = LIMIT.nodes, texts = LIMIT.texts, heading = '', near = [], last = null;
-        (function each(root, depth) {
-            found.roots.push(root);
-            let node = root.firstChild;
-            while (node) {
-                let enter = true;
-                if (node.nodeType === 3) {
-                    if (texts > 0 && /\S/.test(node.data)) {
-                        texts--;
-                        const value = text(node.data.slice(-LIMIT.near * 2)).slice(-LIMIT.near);
-                        near.push({parent: node.parentNode, value});
-                        if (near.length > 3) near.shift();
-                        if (last && !last.after) last.after = value.slice(0, 20);
-                    }
-                } else if (node.nodeType === 1) {
-                    if (--budget < 0) { found.truncated = true; return; }
-                    const tag = node.tagName;
-                    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
-                        const type = node.type;
-                        if (type !== 'hidden') {
-                            last = {el: node, near, heading, after: ''};
-                            found.fields.push(last);
-                            near = [];
-                        }
-                        if (tag === 'INPUT' && (type === 'submit' || type === 'button' || type === 'image')) {
-                            found.controls.push(node);
-                            if (type === 'submit') found.buttons.push({el: node, fields: found.fields.length});
-                        }
-                        enter = false;   // Options and default values are not page text.
-                    } else if (tag === 'IFRAME') {
-                        found.frames.push(node);
-                        enter = false;
-                    } else if (tag === 'BUTTON' || (tag === 'A' && node.hasAttribute('href'))) {
-                        found.controls.push(node);
-                        if (tag === 'BUTTON' && node.type === 'submit') found.buttons.push({el: node, fields: found.fields.length});
-                        enter = false;   // "Show" or "Forgot password?" names no field.
-                    } else if (QUIET.has(tag)) {
-                        enter = false;
-                    } else {
-                        if (tag === 'LABEL') found.labels.push(node);
-                        const role = node.getAttribute('role');
-                        if (HEADING.test(tag) || tag === 'LEGEND' || role === 'heading') heading = plain(node, LIMIT.near);
-                        else if (role === 'button' || role === 'link') found.controls.push(node);
-                        if (found.alerts.length < 10 && (role === 'alert' || node.getAttribute('aria-live') === 'assertive')) found.alerts.push(node);
-                    }
-                    if (node.shadowRoot && depth < 8) each(node.shadowRoot, depth + 1);
-                    else if (tag.includes('-') && found.hosts.length < 500) found.hosts.push(node);
-                    if (found.truncated) return;
-                }
-                if (enter && node.firstChild) { node = node.firstChild; continue; }
-                while (!node.nextSibling) {
-                    node = node.parentNode;
-                    if (!node || node === root) return;
-                }
-                node = node.nextSibling;
-            }
-        })(document, 0);
-        return found;
+    /* How the page is read: control-first, never by walking every node and text of the page.
+       1. Per tree (the document and each open shadow root, depth ≤ 8; closed ones stay private
+          to the page by design) one native querySelectorAll finds the elements that matter:
+          controls, frames, labels, headings and ARIA roles. Shadow hosts cannot be selected,
+          so each element is asked `shadowRoot` once, at the first reading only.
+       2. The trees are merged into the one order the old full walk used: a host, then its
+          shadow tree, then its own children. Everything the old walk did not enter (controls,
+          frames, links, buttons, script, svg …) is not entered here either.
+       3. Text is read only around fields: the last three texts before each field (back to the
+          previous field) and the first after it, walking the same order locally. Recognition
+          therefore sees exactly the facts the full walk produced (checked against it on random
+          trees with shadow roots and mutations), and on a page larger than the old walk's
+          budget it still finds every field.
+       Structure only: no style and no layout is read. Bounded by LIMIT.nodes elements for the
+       host check (past it the snapshot says `truncated`) and LIMIT.nodes nodes for the text
+       walks (past it a field has less label text; it is still found). */
+    const SELECTOR = 'input,select,textarea,iframe,button,a[href],label,h1,h2,h3,h4,h5,h6,legend,[role],[aria-live]';
+    // Elements whose children the reading skips: options, default values, "Show"/"Forgot
+    // password?" texts, frames and non-text content name no field.
+    const CLOSED = 'input,select,textarea,iframe,button,a[href],script,style,noscript,template,svg';
+    const reached = el => !(el.parentElement && el.parentElement.closest(CLOSED));
+    // Elements whose content no reading uses at all: not walked, and left out of heading and
+    // label text (`plain`). A link's or frame's text is not walked but can be part of a heading.
+    const SILENT = 'script,style,noscript,template,select,textarea,button,svg';
+    const entered = el => {
+        const tag = el.tagName;
+        return !(tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'IFRAME' || tag === 'BUTTON'
+                 || (tag === 'A' && el.hasAttribute('href')) || QUIET.has(tag));
+    };
+    const FOLLOWING = 4;   // Node.DOCUMENT_POSITION_FOLLOWING
+    const inTreeOrder = (a, b) => a === b ? 0 : (a.compareDocumentPosition(b) & FOLLOWING ? -1 : 1);
+
+    /* Per tree, kept between snapshots: its selected elements (`nodes`), the hosts whose shadow
+       trees are read, custom elements that may attach a shadow root later (`waiting`), and
+       whether it must be selected again. */
+    const trees = new Map();
+    let composed = new Set();   // The trees of the current order.
+    let order = null;           // Selected elements of every tree, in reading order.
+    let found = null;           // The last result, valid until the DOM it was read from changes.
+
+    function addHost(tree, el) {
+        if (el.shadowRoot) { if (tree.depth < 8 && reached(el)) tree.hosts.push(el); }
+        else if (tree.waiting.size < 500 && el.localName.includes('-')) tree.waiting.add(el);
     }
 
-    /* The pass is kept for the next snapshot while the document's structure stays the same, so
-       reading a page again costs only the live facts of its fields. The observer exists only
-       after the extension asked once, runs nothing but this, and ends at the first change. */
-    let kept = null;
-    let observer = null;
-    function structure() {
-        const current = kept && observer && !observer.takeRecords().length && kept.fields.length && !kept.truncated
-            && !kept.hosts.some(host => host.shadowRoot);
-        if (current) return kept;
-        if (observer) observer.disconnect();
-        const found = scan();
-        kept = found;
-        const watching = new MutationObserver(() => { watching.disconnect(); if (kept === found) kept = null; });
-        for (const root of found.roots) {
-            watching.observe(root, {childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['for', 'id', 'type', 'role', 'href']});
+    function discover(root, depth, budget) {
+        const tree = {depth, nodes: [], hosts: [], waiting: new Set(), dirty: true, cut: false};
+        trees.set(root, tree);
+        for (const el of root.querySelectorAll('*')) {
+            if (--budget.left < 0) { tree.cut = true; break; }
+            addHost(tree, el);
         }
-        observer = watching;
-        return found;
+        watch(root);
+        return tree;
+    }
+
+    function tree(root, depth, budget) {
+        let known = trees.get(root);
+        // A host moved to another depth: which of its hosts are read depends on the depth.
+        if (known && known.depth !== depth) { trees.delete(root); known = null; }
+        known = known || discover(root, depth, budget);
+        if (known.dirty) {
+            known.nodes = Array.from(root.querySelectorAll(SELECTOR)).filter(reached);
+            known.hosts = known.hosts.filter((h, i, all) => all.indexOf(h) === i && h.isConnected && h.getRootNode() === root
+                                             && h.shadowRoot && reached(h)).sort(inTreeOrder);
+            for (const w of known.waiting) if (!w.isConnected || w.getRootNode() !== root || w.shadowRoot) known.waiting.delete(w);
+            known.dirty = false;
+        }
+        return known;
+    }
+
+    /* One tree's elements in reading order, each read shadow tree right after its host. */
+    function compose(root, depth, out, budget) {
+        const current = tree(root, depth, budget);
+        composed.add(root);
+        const hosts = current.hosts;
+        const shadow = host => compose(host.shadowRoot, depth + 1, out, budget);
+        let h = 0;
+        for (const el of current.nodes) {
+            while (h < hosts.length && hosts[h] !== el && (hosts[h].compareDocumentPosition(el) & FOLLOWING)) shadow(hosts[h++]);
+            out.push(el);
+            if (h < hosts.length && hosts[h] === el) shadow(hosts[h++]);
+        }
+        while (h < hosts.length) shadow(hosts[h++]);
+        return out;
+    }
+
+    /* The same decisions, in the same order, as the full walk made on each element. */
+    function classify(nodes) {
+        const result = {fields: [], controls: [], frames: [], alerts: [], labels: [], buttons: [], truncated: false};
+        let heading = '';
+        for (const node of nodes) {
+            const tag = node.tagName;
+            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+                const type = node.type;
+                if (type !== 'hidden') result.fields.push({el: node, near: [], heading, after: ''});
+                if (tag === 'INPUT' && (type === 'submit' || type === 'button' || type === 'image')) {
+                    result.controls.push(node);
+                    if (type === 'submit') result.buttons.push({el: node, fields: result.fields.length});
+                }
+            } else if (tag === 'IFRAME') {
+                result.frames.push(node);
+            } else if (tag === 'BUTTON' || (tag === 'A' && node.hasAttribute('href'))) {
+                result.controls.push(node);
+                if (tag === 'BUTTON' && node.type === 'submit') result.buttons.push({el: node, fields: result.fields.length});
+            } else if (!QUIET.has(tag)) {
+                if (tag === 'LABEL') result.labels.push(node);
+                const role = node.getAttribute('role');
+                if (HEADING.test(tag) || tag === 'LEGEND' || role === 'heading') heading = plain(node, LIMIT.near);
+                else if (role === 'button' || role === 'link') result.controls.push(node);
+                if (result.alerts.length < 10 && (role === 'alert' || node.getAttribute('aria-live') === 'assertive')) result.alerts.push(node);
+            }
+        }
+        return result;
+    }
+
+    /* Reading order, one node at a time, for the walks around a field. A host comes before its
+       (read) shadow tree, and the shadow tree before the host's own children. */
+    const shadowOf = el => { const s = el.shadowRoot; return s && composed.has(s) ? s : null; };
+    function lastIn(node) {
+        for (;;) {
+            if (node.nodeType !== 1) return node;
+            if (entered(node) && node.lastChild) { node = node.lastChild; continue; }
+            const s = shadowOf(node);
+            if (s && s.lastChild) { node = s.lastChild; continue; }
+            return node;
+        }
+    }
+    function previous(node) {
+        if (node.previousSibling) return lastIn(node.previousSibling);
+        const parent = node.parentNode;
+        if (!parent || parent.nodeType === 9) return null;
+        if (parent.nodeType === 11) return parent.host || null;
+        const s = shadowOf(parent);
+        return s && s.lastChild ? lastIn(s.lastChild) : parent;
+    }
+    function next(node) {
+        if (node.nodeType === 1) {
+            const s = shadowOf(node);
+            if (s && s.firstChild) return s.firstChild;
+            if (entered(node) && node.firstChild) return node.firstChild;
+        }
+        for (;;) {
+            if (node.nextSibling) return node.nextSibling;
+            const parent = node.parentNode;
+            if (!parent || parent.nodeType === 9) return null;
+            if (parent.nodeType === 11) {
+                const host = parent.host;
+                if (!host) return null;
+                if (entered(host) && host.firstChild) return host.firstChild;
+                node = host;
+                continue;
+            }
+            node = parent;
+        }
+    }
+    const nearText = node => text(node.data.slice(-LIMIT.near * 2)).slice(-LIMIT.near);
+
+    /* For every field: the last three texts since the previous field, nearest last, and the
+       first text before the next field. Only these nodes are visited. */
+    /* Every field is already found when this runs, so running out of budget here only means
+       less label text, never a missed field: it does not mark the reading truncated. Each walk
+       is also capped per field, so one huge gap between two fields can't starve the rest. */
+    function context(result) {
+        const budget = {left: LIMIT.nodes};
+        const perWalk = 2000;
+        const fields = result.fields.slice(0, LIMIT.fields + 1);
+        fields.forEach((entry, i) => {
+            const stop = i > 0 ? fields[i - 1].el : null;
+            const near = [];
+            let walk = perWalk;
+            for (let node = previous(entry.el); node && node !== stop; node = previous(node)) {
+                if (--budget.left < 0 || --walk < 0) break;
+                if (node.nodeType === 3 && /\S/.test(node.data)) {
+                    near.unshift({parent: node.parentNode, value: nearText(node)});
+                    if (near.length === 3) break;
+                }
+            }
+            entry.near = near;
+            const end = i + 1 < result.fields.length ? result.fields[i + 1].el : null;
+            walk = perWalk;
+            for (let node = next(entry.el); node && node !== end; node = next(node)) {
+                if (--budget.left < 0 || --walk < 0) break;
+                if (node.nodeType === 3 && /\S/.test(node.data)) { entry.after = nearText(node).slice(0, 20); break; }
+            }
+        });
+    }
+
+    /* Changes since the last reading. The observer exists only after the extension asked once
+       and only records (no work in its callback); an idle page lets it go, see `idle`. */
+    const OBSERVED = {childList: true, characterData: true, subtree: true, attributes: true,
+                      attributeFilter: ['for', 'id', 'type', 'role', 'href', 'aria-live']};
+    let observer = null;
+    let records = [];
+    let flooded = false;
+    let idleTimer = 0;
+    function noted(list) {
+        if (flooded) return;
+        // A page that keeps changing is simply read again in full; no record is held for it.
+        if (records.length + list.length > 500) { flooded = true; records = []; return; }
+        for (const record of list) records.push(record);
+    }
+    function watch(root) { if (observer) observer.observe(root, OBSERVED); }
+
+    // The element names `SELECTOR` selects, for testing one element without a selector match;
+    // its attribute parts are tested in `selected`. Keep the two in step.
+    const SELECTED = new Set(['input', 'select', 'textarea', 'iframe', 'button', 'label', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'legend']);
+    const selected = el => {
+        const name = el.localName.toLowerCase();
+        return SELECTED.has(name) || (name === 'a' && el.hasAttribute('href')) || el.hasAttribute('role') || el.hasAttribute('aria-live');
+    };
+    // Elements of added subtrees one reading visits per tree; past it the tree is read afresh,
+    // which costs one native pass, not more than following a re-render piece by piece.
+    const ADDED = 5000;
+
+    /* Which trees must be selected again, and whether only texts changed. Changes inside
+       elements no reading uses (an option list, a button label, a script) change nothing.
+       The records of a burst (a framework re-rendering, a list replaced again and again) are
+       reduced first and the DOM is asked once about the result:
+       - removals: only an element the last reading selected, or a host it read, can be lost
+         (or moved out of reach), so each changed tree checks those once, however many records
+         removed something;
+       - additions: only subtrees still in a read tree count, and of nested ones the top one.
+         Each is visited once, for selected elements and shadow hosts together. */
+    function settle() {
+        if (!observer) return null;
+        noted(observer.takeRecords());
+        if (flooded) return null;
+        let texts = false;
+        const dirty = new Set();
+        const lost = new Set();     // Trees something was removed from.
+        const added = new Set();    // Elements added anywhere, judged where they are now.
+        for (const record of records) {
+            const target = record.target;
+            const element = target.nodeType === 1 ? target : target.parentElement;
+            // An attribute counts unless an ancestor is skipped (the element itself may be a field).
+            const scope = record.type === 'attributes' ? element && element.parentElement : element;
+            if (target.nodeType !== 9 && target.nodeType !== 11 && scope && scope.closest(SILENT)) continue;
+            const root = target.getRootNode();
+            // Detached since: its removal is a record of its own in the tree it left, and what
+            // of it comes back arrives as an addition. Its text may still have mattered.
+            if (!trees.has(root)) { texts = true; continue; }
+            // Prizm's own icon host coming or going changes nothing the reading uses.
+            if (record.type === 'childList' && inlineHost && Array.from(record.addedNodes).concat(Array.from(record.removedNodes)).every(n => n === inlineHost)) continue;
+            if (record.type === 'attributes') { dirty.add(root); continue; }
+            texts = true;
+            if (record.type === 'characterData') continue;
+            if (record.removedNodes.length) lost.add(root);
+            for (const node of record.addedNodes) if (node.nodeType === 1) added.add(node);
+        }
+        records = [];
+        // Gone from its tree, or moved where the reading does not enter (into a button, say:
+        // that addition is skipped above, so only this check sees the move).
+        const gone = root => el => el.getRootNode() !== root || !reached(el);
+        for (const root of lost) {
+            const known = trees.get(root);
+            if (!dirty.has(root) && (known.nodes.some(gone(root)) || known.hosts.some(gone(root)))) dirty.add(root);
+        }
+        const left = new Map();     // Per tree, what is left of ADDED.
+        const afresh = new Set();   // Trees read from scratch: their additions were too large.
+        for (const node of added) {
+            const root = node.getRootNode();
+            const known = trees.get(root);
+            if (!known || afresh.has(root)) continue;
+            let top = true;
+            for (let up = node.parentNode; up && up !== root; up = up.parentNode) if (added.has(up)) { top = false; break; }
+            if (!top) continue;
+            // New hosts, and custom elements that may become one, join the tree's lists here.
+            let budget = left.has(root) ? left.get(root) : ADDED;
+            const hosts = known.hosts.length;
+            let selects = selected(node);
+            addHost(known, node);
+            const all = node.getElementsByTagName('*');   // Live and lazy: stops with the budget.
+            for (let i = 0, el; (el = all[i]); i++) {
+                if (--budget < 0) break;
+                if (!selects && selected(el)) selects = true;
+                addHost(known, el);
+            }
+            left.set(root, budget);
+            if (budget < 0) afresh.add(root);
+            else if (selects || known.hosts.length > hosts) dirty.add(root);
+        }
+        for (const root of afresh) { trees.delete(root); dirty.add(root); }
+        // A custom element that attached its shadow root since; attaching is not a mutation.
+        for (const [root, known] of trees) {
+            let attached = false;
+            for (const w of known.waiting) if (w.shadowRoot) { known.waiting.delete(w); addHost(known, w); attached = true; }
+            if (attached) dirty.add(root);
+        }
+        for (const root of dirty) { const known = trees.get(root); if (known) known.dirty = true; }
+        return {text: texts, structure: dirty.size > 0};
+    }
+
+    function stop() {
+        if (observer) observer.disconnect();
+        observer = null; records = []; flooded = false;
+        trees.clear(); composed = new Set(); order = null; found = null;
+    }
+
+    /* The reading for this snapshot: the kept one while nothing it depends on changed, the
+       changed trees selected again otherwise; a first reading starts the observer. An empty
+       result ("no form here") and a truncated one are kept the same way. */
+    function structure() {
+        const change = settle();
+        clearTimeout(idleTimer);
+        // Idle: a page not asked about for a minute keeps no observer and no references.
+        idleTimer = setTimeout(stop, 60000);
+        if (found && change && !change.text && !change.structure) return found;
+        if (!change) {
+            stop();
+            observer = new MutationObserver(noted);
+        }
+        if (!order || !change || change.structure) {
+            composed = new Set();
+            order = compose(document, 0, [], {left: LIMIT.nodes});
+            for (const root of trees.keys()) if (!composed.has(root)) trees.delete(root);
+        }
+        const result = classify(order);
+        result.truncated = Array.from(composed).some(root => trees.get(root).cut);
+        context(result);
+        found = result;
+        return result;
     }
 
     function snapshot(options) {
@@ -444,9 +683,22 @@
         if (!document.body) return '';
         const shown = [], rest = [];
         const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+        // Most texts share their parent with others (a paragraph of links, a list): each
+        // element's layout and style facts are read once per call. Reads only, no writes, so
+        // the browser lays the page out once and the answers cannot change within the call.
+        const facts = new Map();
+        const factsOf = el => {
+            let known = facts.get(el);
+            if (!known) { known = {rendered: el.getClientRects().length > 0, inView: null, visible: null}; facts.set(el, known); }
+            return known;
+        };
         const inView = el => {
-            const r = el.getBoundingClientRect();
-            return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+            const known = factsOf(el);
+            if (known.inView === null) {
+                const r = el.getBoundingClientRect();
+                known.inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+            }
+            return known.inView;
         };
         // Separate budgets: long text below the fold must not use up the room of what is shown.
         let shownRoom = LIMIT.page, restRoom = LIMIT.page, nodes = 0;
@@ -461,14 +713,16 @@
                 nodes++;
                 if (node.nodeType === 1) {
                     const name = text(node.getAttribute('aria-label') || node.getAttribute('title'));
-                    if (name && node.getClientRects().length) add(node, name);
+                    if (name && factsOf(node).rendered) add(node, name);
                     if (node.shadowRoot && depth < 8) each(node.shadowRoot, depth + 1);
                     continue;
                 }
                 const parent = node.parentElement;
                 const value = text(node.nodeValue);
-                if (!value || !parent || !parent.getClientRects().length) continue;
-                if (getComputedStyle(parent).visibility !== 'visible') continue;
+                if (!value || !parent || !factsOf(parent).rendered) continue;
+                const known = factsOf(parent);
+                if (known.visible === null) known.visible = getComputedStyle(parent).visibility === 'visible';
+                if (!known.visible) continue;
                 add(parent, value);
             }
         })(document.body, 0);
@@ -513,7 +767,9 @@
             .concat(list.filter(a => elements[a.element].el.type === 'password'));
         const applied = [];
         for (const a of ordered) {
-            const el = writable(a);
+            // The first write follows the check above with no page code in between; every later
+            // one follows events the page handled, so it is checked again.
+            const el = applied.length ? writable(a) : elements[a.element].el;
             if (!el) return {status: 'changed', applied};
             setValue(el, a.value);
             applied.push(a.element);
@@ -539,10 +795,525 @@
         return {status: 'ok', values};
     }
 
+    /* Inline menu: Prizm's icon inside a focused sign-in, card or address field, and the
+       short list it opens. Top frame only: in frames Prizm fills nothing but card fields, and
+       only after the popover asked which frame.
+       Privacy: the list shows login names and user names, never a password or any other
+       secret, and lives in a closed shadow root that the page's scripts cannot reach and its
+       style sheets cannot restyle. Only the user opens it (a trusted click on the icon, or
+       ⌥↓ in the field): a page that focuses a field by script gets the icon at most, and
+       never a list. Filling goes the usual way: Prizm checks the page and sends `prizm.fill`.
+       Clickjacking: the host sits in the top layer, its inline style is re-set at every
+       showing, changes to it are watched, and a choice counts only when nothing hides or
+       covers the list and it stood still for INLINE_SETTLE (`inlineSafe`). Cards and
+       addresses are never filled from here: their entry opens the popover.
+       Cost: one focusin listener until a field is focused; then the first eligible focus
+       asks Prizm once whether the user turned the icon off. While the icon shows, scrolling
+       or resizing costs one layout read and one style write per animation frame. pagehide
+       removes everything. */
+    const INLINE = {request: 'prizm.inline', answer: 'prizm.inlineAnswer', items: 8, text: 120};
+    // One-time code boxes get no icon: Prizm fills codes from the popover, and an icon there
+    // would cover the digits.
+    const ONE_TIME = /one[-_ ]?time|otp|totp|2fa|mfa|verif|passcode|auth[-_ ]?code|sms[-_ ]?code|\bpin\b/i;
+    const SEARCH = /search|query|^q$|keyword|검색/i;
+    const LOGIN_WORDS = /user|login|log[-_ ]?in|e-?mail|account|sign[-_ ]?in|아이디|이메일/i;
+    const CARD_WORDS = /card|cc[-_ ]?(num|name|exp)|cvv|cvc|expir|카드/i;
+    const IDENTITY_WORDS = /(first|last|full|given|family|sur)[-_ ]?name|^name$|address|street|city|zip|postal|phone|country|주소|이름|전화/i;
+    const TEXTUAL = new Set(['text', 'email', 'tel', 'password', 'number', 'url']);
+    const IDENTITY_TOKENS = /^(name|given-name|family-name|additional-name|honorific-prefix|honorific-suffix|organization|street-address|address-line[123]|address-level[1-4]|country|country-name|postal-code|tel|tel-national)$/;
+
+    /* What a focused field would be filled with: 'login', 'card' or 'identity', and whether it
+       takes a new password (then the list offers one). Null: no icon. */
+    function inlineKind(el) {
+        if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly || !TEXTUAL.has(el.type)) return null;
+        const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter(Boolean);
+        const words = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')].filter(Boolean).join(' ');
+        if (tokens.includes('one-time-code')) return null;
+        if (el.type !== 'password' && ONE_TIME.test(words)) return null;
+        // autocomplete=off with a short numeric box: a code, however it is named.
+        const numeric = el.inputMode === 'numeric' || el.type === 'number' || /\\d|0-9/.test(el.pattern || '');
+        if (tokens.includes('off') && numeric && el.maxLength > 0 && el.maxLength <= 8) return null;
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        if (role === 'searchbox' || role === 'combobox' || el.closest('[role=search],search') || SEARCH.test(words)) return null;
+        const scope = el.form || el.getRootNode();
+        if (el.type === 'password') {
+            if (tokens.includes('current-password')) return {kind: 'login', fresh: false};
+            const boxes = scope.querySelectorAll('input[type=password]').length;
+            return {kind: 'login', fresh: tokens.includes('new-password') || boxes >= 2};
+        }
+        if (tokens.some(t => t.startsWith('cc-'))) return {kind: 'card', fresh: false};
+        if (tokens.includes('username') || tokens.includes('webauthn')) return {kind: 'login', fresh: false};
+        const hasPassword = !!scope.querySelector('input[type=password]');
+        if (tokens.includes('email')) return {kind: hasPassword ? 'login' : 'identity', fresh: false};
+        if (tokens.some(t => IDENTITY_TOKENS.test(t))) return {kind: 'identity', fresh: false};
+        if (CARD_WORDS.test(words)) return {kind: 'card', fresh: false};
+        // An e-mail box alone is the first step of many sign-ins (the password comes next).
+        if (LOGIN_WORDS.test(words) || el.type === 'email' || hasPassword) return {kind: 'login', fresh: false};
+        if (IDENTITY_WORDS.test(words)) return {kind: 'identity', fresh: false};
+        return null;
+    }
+
+    const STYLE = `
+        :host { all: initial; }
+        .icon { position: fixed; display: none; box-sizing: border-box; padding: 2px; margin: 0; border: 0; border-radius: 4px;
+                background: transparent; cursor: pointer; color: #6b4fd8; }
+        .icon:hover, .icon:focus-visible { background: rgba(107, 79, 216, .14); outline: none; }
+        .icon svg { display: block; width: 100%; height: 100%; }
+        .menu { position: fixed; display: none; box-sizing: border-box; min-width: 220px; max-width: 340px; max-height: 320px; overflow-y: auto;
+                padding: 4px; color-scheme: light dark; background: Canvas; color: CanvasText; border: 1px solid rgba(128, 128, 128, .35);
+                border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, .2); font: 13px/1.3 -apple-system, system-ui, sans-serif; }
+        .row { display: block; box-sizing: border-box; width: 100%; margin: 0; padding: 6px 8px; border: 0; border-radius: 5px;
+               background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+        .row[aria-selected="true"] { background: Highlight; color: HighlightText; }
+        .row:focus, .menu:focus { outline: none; }
+        .title, .sub { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+        .title { font-weight: 600; }
+        .sub { opacity: .75; font-size: 12px; }
+        .note { padding: 6px 8px; opacity: .75; }`;
+    const ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5 14.5 13.5h-13z" opacity=".35"/>'
+        + '<path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 1.5 14.5 13.5h-13zM8 1.5v12"/></svg>';
+
+    let inlineState = 'unknown';   // 'unknown' | 'asking' | 'on' | 'off': the user's setting, asked once.
+    let inlineAskedAt = 0;
+    let inlineHost = null;         // The closed shadow host, in the top layer while shown.
+    let inlineUI = null;           // {root, icon, menu}
+    let inlineGuard = null;        // Watches the host and <html> while shown.
+    let inlineField = null;        // The focused eligible field and what it takes.
+    let inlineFacts = null;
+    let inlineFrame = 0;
+    let inlineToast = 0;
+    let inlineChoices = [];        // The menu's rows: {el, act}.
+    let inlineIndex = -1;
+    let inlineListing = null;      // The listing the menu's items belong to.
+    let inlineStableSince = 0;     // When the open menu last appeared, moved or changed.
+    let inlineDistrust = false;    // The page touched the host: the next click is ignored.
+    const inlineAsked = new Map(); // Request id → what to do with the answer.
+    // A choice counts only after the menu stood still this long: a page cannot slide it under
+    // a click the user meant for something else.
+    const INLINE_SETTLE = 500;
+    // Re-set at every showing; `all: initial` first, so no property is left for a style sheet
+    // (inline important declarations win over the page's important ones).
+    const HOST_STYLE = 'all: initial !important; display: block !important; position: fixed !important; inset: auto !important;'
+        + ' top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; margin: 0 !important;'
+        + ' padding: 0 !important; border: 0 !important; overflow: visible !important; opacity: 1 !important;'
+        + ' visibility: visible !important; z-index: 2147483647 !important; background: transparent !important;';
+
+    /* A user's own action. Prizm's test harness, alone, defines `__prizmInlineTest` in this
+       isolated world to stand in for clicks and keys; the page's world cannot define it here.
+       Every other check of `inlineSafe` applies to the harness too. */
+    const userAction = event => event.isTrusted || typeof globalThis.__prizmInlineTest === 'object';
+
+    function inlineAsk(body, then) {
+        const bytes = new Uint8Array(8);
+        crypto.getRandomValues(bytes);
+        const id = 'i' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        inlineAsked.set(id, then);
+        safari.extension.dispatchMessage(INLINE.request, Object.assign({id}, body));
+    }
+
+    function inlineAnswer(message) {
+        const then = inlineAsked.get(message.id);
+        if (!then) return;
+        inlineAsked.delete(message.id);
+        then(message);
+    }
+
+    function inlineBuild() {
+        inlineHost = document.createElement('div');
+        // The top layer: no page element can be stacked above it, however high its z-index.
+        inlineHost.setAttribute('popover', 'manual');
+        const root = inlineHost.attachShadow({mode: 'closed'});
+        const style = document.createElement('style');
+        style.textContent = STYLE;
+        const icon = document.createElement('button');
+        icon.type = 'button';
+        icon.className = 'icon';
+        icon.tabIndex = -1;
+        icon.setAttribute('aria-label', 'Prizm AutoFill');
+        icon.title = 'Prizm AutoFill (⌥↓)';
+        icon.innerHTML = ICON;   // A constant of this file, no page or vault text.
+        const menu = document.createElement('div');
+        menu.className = 'menu';
+        menu.setAttribute('role', 'listbox');
+        menu.setAttribute('aria-label', 'Prizm');
+        menu.tabIndex = -1;
+        root.append(style, icon, menu);
+        // A pointer press must not take the focus from the field.
+        root.addEventListener('mousedown', event => event.preventDefault(), true);
+        icon.addEventListener('click', event => {
+            if (!userAction(event)) return;
+            if (inlineDistrust) { inlineDistrust = false; return; }
+            inlineOpen(false);
+        });
+        menu.addEventListener('click', event => {
+            const index = inlineChoices.findIndex(choice => choice.el.contains(event.target));
+            if (index < 0) return;
+            if (!inlineSafe(event, {x: event.clientX, y: event.clientY}, false)) { inlineRefuse(); return; }
+            inlineChoose(index);
+        });
+        menu.addEventListener('keydown', inlineMenuKey);
+        inlineUI = {root, icon, menu};
+        if (typeof globalThis.__prizmInlineTest === 'object') globalThis.__prizmInlineTest.root = root;
+    }
+
+    function inlineShow() {
+        if (!inlineHost) inlineBuild();
+        if (!inlineHost.isConnected) document.documentElement.appendChild(inlineHost);
+        inlineHost.setAttribute('style', HOST_STYLE);
+        inlineToTop();
+        inlineWatch();
+        window.addEventListener('scroll', inlineSchedule, {capture: true, passive: true});
+        window.addEventListener('resize', inlineSchedule, {passive: true});
+        inlinePlace();
+    }
+
+    // Shown again, so it is the last (topmost) entry of the top layer.
+    function inlineToTop() {
+        try {
+            if (inlineHost.matches(':popover-open')) inlineHost.hidePopover();
+            inlineHost.showPopover();
+        } catch (e) {
+            // No Popover API, or the page refused the toggle: `inlineSafe` still finds out
+            // whether anything covers the menu before a choice counts.
+        }
+    }
+
+    /* Changes the page makes to the host (any attribute) or to where it is (removed, moved):
+       the menu goes away and the next click is ignored. Changes to <html> are routine on
+       single-page apps (theme, scroll-lock and route classes; nodes appended by scripts), so
+       they only restart the wait before a choice counts; a fade or cover made through <html>
+       is still refused by the checks at click time (`inlineSafe`). Started after Prizm's own
+       writes, so only the page's show up. */
+    function inlineWatch() {
+        if (!inlineGuard) inlineGuard = new MutationObserver(inlineTampered);
+        inlineGuard.disconnect();
+        inlineGuard.observe(inlineHost, {attributes: true});
+        inlineGuard.observe(document.documentElement, {attributes: true, childList: true});
+    }
+
+    function inlineTampered(list) {
+        if (!inlineHost) return;
+        const touched = list.some(record => record.target === inlineHost || Array.from(record.removedNodes).includes(inlineHost));
+        if (!touched) {
+            // One restart per delivery: the observer hands over a burst of changes at once,
+            // and the wait runs from the last of them.
+            inlineStableSince = performance.now();
+            return;
+        }
+        inlineDistrust = true;
+        inlineHide();
+        // Built afresh next time: the page may keep this element and its changes.
+        if (inlineHost) inlineHost.remove();
+        inlineHost = null; inlineUI = null;
+    }
+
+    function inlineHide() {
+        inlineClose(false);
+        if (inlineUI) inlineUI.icon.style.display = 'none';
+        if (inlineGuard) inlineGuard.disconnect();
+        if (inlineHost) { try { inlineHost.hidePopover(); } catch (e) { /* Not shown or no Popover API: nothing to hide. */ } }
+        window.removeEventListener('scroll', inlineSchedule, {capture: true});
+        window.removeEventListener('resize', inlineSchedule);
+        if (inlineFrame) { cancelAnimationFrame(inlineFrame); inlineFrame = 0; }
+        if (inlineToast) { clearTimeout(inlineToast); inlineToast = 0; }
+        inlineField = null;
+        inlineFacts = null;
+    }
+
+    function inlineSchedule() {
+        if (!inlineFrame) inlineFrame = requestAnimationFrame(() => { inlineFrame = 0; inlinePlace(); });
+    }
+
+    // Sets only what differs; true when something did.
+    function inlineAssign(el, values) {
+        let changed = false;
+        for (const key in values) if (el.style[key] !== values[key]) { el.style[key] = values[key]; changed = true; }
+        return changed;
+    }
+
+    // One layout read, then style writes only.
+    function inlinePlace() {
+        if (!inlineField || !inlineUI) return;
+        if (!inlineField.isConnected) { inlineHide(); return; }
+        const r = inlineField.getBoundingClientRect();
+        const {icon, menu} = inlineUI;
+        // Too small for an icon, or out of view: none.
+        if (r.width < 60 || r.height < 14 || r.bottom < 0 || r.top > innerHeight) { icon.style.display = 'none'; inlineClose(false); return; }
+        const size = Math.min(20, r.height - 4);
+        inlineAssign(icon, {display: 'block', width: size + 'px', height: size + 'px',
+                            left: (r.right - size - 6) + 'px', top: (r.top + (r.height - size) / 2) + 'px'});
+        if (menu.style.display === 'block') {
+            const width = Math.min(340, Math.max(220, r.width));
+            const below = innerHeight - r.bottom > 200 || r.top < 200;
+            const moved = inlineAssign(menu, {width: width + 'px', left: Math.max(4, Math.min(r.left, innerWidth - width - 4)) + 'px',
+                                              top: below ? (r.bottom + 4) + 'px' : '', bottom: below ? '' : (innerHeight - r.top + 4) + 'px'});
+            if (moved) inlineStableSince = performance.now();
+        }
+    }
+
+    function inlineRow(label, sub, act) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.setAttribute('role', 'option');
+        row.tabIndex = -1;
+        const title = document.createElement('span');
+        title.className = 'title';
+        // Text only, never markup: names come from the vault, but are still just text here.
+        title.textContent = text(label, INLINE.text);
+        row.append(title);
+        if (sub) {
+            const line = document.createElement('span');
+            line.className = 'sub';
+            line.textContent = text(sub, INLINE.text);
+            row.append(line);
+        }
+        inlineChoices.push({el: row, act});
+        inlineUI.menu.append(row);
+        inlineStableSince = performance.now();
+    }
+
+    // `status`: announced by VoiceOver, for news that is gone a moment later.
+    function inlineNote(words, status) {
+        const note = document.createElement('div');
+        note.className = 'note';
+        if (status) note.setAttribute('role', 'status');
+        note.textContent = text(words, INLINE.text);
+        inlineUI.menu.append(note);
+        inlineStableSince = performance.now();
+    }
+
+    function inlineReset() {
+        // A focused row is about to go: the list itself keeps the focus, so it stays ours.
+        if (inlineUI.root.activeElement && inlineUI.root.activeElement !== inlineUI.menu) inlineUI.menu.focus({preventScroll: true});
+        inlineChoices = [];
+        inlineIndex = -1;
+        inlineUI.menu.replaceChildren();
+        inlineStableSince = performance.now();
+    }
+
+    const OPEN_PRIZM = {card: 'Open Prizm to fill card…', identity: 'Open Prizm to fill address…'};
+
+    /* `keyboard`: opened with ⌥↓, so the list takes the focus (its choices then need it). */
+    function inlineOpen(keyboard) {
+        if (!inlineField || !inlineUI) return;
+        const field = inlineField, facts = inlineFacts;
+        inlineReset();
+        inlineUI.menu.style.display = 'block';
+        // Above anything the page put in the top layer since the icon appeared.
+        inlineToTop();
+        inlinePlace();
+        inlineStableSince = performance.now();
+        // Cards and addresses are filled from the popover, Prizm's own window, after it asks:
+        // the page gets no list of them and no way to have one filled from inside its own UI.
+        if (facts.kind !== 'login') {
+            inlineRow(OPEN_PRIZM[facts.kind], null, {action: 'popover'});
+            inlineSelect(0, keyboard);
+            return;
+        }
+        inlineNote('Loading…');
+        inlineAsk({action: 'list', kind: facts.kind, newPassword: facts.fresh}, answer => {
+            if (field !== inlineField || !inlineUI || inlineUI.menu.style.display !== 'block') return;
+            // Turned off in Prizm's settings since this page asked.
+            if (answer.status === 'off') { inlineState = 'off'; inlineHide(); return; }
+            inlineReset();
+            inlineListing = typeof answer.listing === 'number' ? answer.listing : null;
+            if (answer.status === 'locked') {
+                inlineRow('Unlock Prizm', 'Opens Prizm to unlock your vault', {action: 'unlock'});
+            } else {
+                if (facts.fresh && answer.status === 'ok') inlineRow('Suggest strong password', 'Prizm fills it here and offers to save it', {action: 'generate'});
+                const items = answer.status === 'ok' && Array.isArray(answer.items) ? answer.items.slice(0, INLINE.items) : [];
+                // Only a name and a user name per item are read from the answer, whatever else it holds.
+                for (const item of items) if (item && typeof item.ref === 'number') inlineRow(item.title, item.subtitle, {action: 'fill', ref: item.ref});
+                if (!inlineChoices.length) {
+                    inlineNote(answer.status === 'ok' ? 'No saved items for this website'
+                               : typeof answer.text === 'string' ? answer.text : 'Prizm is not available right now');
+                    inlineRow('Open Prizm', null, {action: 'unlock'});
+                }
+            }
+            // Opened from the keyboard, the list kept the focus while loading: the first row takes it.
+            inlineSelect(0, inlineUI.root.activeElement !== null);
+        });
+        if (keyboard) inlineMenuFocus();
+    }
+
+    // The list takes the focus (keyboard use): the field gets it back when the list closes.
+    function inlineMenuFocus() {
+        const choice = inlineChoices[inlineIndex];
+        (choice ? choice.el : inlineUI.menu).focus({preventScroll: true});
+    }
+
+    /* `refocus`: the list had the focus; give it back to the field. */
+    function inlineClose(refocus = true) {
+        if (!inlineUI || inlineUI.menu.style.display !== 'block') return;
+        // The field first: a hidden list must not leave the focus nowhere.
+        if (refocus && inlineUI.root.activeElement !== null && inlineField) inlineField.focus({preventScroll: true});
+        inlineUI.menu.style.display = 'none';
+        inlineReset();
+    }
+
+    function inlineSelect(index, focus) {
+        if (!inlineChoices.length) return;
+        inlineIndex = (index + inlineChoices.length) % inlineChoices.length;
+        inlineChoices.forEach((choice, i) => choice.el.setAttribute('aria-selected', String(i === inlineIndex)));
+        if (focus) inlineMenuFocus();
+    }
+
+    /* Whether a click or key on the open list is the user's informed choice. Clickjacking
+       defence: the page cannot read the list, but it could hide it (transparency, filters,
+       transforms, clipping on the host or <html>), cover it, or move it under the pointer
+       just before a click. Each of those is refused here, as is a choice made within
+       INLINE_SETTLE of the list appearing or changing. `point`: where the choice happened. */
+    function inlineSafe(event, point, keyboard) {
+        const refused = inlineRefusal(event, point, keyboard);
+        // Prizm's test harness reads why; nothing is recorded on a real page.
+        if (typeof globalThis.__prizmInlineTest === 'object') globalThis.__prizmInlineTest.refused = refused;
+        return refused === null;
+    }
+
+    // Why a choice does not count, or null.
+    function inlineRefusal(event, point, keyboard) {
+        if (!userAction(event)) return 'untrusted';
+        if (inlineDistrust) { inlineDistrust = false; return 'distrust'; }
+        if (!inlineHost || !inlineHost.isConnected || !inlineUI || inlineUI.menu.style.display !== 'block') return 'closed';
+        if (document.visibilityState !== 'visible') return 'hidden';
+        if (performance.now() - inlineStableSince < INLINE_SETTLE) return 'unsettled';
+        if (keyboard && inlineUI.root.activeElement === null) return 'unfocused';
+        for (let el = inlineHost; el; el = el.parentElement) {
+            const s = getComputedStyle(el);
+            const masked = [s.maskImage, s.webkitMaskImage].some(v => v && v !== 'none');
+            const moved = [s.scale, s.rotate, s.translate].some(v => v && v !== 'none');
+            if (parseFloat(s.opacity) < 1 || s.visibility !== 'visible' || s.display === 'none' || s.filter !== 'none'
+                || s.transform !== 'none' || moved || s.clipPath !== 'none' || masked) return 'style ' + el.localName;
+        }
+        const hit = document.elementsFromPoint(point.x, point.y);
+        return hit.length > 0 && hit[0] === inlineHost ? null : 'covered ' + (hit[0] ? hit[0].localName : 'nothing') + ' ' + Math.round(point.x) + ',' + Math.round(point.y);
+    }
+
+    function inlineRefuse() {
+        inlineClose();
+    }
+
+    function inlineChoose(index) {
+        const choice = inlineChoices[index];
+        if (!choice) return;
+        const act = choice.act;
+        if (act.action === 'unlock' || act.action === 'popover') { inlineAsk({action: act.action}, () => {}); inlineClose(); return; }
+        const field = inlineField;
+        const request = act.action === 'fill' ? {action: 'fill', ref: act.ref, listing: inlineListing} : {action: 'generate'};
+        inlineReset();
+        inlineNote(act.action === 'fill' ? 'Filling…' : 'Making a password…');
+        inlineAsk(request, answer => {
+            if (field !== inlineField || !inlineUI) return;
+            if (answer.status === 'ok' && answer.codeCopied === true) {
+                // Prizm copied the login's verification code: say so briefly (no code is shown).
+                inlineReset();
+                inlineNote('Verification code copied', true);
+                clearTimeout(inlineToast);
+                inlineToast = setTimeout(() => { inlineToast = 0; if (field === inlineField) inlineClose(); }, 1200);
+                return;
+            }
+            if (answer.status === 'ok') { inlineClose(); return; }
+            inlineReset();
+            inlineNote(typeof answer.text === 'string' ? answer.text : 'Prizm could not fill this page.');
+        });
+    }
+
+    // Keys in the field: ⌥↓ opens the list and moves into it; Escape closes it.
+    function inlineKey(event) {
+        if (!inlineField || event.composedPath()[0] !== inlineField || !userAction(event)) return;
+        const open = inlineUI && inlineUI.menu.style.display === 'block';
+        let handled = true;
+        if (event.key === 'ArrowDown' && (event.altKey || open)) { if (open) inlineSelect(inlineIndex < 0 ? 0 : inlineIndex, true); else inlineOpen(true); }
+        else if (event.key === 'Escape' && open) inlineClose();
+        else handled = false;
+        if (handled) { event.preventDefault(); event.stopPropagation(); }
+    }
+
+    // Keys in the list, which has the focus: arrows, Enter to choose, Escape or Tab to leave.
+    function inlineMenuKey(event) {
+        if (!userAction(event)) return;
+        let handled = true;
+        if (event.key === 'ArrowDown') inlineSelect(inlineIndex + 1, true);
+        else if (event.key === 'ArrowUp') inlineSelect(inlineIndex - 1, true);
+        else if (event.key === 'Enter') {
+            const choice = inlineChoices[inlineIndex];
+            const focused = choice && inlineUI.root.activeElement === choice.el;
+            const r = choice ? choice.el.getBoundingClientRect() : null;
+            if (!focused || !inlineSafe(event, {x: r.left + r.width / 2, y: r.top + r.height / 2}, true)) inlineRefuse();
+            else inlineChoose(inlineIndex);
+        }
+        else if (event.key === 'Escape' || event.key === 'Tab') inlineClose();
+        else handled = false;
+        if (handled) { event.preventDefault(); event.stopPropagation(); }
+    }
+
+    function inlineFocus(event) {
+        const el = event.composedPath()[0];
+        if (inlineHost && el === inlineHost) return;
+        if (el === inlineField) return;
+        inlineHide();
+        const facts = inlineKind(el);
+        if (!facts || inlineState === 'off') return;
+        // Unanswered for a while (Prizm was busy, or this tab was not the active one): ask again.
+        const unanswered = inlineState === 'asking' && Date.now() - inlineAskedAt > 5000;
+        if (inlineState === 'unknown' || unanswered) {
+            if (inlineState === 'unknown') {
+                // Everything else is added only now, at the first field that could take an icon.
+                document.addEventListener('focusout', inlineBlur, true);
+                document.addEventListener('keydown', inlineKey, true);
+                window.addEventListener('pagehide', inlineTeardown);
+            }
+            inlineState = 'asking';
+            inlineAskedAt = Date.now();
+            inlineAsk({action: 'state'}, answer => {
+                inlineState = answer.enabled === true ? 'on' : 'off';
+                // Still in the field that asked: it gets its icon now.
+                if (inlineState === 'on' && focusedNow() === el) { inlineField = el; inlineFacts = facts; inlineShow(); }
+            });
+            return;
+        }
+        if (inlineState !== 'on') return;
+        inlineField = el;
+        inlineFacts = facts;
+        inlineShow();
+    }
+
+    // The focused element, inside open shadow roots too.
+    function focusedNow() {
+        let el = document.activeElement;
+        while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+        return el;
+    }
+
+    // Leaving the field or the list for anything but the other one hides the icon and list.
+    function inlineBlur(event) {
+        if (!inlineField) return;
+        const from = event.composedPath()[0], to = event.relatedTarget;
+        if (from !== inlineField && !(inlineHost && from === inlineHost)) return;
+        if (to === inlineField || (inlineHost && to === inlineHost)) return;
+        inlineHide();
+    }
+
+    // The focusin listener stays: a page restored from the back-forward cache gets its icon again.
+    function inlineTeardown() {
+        inlineHide();
+        document.removeEventListener('focusout', inlineBlur, true);
+        document.removeEventListener('keydown', inlineKey, true);
+        window.removeEventListener('pagehide', inlineTeardown);
+        if (inlineHost) inlineHost.remove();
+        inlineHost = null; inlineUI = null; inlineGuard = null;
+        inlineAsked.clear();
+        inlineState = 'unknown';
+        inlineDistrust = false;
+    }
+
+    if (isTop) document.addEventListener('focusin', inlineFocus, true);
+
     safari.self.addEventListener('message', event => {
         const message = event.message || {};
         const id = typeof message.id === 'string' && message.id.length <= 64 ? message.id : null;
         if (!id) return;
+        if (event.name === INLINE.answer) { inlineAnswer(message); return; }
         const answer = body => safari.extension.dispatchMessage('prizm.reply', Object.assign({id, isTop}, body));
         try {
             if (event.name === 'prizm.snapshot') {

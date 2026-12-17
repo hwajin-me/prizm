@@ -25,7 +25,7 @@ struct LoginEditForm: View {
             Group {
 
                 Section("Credentials") {
-                    OptionalEditFieldRow(label: "Username", value: $draft.username)
+                    UsernameEditFieldRow(value: $draft.username, website: websiteHost)
 
                     MaskedEditFieldRow(label: "Password", value: $draft.password, generatorBinding: $draft.password,
                                        copyable: true)
@@ -107,6 +107,11 @@ struct LoginEditForm: View {
             }
         }
 
+    }
+
+    /// The first website's host, recorded by forwarding services with a new alias.
+    private var websiteHost: String? {
+        draft.uris.lazy.compactMap { URL(string: $0.uri.trimmingCharacters(in: .whitespaces))?.host() }.first
     }
 
     /// Starts the new row with "https://" and puts the cursor after it, so typing the domain

@@ -25,7 +25,7 @@ nonisolated struct VaultSelectionIndex: Sendable {
     /// Static selections exist with zero counts before the first population, so callers see
     /// 0 rather than nil (e.g. empty-vault tests).
     init() {
-        var bySelection: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: []]
+        var bySelection: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: [], .archive: []]
         for type in ItemType.allCases { bySelection[.type(type)] = [] }
         for template in ItemTemplate.allCases { bySelection[.template(template)] = [] }
         self.bySelection = bySelection
@@ -81,7 +81,8 @@ nonisolated struct VaultSelectionIndex: Sendable {
         collectionOrgs = Dictionary(collections.map { ($0.id, $0.organizationId) }, uniquingKeysWith: { first, _ in first })
         storedCollectionIds = Set(collections.map(\.id))
 
-        var lists: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: [], .verificationCodes: []]
+        var lists: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: [], .archive: [],
+                                                     .verificationCodes: []]
         for type in ItemType.allCases { lists[.type(type)] = [] }
         for template in ItemTemplate.allCases { lists[.template(template)] = [] }
         for id in folderIds { lists[.folder(id)] = [] }
@@ -165,6 +166,10 @@ nonisolated struct VaultSelectionIndex: Sendable {
     /// Every selection that lists `item`. The single source of truth for both paths.
     private func memberships(of item: VaultItem) -> [SidebarSelection] {
         if item.isDeleted { return [.trash] }
+        // Archived items live only in Archive: not in All Items, favorites, categories, folders,
+        // collections, codes or tags, so search, Quick Access, Watchtower and AutoFill (all fed
+        // from those lists or `allItems()`) leave them out, as in 1Password and Bitwarden.
+        if item.isArchived { return [.archive] }
         var keys: [SidebarSelection] = [.allItems]
         if item.isFavorite { keys.append(.favorites) }
         // Every non-trashed Login with a non-blank seed. Whether the seed is *usable* is

@@ -36,7 +36,7 @@ extension VaultBrowserViewModel {
     var searchScopeTitle: String? {
         guard !isGlobalSearch else { return nil }
         switch sidebarSelection {
-        case .allItems, .trash, .verificationCodes, .securityCheck, .newFolder, .newCollection: return nil
+        case .allItems, .trash, .archive, .verificationCodes, .securityCheck, .newFolder, .newCollection: return nil
         case .folder(let id): return folders.first { $0.id == id }?.name ?? "Folder"
         case .collection(let id): return collections.first { $0.id == id }?.name ?? "Collection"
         case .organization(let id): return organizations.first { $0.id == id }?.name ?? "Organization"

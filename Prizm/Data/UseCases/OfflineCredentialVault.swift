@@ -16,6 +16,8 @@ final class OfflineCredentialVault: CredentialVault {
     private var attempt = UUID()
     private var passkeyBusy = false
     private(set) var hasPartialVault = false
+    /// The local account ID of the unlocked vault, while unlocked; nil otherwise.
+    var unlockedAccountID: String? { session?.account }
 
     init(keychain: any KeychainService = KeychainServiceImpl(),
          biometric: any BiometricKeychainService = BiometricKeychainServiceImpl(),
@@ -273,10 +275,15 @@ private actor OfflineCredentialDecryptor {
         }
         // A skipped reprompt login may own an excluded credential: fail registration closed.
         if ciphers.contains(where: { $0.type == 1 && $0.deletedDate == nil && ($0.reprompt ?? 0) != 0 }) { partial = true }
+        // Archived logins are never offered, but their passkeys may be excluded credentials:
+        // registration fails closed when one exists, as for re-prompt logins.
+        if ciphers.contains(where: { $0.type == 1 && $0.deletedDate == nil && $0.archivedDate != nil
+                                     && !($0.login?.fido2Credentials ?? []).isEmpty }) { partial = true }
         // Only the Login Priority field (as configured in the app) is read, so ranking works in
         // the extension without other custom fields being decrypted into memory.
         let priorityNames = SharedPreferences.fieldIntegrations().readNames(.priority)
-        for cipher in ciphers where cipher.type == 1 && cipher.deletedDate == nil && (cipher.reprompt ?? 0) == 0 {
+        for cipher in ciphers where cipher.type == 1 && cipher.deletedDate == nil && cipher.archivedDate == nil
+                                    && (cipher.reprompt ?? 0) == 0 {
             do {
                 var active = keys
                 if let org = cipher.organizationId {

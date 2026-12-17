@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Network
+import Observation
 import os
 
 /// Owns background work independently of the existence of a SwiftUI window.
@@ -80,6 +81,9 @@ final class AppLifetimeController: ObservableObject {
         container.settingsSyncViewModel.$settings.map(\.lockTimeout).removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rescheduleIfUnlocked() }.store(in: &subscriptions)
+        // An organization's maximum can arrive (or go) with any sync, also when the user's own
+        // choice is Never and no timer runs.
+        observePolicyTimeout()
         // Timers do not count time asleep; the lock deadline is wall-clock, so look at wake.
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .receive(on: RunLoop.main)
@@ -88,10 +92,34 @@ final class AppLifetimeController: ObservableObject {
                 self.tick(Date())
                 self.rescheduleIfUnlocked()
             }.store(in: &subscriptions)
+        // Settings > Security: which system events lock, and how long Touch ID may unlock
+        // before the master password is needed again.
+        container.settingsSyncViewModel.$settings.map(\.lockTriggers).removeDuplicates()
+            .sink { [weak self] triggers in self?.root?.lockTriggers = triggers }.store(in: &subscriptions)
+        container.settingsSyncViewModel.$settings.map(\.reauthIntervalDays).removeDuplicates()
+            .sink { [weak self] days in self?.container.authRepository.masterPasswordIntervalDays = days }
+            .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
+            .sink { [weak self] note in self?.windowWillClose(note.object as? NSWindow) }
+            .store(in: &subscriptions)
         startQuickAccessShortcut()
         startUpdateChecks()
         startFieldIntegrations()
         publishSharedPreferences()
+    }
+
+    /// "Lock when the window is closed": the last main window closing locks the vault.
+    /// Settings, About and the menu bar panel are not main windows and never lock it.
+    private func windowWillClose(_ window: NSWindow?) {
+        guard let window, let root, root.isVaultUnlocked else { return }
+        // During willClose the closing window still counts as open; leave it out.
+        let others = AppVisibilityController.appWindows.filter { $0 !== window && AppVisibilityController.isMainWindow($0) }
+        if AppVisibilityPolicy.shouldLockOnWindowClose(enabled: root.lockTriggers.windowClosed,
+                                                       closingIsMain: AppVisibilityController.isMainWindow(window),
+                                                       otherMainWindows: others.count) {
+            logger.info("Locking: the last main window closed")
+            root.lockVault()
+        }
     }
 
     /// Copies the synced "hidden sidebar categories" setting into the vault browser.
@@ -196,7 +224,7 @@ final class AppLifetimeController: ObservableObject {
         timer?.invalidate()
         let now = Date()
         let used = min(Self.secondsSinceLastInput, now.timeIntervalSince(unlockedAt))
-        let timeout = container.settingsSyncViewModel.settings.lockTimeout
+        let timeout = lockTimeout
         guard let wait = AppVisibilityPolicy.nextCheck(
             untilLock: timeout > 0 ? timeout - used : .infinity,
             untilSync: online && syncTask == nil ? nextSync.timeIntervalSince(now) : .infinity) else {
@@ -215,6 +243,25 @@ final class AppLifetimeController: ObservableObject {
         next.tolerance = wait / 10
         RunLoop.main.add(next, forMode: .common)
         timer = next
+    }
+
+    /// The auto-lock delay in force: the user's choice, shortened to an organization's
+    /// "Maximum vault timeout" policy when one applies.
+    private var lockTimeout: Double {
+        PolicyEvaluator.cappedLockTimeout(container.settingsSyncViewModel.settings.lockTimeout,
+                                          maximumMinutes: OrganizationPolicyState.shared.effective.maximumVaultTimeoutMinutes)
+    }
+
+    /// Reschedules when the policy maximum changes; observation fires once, so it re-arms.
+    private func observePolicyTimeout() {
+        withObservationTracking {
+            _ = OrganizationPolicyState.shared.effective.maximumVaultTimeoutMinutes
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.rescheduleIfUnlocked()
+                self?.observePolicyTimeout()
+            }
+        }
     }
 
     private func rescheduleIfUnlocked() {
@@ -256,7 +303,7 @@ final class AppLifetimeController: ObservableObject {
     private func tick(_ now: Date) {
         guard let root, root.isVaultUnlocked else { return }
         let idle = Self.secondsSinceLastInput
-        if AppVisibilityPolicy.shouldLock(timeout: container.settingsSyncViewModel.settings.lockTimeout,
+        if AppVisibilityPolicy.shouldLock(timeout: lockTimeout,
                                         idle: idle, unlockedFor: now.timeIntervalSince(unlockedAt)) {
             syncTask?.cancel()
             root.lockVault(); return

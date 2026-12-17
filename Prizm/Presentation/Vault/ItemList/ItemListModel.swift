@@ -52,9 +52,15 @@ nonisolated struct ItemListRow: Identifiable, Equatable {
     /// `configuration` is read once by the list builder, not per row: it sits behind a lock.
     init(item: VaultItem, orgName: String?, collections: [OrgCollection] = [],
          configuration: FieldIntegrationSettings = FieldIntegrations.current) {
+        self.init(item: item, orgName: orgName, index: CollectionIndex(collections), configuration: configuration)
+    }
+
+    /// The list builder passes one index for every row of a refresh.
+    init(item: VaultItem, orgName: String?, index: CollectionIndex,
+         configuration: FieldIntegrationSettings = FieldIntegrations.current) {
         self.item = item
         self.orgName = orgName
-        self.permissions = item.organizationId == nil ? .full : ItemPermissions(item: item, collections: collections)
+        self.permissions = item.organizationId == nil ? .full : ItemPermissions(item: item, collections: index)
         let metadata = ItemMetadata(fields: item.metadataFields, configuration: configuration)
         let template = item.template(configuration: configuration)
         self.hasTemplate = template != nil
@@ -202,11 +208,12 @@ nonisolated enum ItemListBuilder {
         var order: [String] = []
         var groups: [String: [ItemListRow]] = [:]
         let configuration = FieldIntegrations.current
+        let index = CollectionIndex(collections)
         for item in items {
             let key = letter(for: item.name)
             if groups[key] == nil { order.append(key) }
             groups[key, default: []].append(row(item, orgName: item.organizationId.flatMap { orgNames[$0] },
-                                                collections: collections, configuration: configuration, cache: cache))
+                                                collections: index, configuration: configuration, cache: cache))
         }
         return order.sorted { lhs, rhs in
             if lhs == "#" { return false }
@@ -278,8 +285,9 @@ nonisolated extension ItemListBuilder {
         guard !kept.isEmpty else { return [] }
         let orgNames = Dictionary(organizations.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let configuration = FieldIntegrations.current
+        let index = CollectionIndex(collections)
         let rows = kept.map { item in
-            var result = row(item, orgName: item.organizationId.flatMap { orgNames[$0] }, collections: collections,
+            var result = row(item, orgName: item.organizationId.flatMap { orgNames[$0] }, collections: index,
                              configuration: configuration, cache: cache)
             result.matchSummary = matches[item.id]?.summary
             return result
@@ -289,10 +297,10 @@ nonisolated extension ItemListBuilder {
 
     static let resultsTitle = "Results"
 
-    private static func row(_ item: VaultItem, orgName: String?, collections: [OrgCollection],
+    private static func row(_ item: VaultItem, orgName: String?, collections: CollectionIndex,
                             configuration: FieldIntegrationSettings, cache: ItemListRowCache.Session?) -> ItemListRow {
         if let cached = cache?.row(for: item, orgName: orgName) { return cached }
-        let row = ItemListRow(item: item, orgName: orgName, collections: collections, configuration: configuration)
+        let row = ItemListRow(item: item, orgName: orgName, index: collections, configuration: configuration)
         cache?.store(row)
         return row
     }
@@ -317,11 +325,12 @@ nonisolated extension ItemListBuilder {
             var order: [String] = []
             var groups: [String: [ItemListRow]] = [:]
             let configuration = FieldIntegrations.current
+            let index = CollectionIndex(collections)
             for item in sorted {
                 let key = period(for: date(item), now: now, calendar: calendar)
                 if groups[key] == nil { order.append(key) }
                 groups[key, default: []].append(row(item, orgName: item.organizationId.flatMap { orgNames[$0] },
-                                                    collections: collections, configuration: configuration, cache: cache))
+                                                    collections: index, configuration: configuration, cache: cache))
             }
             return order.map { ItemListSection(letter: $0, rows: groups[$0] ?? []) }
         }
@@ -478,6 +487,11 @@ nonisolated struct ItemPermissions: Equatable {
     }
 
     init(item: VaultItem, collections: [OrgCollection]) {
+        self.init(item: item, collections: CollectionIndex(collections))
+    }
+
+    /// Four rules over the same collections: callers with many items pass one shared index.
+    init(item: VaultItem, collections: CollectionIndex) {
         edit = item.canEdit(in: collections)
         viewSecrets = item.canViewPassword(in: collections)
         delete = item.canDelete(in: collections)
@@ -502,12 +516,33 @@ nonisolated struct ItemPermissions: Equatable {
             delete ? nil : Self.readOnlyReason
         case .restore:
             restore ? nil : Self.readOnlyReason
-        case .openWebsite, .username, .website, .favorite:
+        case .archive, .unarchive:
+            edit ? nil : Self.readOnlyReason
+        // Filling stays allowed where passwords are hidden (`VaultItem.offersAutoFill`).
+        case .openWebsite, .openAndFill, .username, .website, .favorite:
             nil
         case .showHistory:
             // Earlier secrets stay behind the item's secret gate inside the history views.
             nil
         }
+    }
+}
+
+// MARK: - New item placement
+
+/// Where a new item goes when it is created with a sidebar folder or collection selected.
+nonisolated enum NewItemPlacement: Equatable {
+    case collection(String)
+    /// A personal item, optionally in a folder.
+    case folder(String?)
+
+    /// A read-only collection cannot take new items (the server refuses the save), so the
+    /// editor starts as a personal item there instead of failing only at Save. An ID that is
+    /// a collection is never passed on as a folder ID.
+    static func resolve(contextId: String?, collections: [OrgCollection]) -> NewItemPlacement {
+        guard let contextId else { return .folder(nil) }
+        guard let collection = collections.first(where: { $0.id == contextId }) else { return .folder(contextId) }
+        return collection.readOnly ? .folder(nil) : .collection(contextId)
     }
 }
 

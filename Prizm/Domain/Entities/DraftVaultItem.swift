@@ -337,6 +337,8 @@ extension VaultItem {
         self.collectionIds = draft.collectionIds
         // Permissions come from the server copy, never from an edit draft.
         self.access = .unrestricted
+        // Archive state, like permissions, is server-owned: the PUT response carries it.
+        self.archivedDate = nil
         // Drafts do not carry attachment state — attachments are managed via
         // AttachmentRepository and written back through the server response, not through
         // the edit draft. Preserve an empty list here; the actual attachments come from

@@ -23,10 +23,11 @@ final class InterfaceAppearanceTests: XCTestCase {
 
     func testDefaultsKeepTodaysSizes() {
         InterfaceAppearance.shared.update(.init())
-        XCTAssertEqual(Spacing.pageMargin, 20)
-        XCTAssertEqual(Spacing.rowVertical, 9)
+        // macOS-native density (see `Spacing`).
+        XCTAssertEqual(Spacing.pageMargin, 16)
+        XCTAssertEqual(Spacing.rowVertical, 6)
         XCTAssertEqual(Spacing.tagGap, 6)
-        XCTAssertEqual(ControlMetrics.listRowMinHeight, 52)
+        XCTAssertEqual(ControlMetrics.listRowMinHeight, 44)
         XCTAssertEqual(ControlMetrics.editorMinWidth, 480)
         XCTAssertEqual(Spacing.listRowVertical, Spacing.small)
         XCTAssertEqual(Typography.fieldValue, .body, "default fonts are the system text styles, not fixed sizes")
@@ -46,7 +47,7 @@ final class InterfaceAppearanceTests: XCTestCase {
 
     func testOneScaleDrivesEveryTokenFamily() {
         InterfaceAppearance.shared.update(.init(size: .large))
-        XCTAssertEqual(Spacing.pageMargin, 20 * 1.15, accuracy: 0.001)
+        XCTAssertEqual(Spacing.pageMargin, 16 * 1.15, accuracy: 0.001)
         XCTAssertEqual(ControlMetrics.editorMinWidth, 480 * 1.15, accuracy: 0.001)
         XCTAssertEqual(SettingsMetrics.minWidth, 720 * 1.15, accuracy: 0.001, "window minimums follow the scale")
         XCTAssertEqual(Spacing.tagGap, 6 * 1.15, accuracy: 0.001)
@@ -65,11 +66,11 @@ final class InterfaceAppearanceTests: XCTestCase {
 
     func testDensityChangesOnlyListRows() {
         InterfaceAppearance.shared.update(.init(density: .compact))
-        XCTAssertLessThan(ControlMetrics.listRowMinHeight, 52)
+        XCTAssertLessThan(ControlMetrics.listRowMinHeight, 44)
         XCTAssertLessThan(Spacing.listRowVertical, Spacing.small)
-        XCTAssertEqual(Spacing.pageMargin, 20, "density leaves the rest of the window alone")
+        XCTAssertEqual(Spacing.pageMargin, 16, "density leaves the rest of the window alone")
         InterfaceAppearance.shared.update(.init(density: .comfortable))
-        XCTAssertGreaterThan(ControlMetrics.listRowMinHeight, 52)
+        XCTAssertGreaterThan(ControlMetrics.listRowMinHeight, 44)
     }
 
     func testChangingTheSizeDoesNotRebuildListRows() {

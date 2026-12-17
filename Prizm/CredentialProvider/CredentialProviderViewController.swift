@@ -143,7 +143,20 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 await finishPasskey(record: item.id)
             case .password, .passkeyAssertion:
                 guard let credential = await model.credential(record: item.id, services: model.services) else { return }
+                // Read before finishing: completing the request locks this process's vault, and
+                // the app's session ID must be the one in force when the values were handed over.
+                let account = vault.unlockedAccountID
+                let appSession = AutofillSessionID.current()
                 finish(credential)
+                // The app copies the code if its setting and the item's permissions allow; this
+                // process ends right after filling and could not clear the clipboard later. The
+                // account and time bind the request to this vault session: the app ignores it for
+                // another account or after a lock (`AutofillCodeRequest.accepts`).
+                if completed, let account, let appSession, case .login(let login) = item.content, login.totp != nil {
+                    AutofillCodeRequest.record(itemID: item.id, accountID: account, sessionID: appSession)
+                    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                         CFNotificationName(AutofillCodeRequest.notification as CFString), nil, nil, true)
+                }
             }
             // Only the item ID and the time are shared, for "recently used" ordering.
             if completed { LoginUsage.record(itemID: item.id) }

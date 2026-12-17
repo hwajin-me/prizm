@@ -94,6 +94,10 @@ protocol AuthRepository: AnyObject {
     /// Fast synchronous check suitable for UI binding — does NOT read the Keychain.
     var biometricUnlockAvailable: Bool { get }
 
+    /// Touch ID is set up but waits for the master password: the "Require master password"
+    /// interval (Settings > Security) has run out. The unlock screen explains it.
+    var biometricPausedForPassword: Bool { get }
+
     /// Stores the current vault symmetric key in a biometric-protected Keychain item.
     /// Requires the vault to be unlocked (keys in memory).
     /// - Throws: `AuthError.biometricUnavailable` if the vault is locked.
@@ -106,6 +110,11 @@ protocol AuthRepository: AnyObject {
     /// - Returns: The unlocked `Account`.
     /// - Throws: `AuthError.biometricInvalidated` if biometric enrollment changed.
     func unlockWithBiometrics() async throws -> Account
+}
+
+extension AuthRepository {
+    /// Test doubles and repositories without the interval never pause Touch ID.
+    var biometricPausedForPassword: Bool { false }
 }
 
 // MARK: - Supporting types

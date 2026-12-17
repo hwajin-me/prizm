@@ -422,6 +422,7 @@ private actor MemorySyncStore: AppleSyncStateStore {
         return PlainTestHasher()
     }
     func clearAll() async throws { states = [:] }
+    func clear(scope: String) async throws { states[scope] = nil }
     func state(_ scope: String) -> AppleSyncState { states[scope] ?? AppleSyncState() }
 }
 

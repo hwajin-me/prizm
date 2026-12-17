@@ -54,9 +54,14 @@ struct SecretInput: View {
                     .accessibilityLabel(title)
                     Button { revealed.toggle() } label: {
                         Image(systemName: revealed ? "eye.slash" : "eye")
-                    }.accessibilityLabel(ControlLabels.action(revealed ? "Hide" : "Reveal", field: title))
+                    }
+                    .buttonStyle(.inputAccessory)
+                    .help(revealed ? "Hide" : "Reveal")
+                    .accessibilityLabel(ControlLabels.action(revealed ? "Hide" : "Reveal", field: title))
                     if let generate {
                         Button(action: generate) { Image(systemName: "dice") }
+                            .buttonStyle(.inputAccessory)
+                            .help("Generate")
                             .accessibilityLabel(ControlLabels.action("Generate", field: title))
                     }
                 }
@@ -315,5 +320,51 @@ nonisolated enum PhoneDisplay {
         let number = parsed.e164 ?? parsed.national
         guard !number.isEmpty else { return nil }
         return URL(string: "tel:" + number)
+    }
+}
+
+// MARK: - Buttons inside inputs
+
+/// Icon buttons that sit inside an input row (reveal, generate, copy, clear): plain and
+/// secondary, with a quiet circle while hovered or pressed. Not Liquid Glass: glass is for the
+/// toolbar and floating controls above content (Apple HIG, "Materials"); a glass capsule inside
+/// a text field reads as a second control stacked on the field.
+struct InputAccessoryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        InputAccessoryButtonBody(configuration: configuration)
+    }
+}
+
+extension ButtonStyle where Self == InputAccessoryButtonStyle {
+    static var inputAccessory: InputAccessoryButtonStyle { InputAccessoryButtonStyle() }
+}
+
+/// A view, so it can track hover and read `isEnabled` (custom styles are not dimmed by the
+/// system when disabled).
+private struct InputAccessoryButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    private var foreground: AnyShapeStyle {
+        if !isEnabled { return AnyShapeStyle(HierarchicalShapeStyle.tertiary) }
+        if configuration.role == .destructive { return AnyShapeStyle(Color.red) }
+        return isHovered ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(HierarchicalShapeStyle.secondary)
+    }
+
+    var body: some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .imageScale(.medium)
+            .foregroundStyle(foreground)
+            .frame(width: ControlMetrics.rowAction, height: ControlMetrics.rowAction)
+            .background {
+                Circle()
+                    .fill(HierarchicalShapeStyle.quaternary)
+                    .opacity(isEnabled && (isHovered || configuration.isPressed) ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Circle())
+            .onHover { isHovered = $0 }
     }
 }

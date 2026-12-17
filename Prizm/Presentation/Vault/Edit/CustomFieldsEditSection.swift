@@ -421,7 +421,7 @@ private struct ConcealedValueField: View {
             .font(Typography.fieldValue.monospaced())
             .accessibilityLabel("Value of \(label)")
             Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
-                .buttonStyle(.borderless)
+                .buttonStyle(.inputAccessory)
                 .help(revealed ? "Hide" : "Reveal")
                 .accessibilityLabel(ControlLabels.action(revealed ? "Hide" : "Reveal", field: label))
         }

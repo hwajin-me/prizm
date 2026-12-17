@@ -38,6 +38,8 @@ actor VaultRepositoryImpl: VaultRepository {
     var folderStore: [Folder] = []
     var organizationStore: [Organization] = []
     var collectionStore: [OrgCollection] = []
+    /// Enabled organization policies of the signed-in account (`replaceOrganizationPolicies`).
+    var policyStore: [OrganizationPolicy] = []
 
     /// Internal sync timestamp; not exposed on the protocol (use `GetLastSyncDateUseCase`).
     var lastSyncedAt: Date? = nil
@@ -47,6 +49,9 @@ actor VaultRepositoryImpl: VaultRepository {
     /// Items whose server revision is unknown after a committed mutation. A save first retries
     /// the refresh; a sync (populate) or lock clears the set, so nothing stays blocked.
     var staleMutationIds: Set<String> = []
+    /// Set when the server answered that it has no Archive; the UI then hides the action.
+    /// Per unlock, as the next unlock may be another account or an upgraded server.
+    var archiveUnsupported = false
     /// Our own confirmed content writes, keyed by the context they replaced. A second window of
     /// the same save (double click) finds the confirmed revision here instead of conflicting.
     var ownSuccessors: [CipherUpdateContext: VaultItem] = [:]
@@ -145,6 +150,19 @@ actor VaultRepositoryImpl: VaultRepository {
         logger.info("Vault populated: \(items.count) item(s), \(folders.count) folder(s), \(organizations.count) org(s), \(collections.count) collection(s)")
     }
 
+    func organizationPolicies() -> [OrganizationPolicy] { policyStore }
+
+    func replaceOrganizationPolicies(_ policies: [OrganizationPolicy], expectedGeneration: UInt64) throws {
+        guard expectedGeneration == sessionGeneration else { throw SyncError.sessionChanged }
+        policyStore = policies
+        logger.info("Organization policies: \(policies.count, privacy: .public) enabled")
+    }
+
+    /// The policies that apply to this user, from what this actor holds (no hop).
+    var currentEffectivePolicies: EffectivePolicies {
+        PolicyEvaluator.effective(policies: policyStore, organizations: organizationStore)
+    }
+
     func clearVault() async {
         // Bumped first, before any suspension: every in-flight write checks it after each await.
         sessionGeneration &+= 1
@@ -153,6 +171,7 @@ actor VaultRepositoryImpl: VaultRepository {
         invalidateItemLeases()
         ownSuccessors.removeAll()
         staleMutationIds.removeAll()
+        archiveUnsupported = false
         createdDraftIds.removeAll()
         bulkDepth = 0
         bulkChanged = false
@@ -160,6 +179,7 @@ actor VaultRepositoryImpl: VaultRepository {
         folderStore       = []
         organizationStore = []
         collectionStore   = []
+        policyStore       = []
         lastSyncedAt      = nil
         selectionIndex.removeAll()
         searchIndex.removeAll()
@@ -486,8 +506,24 @@ actor VaultRepositoryImpl: VaultRepository {
 
     // MARK: - Private helpers
 
-    func requireCollectionManager(_ organizationId: String) throws {
-        guard organizationStore.contains(where: { $0.id == organizationId && $0.canManageCollections }) else {
+    /// Collection rights are checked per operation and per collection (see `Organization`);
+    /// the server enforces them again, this only refuses before a request that would fail.
+    func requireCollectionCreator(_ organizationId: String) throws {
+        guard organizationStore.contains(where: { $0.id == organizationId && $0.canCreateCollections }) else {
+            throw SharingError.collectionPermissionDenied
+        }
+    }
+
+    func requireCollectionEditor(_ id: String, organizationId: String) throws {
+        guard let org = organizationStore.first(where: { $0.id == organizationId }),
+              let collection = collectionStore.first(where: { $0.id == id }), org.canEdit(collection) else {
+            throw SharingError.collectionPermissionDenied
+        }
+    }
+
+    func requireCollectionDeleter(_ id: String, organizationId: String) throws {
+        guard let org = organizationStore.first(where: { $0.id == organizationId }),
+              let collection = collectionStore.first(where: { $0.id == id }), org.canDelete(collection) else {
             throw SharingError.collectionPermissionDenied
         }
     }

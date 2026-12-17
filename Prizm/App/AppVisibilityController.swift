@@ -81,7 +81,7 @@ final class AppVisibilityController: NSObject, NSApplicationDelegate, Observable
         NSApp.windows.filter { ($0.isVisible || $0.isMiniaturized) && $0.canBecomeMain && !($0 is NSPanel) }
     }
 
-    private static func isMainWindow(_ window: NSWindow) -> Bool {
+    static func isMainWindow(_ window: NSWindow) -> Bool {  // Internal: AppLifetimeController locks on its close.
         // SwiftUI names WindowGroup windows "<id>-AppWindow-<n>".
         window.identifier?.rawValue.hasPrefix("main") == true
     }

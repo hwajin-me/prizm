@@ -10,9 +10,18 @@ import os
 /// the popover closes.
 nonisolated final class SafariExtensionHandler: SFSafariExtensionHandler {
     override func messageReceived(withName messageName: String, from page: SFSafariPage, userInfo: [String: Any]?) {
-        // Cheapest checks first, before any conversion or task: the only message the script
-        // sends is a reply, and only to a request still waiting (any page can post messages
-        // through a content script it compromised, so everything else is dropped here).
+        // The inline menu's own requests: tiny, and checked again by `SafariInlineMenu`
+        // (active page only, rate-limited) before anything is listed or filled.
+        if messageName == SafariInlineMessage.request {
+            guard let userInfo else { return }
+            var budget = SafariJSON.Budget(nodes: SafariInlineMessage.maxNodes, characters: SafariInlineMessage.maxCharacters)
+            guard case .object(let info)? = SafariJSON(foundation: userInfo, depth: 2, budget: &budget) else { return }
+            Task { @MainActor in SafariInlineMenu.shared.receive(info, from: page) }
+            return
+        }
+        // Cheapest checks first, before any conversion or task: apart from the inline menu, the
+        // only message the script sends is a reply, and only to a request still waiting (any page
+        // can post messages through a content script it compromised, so everything else is dropped here).
         guard messageName == SafariPageMessage.reply, let userInfo,
               let id = userInfo[SafariPageMessage.idKey] as? String, SafariReplyGate.admit(id) else { return }
         // Converted before the hop, within a node and character budget: only bounded,
@@ -24,6 +33,19 @@ nonisolated final class SafariExtensionHandler: SFSafariExtensionHandler {
 
     override func page(_ page: SFSafariPage, willNavigateTo url: URL?) {
         Task { @MainActor in await SafariAppChannel.shared.willNavigate(page, to: url) }
+    }
+
+    /// Open & Fill from the app (`SafariAppBridge.openAndFill`): `itemID` and `url` only.
+    override func messageReceivedFromContainingApp(withName messageName: String, userInfo: [String: Any]? = nil) {
+        guard messageName == PendingOpenFill.messageName, let itemID = userInfo?["itemID"] as? String, let address = userInfo?["url"] as? String,
+              address.utf8.count <= 2048, let url = URL(string: address) else {
+            SafariExtensionState.log.error("Message from the app refused: unknown shape")
+            return
+        }
+        Task { @MainActor in
+            SafariExtensionState.shared.observeVaultSignal()
+            SafariExtensionState.shared.openAndFill.open(itemID: itemID, url: url)
+        }
     }
 
     /// Constant time: no page, vault or badge work on Safari's validation path.
@@ -49,7 +71,10 @@ nonisolated final class SafariExtensionHandler: SFSafariExtensionHandler {
     static let openCommand = "prizm.open"
 
     override func popoverWillShow(in window: SFSafariWindow) {
-        Task { @MainActor in SafariExtensionState.shared.model.perform { await $0.open() } }
+        Task { @MainActor in
+            SafariExtensionState.shared.observeVaultSignal()
+            SafariExtensionState.shared.model.perform { await $0.open() }
+        }
     }
 
     override func popoverDidClose(in window: SFSafariWindow) {
@@ -74,9 +99,48 @@ final class SafariExtensionState {
     nonisolated static let log = Logger(subsystem: "com.prizm", category: "safari-extension")
 
     let channel: SafariAppChannel = .shared
+    private var vaultSignalObserved = false
+
+    /// Registers once, on the first opening, for the app's lock signal (`SafariVaultSignal`):
+    /// rows kept for an instant listing are dropped as soon as the vault locks or switches,
+    /// not when the next popover asks the app.
+    func observeVaultSignal() {
+        guard !vaultSignalObserved else { return }
+        vaultSignalObserved = true
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
+                                        { _, _, _, _, _ in
+                                            Task { @MainActor in
+                                                SafariExtensionState.shared.model.vaultChanged()
+                                                SafariExtensionState.shared.openAndFill.forget()
+                                            }
+                                        },
+                                        SafariVaultSignal.name as CFString, nil, .deliverImmediately)
+    }
     let app = SafariAppClient(warm: { SafariConnection.shared.warm() })
     /// Outlives the popover, so a sign-in flow keeps driving the provider's pages.
     lazy var signIn = SafariSignInDriver(channel: channel, request: { [app] message in await Self.signInReply(app, message) })
+    /// Fills the login in the tab it opened for the app's Open & Fill (`PendingOpenFill`).
+    lazy var openAndFill: SafariOpenAndFill = makeOpenAndFill()
+
+    private func makeOpenAndFill() -> SafariOpenAndFill {
+        let app = self.app
+        let request: @MainActor ([String: SafariJSON]) async throws -> [String: SafariJSON] = { try await app.request($0) }
+        let channel = self.channel
+        let openTab: @MainActor (URL) async -> SafariTabID? = { url in
+            // The tab this extension opens is the only one Open & Fill fills.
+            if let window = await SFSafariApplication.activeWindow() {
+                // SafariServices' async imports of the completion-handler APIs.
+                let tab = await window.openTab(with: url, makeActiveIfPossible: true)
+                return tab.map { channel.id(for: $0) }
+            }
+            let window = await SFSafariApplication.openWindow(with: url)
+            guard let tab = await window?.activeTab() else { return nil }
+            return channel.id(for: tab)
+        }
+        return SafariOpenAndFill(SafariOpenAndFill.Dependencies(
+            channel: channel, request: request, openTab: openTab,
+            replyTimeout: nil, readyInterval: nil, readyAttempts: 40))
+    }
     lazy var model = SafariPopoverModel(.init(
         channel: channel, app: app,
         openApp: { SafariExtensionState.openPrizm() },
@@ -149,3 +213,4 @@ final class SafariPopoverController: SFSafariExtensionViewController {
         view = host
     }
 }
+

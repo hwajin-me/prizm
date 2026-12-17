@@ -26,7 +26,11 @@ extension VaultBrowserViewModel {
     func copy(_ value: String, label: String? = nil, itemID: String? = nil) {
         SecretClipboard.shared.copy(value)
         if let itemID { recordUse(itemID) }
-        let notice = label.map { "Copied \($0)" } ?? "Copied"
+        showNotice(label.map { "Copied \($0)" } ?? "Copied")
+    }
+
+    /// The short capsule "Copied" uses, for other brief notes; VoiceOver announces it.
+    func showNotice(_ notice: String) {
         copyNotice = notice
         AccessibilityNotification.Announcement(notice).post()
         copyNoticeTask?.cancel()

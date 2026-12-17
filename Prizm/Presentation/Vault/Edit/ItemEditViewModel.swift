@@ -118,7 +118,29 @@ final class ItemEditViewModel: ObservableObject {
     }
     var onRequestSync: (() -> Void)?
 
+    /// Why this new item cannot be saved where it is (an organization policy), or nil.
+    var ownershipRefusal: String? {
+        isEditing ? nil : PolicyEvaluator.creationRefusal(organizationId: draft.organizationId, policies: policies)
+    }
+
+    /// Organizations a new item may go to, and whether "My Vault" is still offered.
+    var allowsPersonalOwnership: Bool { !policies.requiresOrganizationOwnership }
+
+    /// Moves a new item between the personal vault and an organization. An organization item
+    /// gets that organization's first writable collection and loses its (personal) folder.
+    func setOwner(_ organizationId: String?) {
+        guard !isEditing, organizationId != draft.organizationId else { return }
+        draft.organizationId = organizationId
+        if let organizationId {
+            draft.folderId = nil
+            draft.collectionIds = PolicyEvaluator.defaultCollections(in: organizationId, collections: collections)
+        } else {
+            draft.collectionIds = []
+        }
+    }
+
     var canSave: Bool {
+        ownershipRefusal == nil &&
         !draft.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving && !iconTransaction.busy
             && (!isEditing || draft.reprompt == 0 || repromptVerified) && revisionIsCurrent
             && metadataValidationError == nil && uriValidationError == nil && totpValidationError == nil
@@ -176,6 +198,9 @@ final class ItemEditViewModel: ObservableObject {
     /// Collections available for the collection picker (all orgs).
     let collections: [OrgCollection]
 
+    /// Organization policies in force when the editor opened (`OrganizationPolicyState`).
+    let policies: EffectivePolicies
+
     /// Retain token for the vault-lock observer.
     private nonisolated(unsafe) var lockObserver: NSObjectProtocol?
 
@@ -184,7 +209,8 @@ final class ItemEditViewModel: ObservableObject {
     /// Edit mode: initialised with an existing item.
     init(item: VaultItem, useCase: any EditVaultItemUseCase, folders: [Folder] = [],
          organizations: [Organization] = [], collections: [OrgCollection] = [],
-         iconTransaction: IconAttachmentTransaction? = nil) {
+         iconTransaction: IconAttachmentTransaction? = nil,
+         policies: EffectivePolicies = OrganizationPolicyState.shared.effective) {
         self.iconTransaction = iconTransaction ?? IconAttachmentTransaction()
         self.draft         = DraftVaultItem(item)
         self.original      = DraftVaultItem(item)
@@ -193,6 +219,7 @@ final class ItemEditViewModel: ObservableObject {
         self.folders       = folders
         self.organizations = organizations
         self.collections   = collections
+        self.policies      = policies
         subscribeToVaultLock()
     }
 
@@ -200,12 +227,23 @@ final class ItemEditViewModel: ObservableObject {
     init(type: ItemType, template: ItemTemplate? = nil, useCase: any CreateVaultItemUseCase, folders: [Folder] = [],
          folderId: String? = nil, organizationId: String? = nil, collectionIds: [String] = [],
          organizations: [Organization] = [], collections: [OrgCollection] = [],
-         editUseCase: (any EditVaultItemUseCase)? = nil) {
+         editUseCase: (any EditVaultItemUseCase)? = nil,
+         policies: EffectivePolicies = OrganizationPolicyState.shared.effective) {
         self.iconTransaction = IconAttachmentTransaction()
         var blank = template.map { DraftVaultItem.blank(template: $0) } ?? DraftVaultItem.blank(type: type)
         blank.folderId       = folderId
         blank.organizationId = organizationId
         blank.collectionIds  = collectionIds
+        // "Remove individual vault": open on an organization instead of a personal item that
+        // could not be saved. Part of the starting point, so it is not an unsaved change.
+        if organizationId == nil, policies.requiresOrganizationOwnership,
+           let owner = PolicyEvaluator.defaultOwner(organizations: organizations, collections: collections,
+                                                    policies: policies) {
+            blank.organizationId = owner.organizationId
+            blank.collectionIds = owner.collectionIds
+            blank.folderId = nil
+        }
+        self.policies      = policies
         self.draft         = blank
         self.original      = blank
         self.editUseCase   = editUseCase
@@ -221,6 +259,10 @@ final class ItemEditViewModel: ObservableObject {
     /// Validates, calls the use case, handles success/failure.
     func save() {
         hasAttemptedSave = true
+        if let refusal = ownershipRefusal {
+            saveError = refusal
+            return
+        }
         if let error = metadataValidationError {
             saveError = error
             return

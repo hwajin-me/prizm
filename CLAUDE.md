@@ -95,14 +95,17 @@ All Presentation layer typography and spacing is defined in one place:
 
 | Token | Value | Role |
 |---|---|---|
-| `pageMargin` | 20pt | Horizontal edges of the detail pane |
-| `pageTop` | 28pt | Above the item title |
-| `pageHeaderBottom` | 12pt | Below the item title |
-| `cardTop` | 12pt | Above each section card |
-| `cardBottom` | 18pt | Below each section card |
-| `headerGap` | 8pt | Between section header label and card |
-| `rowVertical` | 9pt | Field row top/bottom padding |
-| `rowHorizontal` | 12pt | Field row left/right padding |
+| `pageMargin` | 16pt | Horizontal edges of the detail pane (and sheet padding) |
+| `pageTop` | 20pt | Above the item title |
+| `pageHeaderBottom` | 8pt | Below the item title |
+| `cardTop` | 8pt | Above each section card |
+| `cardBottom` | 8pt | Below each section card |
+| `headerGap` | 6pt | Between section header label and card |
+| `rowVertical` | 6pt | Field row top/bottom padding |
+| `rowHorizontal` | 10pt | Field row left/right padding |
+
+Values follow macOS-native density (Apple Passwords, 1Password 8 compact). List rows use
+`ControlMetrics.listRowMinHeight` (44pt) and a 24pt item icon (`Spacing.itemRowIconSize`).
 
 ### Adding new views
 

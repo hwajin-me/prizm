@@ -54,7 +54,7 @@ extension PrizmAPIClientImpl {
 
     func fetchCipher(id: String) async throws -> RawCipher {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        var request = baseRequest(url: base.appendingPathComponent("api/ciphers/\(id)"))
+        var request = baseRequest(url: apiRoot(base).appendingPathComponent("ciphers/\(id)"))
         authorize(&request)
         return try await perform(request: request)
     }
@@ -63,7 +63,7 @@ extension PrizmAPIClientImpl {
         try requireTrustedCipher(id)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         try requireTrustedOrganization(cipher.organizationId)
-        let url = base.appendingPathComponent("api/ciphers/\(id)")
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] updateCipher → PUT \(url.absoluteString, privacy: .private)")
@@ -96,7 +96,7 @@ extension PrizmAPIClientImpl {
     func updateCipherCollections(id: String, collectionIds: [String]) async throws {
         try requireTrustedCipher(id)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers/\(id)/collections")
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)/collections")
         var request = baseRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -113,7 +113,7 @@ extension PrizmAPIClientImpl {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         // PUT /api/ciphers/{id}/delete — soft-delete (moves to Trash, sets deletedDate).
         // Do NOT use DELETE /api/ciphers/{id} here; that endpoint permanently removes the cipher.
-        let url = base.appendingPathComponent("api/ciphers/\(id)/delete")
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)/delete")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] softDeleteCipher → PUT \(url.absoluteString, privacy: .private)")
@@ -134,7 +134,7 @@ extension PrizmAPIClientImpl {
     func permanentDeleteCipher(id: String) async throws {
         try requireTrustedCipher(id)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers/\(id)")
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] permanentDeleteCipher → DELETE \(url.absoluteString, privacy: .private)")
@@ -155,7 +155,7 @@ extension PrizmAPIClientImpl {
     func restoreCipher(id: String) async throws {
         try requireTrustedCipher(id)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers/\(id)/restore")
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)/restore")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] restoreCipher → PUT \(url.absoluteString, privacy: .private)")
@@ -173,12 +173,48 @@ extension PrizmAPIClientImpl {
         }
     }
 
+    // MARK: - archiveCipher / unarchiveCipher
+
+    /// PUT `/api/ciphers/{id}/archive` and `/api/ciphers/{id}/unarchive`, no body.
+    ///
+    /// API reference (Bitwarden open source, `bitwarden/server` `CiphersController`:
+    /// `PutArchive` / `PutUnarchive`, gated by the `ArchiveVaultItems` feature flag, and the
+    /// clients' `DefaultCipherArchiveService`): the server sets or clears `archivedDate` on the
+    /// cipher and returns a `CipherMiniResponseModel`; bulk variants `PUT /ciphers/archive` and
+    /// `/ciphers/unarchive` take `{ "ids": [...] }`. Taken from that source, not from a live
+    /// server in this change; the bulk routes are not used, like Trash, so each item reports
+    /// its own failure. The response body is not read: the repository refetches the cipher.
+    ///
+    /// Servers without the feature (Vaultwarden, or the flag off) answer 404 or 405, which the
+    /// repository turns into `VaultError.archiveUnsupported`. No local-only flag is ever kept.
+    func archiveCipher(id: String) async throws {
+        try await putArchiveState(id: id, action: "archive")
+    }
+
+    func unarchiveCipher(id: String) async throws {
+        try await putArchiveState(id: id, action: "unarchive")
+    }
+
+    private func putArchiveState(id: String, action: String) async throws {
+        try requireTrustedCipher(id)
+        guard let base = baseURL else { throw APIError.baseURLNotSet }
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)/\(action)")
+        var request = baseRequest(url: url)
+        request.httpMethod = "PUT"
+        authorize(&request)
+        // No body, as for restore: the cipher is identified by the path only.
+        try await performEmpty(request: request)
+        if DebugConfig.isEnabled {
+            logger.debug("[debug] \(action, privacy: .public)Cipher ← ok id=\(id, privacy: .private)")
+        }
+    }
+
     // MARK: - createCipher
 
     func createCipher(cipher: RawCipher) async throws -> RawCipher {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         try requireTrustedOrganization(cipher.organizationId)
-        let url = base.appendingPathComponent("api/ciphers")
+        let url = apiRoot(base).appendingPathComponent("ciphers")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] createCipher → POST \(url.absoluteString, privacy: .private)")
@@ -201,7 +237,7 @@ extension PrizmAPIClientImpl {
         try requireTrustedCipher(id)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         try requireTrustedOrganization(cipher.organizationId)
-        var request = baseRequest(url: base.appendingPathComponent("api/ciphers")
+        var request = baseRequest(url: apiRoot(base).appendingPathComponent("ciphers")
             .appendingPathComponent(id).appendingPathComponent("share"))
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -232,7 +268,7 @@ extension PrizmAPIClientImpl {
     func createOrgCipher(cipher: RawCipher) async throws -> RawCipher {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         try requireTrustedOrganization(cipher.organizationId)
-        let url = base.appendingPathComponent("api/ciphers/create")
+        let url = apiRoot(base).appendingPathComponent("ciphers/create")
 
         if DebugConfig.isEnabled {
             logger.debug("[debug] createOrgCipher → POST \(url.absoluteString, privacy: .private)")
@@ -256,7 +292,7 @@ extension PrizmAPIClientImpl {
 
     func updateCipherPartial(id: String, folderId: String?, favorite: Bool) async throws {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers/\(id)/partial")
+        let url = apiRoot(base).appendingPathComponent("ciphers/\(id)/partial")
         var request = baseRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -269,7 +305,7 @@ extension PrizmAPIClientImpl {
 
     func moveCiphersToFolder(ids: [String], folderId: String?) async throws {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/ciphers/move")
+        let url = apiRoot(base).appendingPathComponent("ciphers/move")
         var request = baseRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

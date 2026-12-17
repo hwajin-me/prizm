@@ -118,6 +118,7 @@ extension VaultBrowserViewModel {
         do {
             try await deleteUseCase.execute(id: id)
             logger.info("Item soft-deleted: \(id, privacy: .public)")
+            offerTrashUndo([id])
             if itemSelection?.id == id {
                 let index = listSource.items.firstIndex { $0.id == id } ?? 0
                 let remaining = listSource.items.filter { $0.id != id }

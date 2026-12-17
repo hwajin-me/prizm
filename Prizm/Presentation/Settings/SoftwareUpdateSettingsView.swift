@@ -9,7 +9,7 @@ struct SoftwareUpdatePane: View {
     private var isBusy: Bool {
         switch viewModel.state {
         case .checking, .downloading: true
-        default: viewModel.isSaving
+        default: viewModel.isSaving || viewModel.isInstalling
         }
     }
 
@@ -21,6 +21,13 @@ struct SoftwareUpdatePane: View {
                     LabeledContent("Last checked") { Text(lastChecked, format: .relative(presentation: .named)) }
                 }
                 if let settingsSync { AutomaticUpdateToggle(viewModel: settingsSync) }
+                Toggle(isOn: $viewModel.includePrereleases) {
+                    Text("Include pre-release versions")
+                    // A second text in a toggle's label is the native macOS row description.
+                    Text("Pre-releases are for testing and can be less stable. Turning this off doesn't go back "
+                         + "to an older version: you get the next stable release that is newer than yours.")
+                }
+                .disabled(isBusy)
                 Button("Check Now") { viewModel.checkNow() }
                     .modifier(FloatingActionStyle())
                     .disabled(isBusy)
@@ -88,22 +95,39 @@ struct SoftwareUpdatePane: View {
             }
         case .downloading(let update):
             Section {
-                ProgressView("Downloading and verifying Prizm \(update.version.description)…").controlSize(.small)
+                if let fraction = viewModel.downloadProgress {
+                    ProgressView("Downloading and verifying Prizm \(update.version.description)…", value: fraction)
+                        .controlSize(.small)
+                } else {
+                    ProgressView("Downloading and verifying Prizm \(update.version.description)…").controlSize(.small)
+                }
                 Button("Cancel", role: .cancel) { viewModel.cancel() }
                     .modifier(FloatingActionStyle())
             }
         case .ready(let update, _):
             Section {
-                Label("Prizm \(update.version.description) was downloaded and its developer signature verified.",
+                Label("Prizm \(update.version.description) was downloaded, and its developer signature and notarization verified.",
                       systemImage: "checkmark.seal")
-                Button("Save New Version…") { viewModel.saveAndReveal() }
-                    .modifier(FloatingActionStyle(prominent: true))
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(viewModel.isSaving)
+                if viewModel.canInstallInPlace {
+                    Button("Install and Relaunch") { viewModel.installAndRelaunch() }
+                        .modifier(FloatingActionStyle(prominent: true))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(viewModel.isSaving || viewModel.isInstalling)
+                    if viewModel.isInstalling { ProgressView("Installing and verifying…").controlSize(.small) }
+                    if let installError = viewModel.installError { InlineNotice(message: installError, isError: true) }
+                    Button("Save New Version…") { viewModel.saveAndReveal() }
+                        .modifier(FloatingActionStyle())
+                        .disabled(viewModel.isSaving || viewModel.isInstalling)
+                } else {
+                    Button("Save New Version…") { viewModel.saveAndReveal() }
+                        .modifier(FloatingActionStyle(prominent: true))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(viewModel.isSaving)
+                }
                 if viewModel.isSaving { ProgressView("Saving and verifying…").controlSize(.small) }
                 if let saveError = viewModel.saveError { InlineNotice(message: saveError, isError: true) }
             } footer: {
-                Text("Prizm doesn’t replace itself while it’s running. Choose a folder such as Downloads; Prizm then shows the new copy next to the installed one in Finder. Choosing an older copy that isn’t running replaces it, and it is put back if anything fails.")
+                Text(viewModel.canInstallInPlace ? Self.installFooter : Self.saveFooter)
             }
         case .saved(let location):
             Section {
@@ -114,10 +138,27 @@ struct SoftwareUpdatePane: View {
             } header: {
                 Text("Finish Installing")
             }
+        case .installed(let update, let location):
+            Section {
+                Label("Prizm \(update.version.description) is installed.", systemImage: "checkmark.circle")
+                if let installError = viewModel.installError { InlineNotice(message: installError, isError: true) }
+                Button("Show in Finder") { viewModel.reveal?(location) }
+                    .modifier(FloatingActionStyle())
+            } header: {
+                Text("Finish Installing")
+            }
         case .failed(let message):
             Section { InlineNotice(message: message, isError: true) }
         }
     }
+
+    static let installFooter = """
+        Install and Relaunch replaces this copy of Prizm and moves the previous one to the Trash. \
+        macOS may ask you to allow Prizm to change the folder it is in, and to confirm opening the new version. \
+        If installing isn’t possible, save the new version and move it into place yourself.
+        """
+
+    static let saveFooter = "Choose a folder such as Downloads; Prizm then shows the new copy next to the installed one in Finder. Choosing an older copy that isn’t running replaces it, and it is put back if anything fails."
 
     static let installSteps = """
         1. Choose Quit Prizm Completely (⌥⌘Q).

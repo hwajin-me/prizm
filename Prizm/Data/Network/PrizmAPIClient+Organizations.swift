@@ -16,7 +16,7 @@ extension PrizmAPIClientImpl {
     func createCollection(organizationId: String, encryptedName: String) async throws -> RawCollection {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         try requireTrustedOrganization(organizationId)
-        let url = base.appendingPathComponent("api/organizations/\(organizationId)/collections")
+        let url = apiRoot(base).appendingPathComponent("organizations/\(organizationId)/collections")
         var request = baseRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -28,7 +28,7 @@ extension PrizmAPIClientImpl {
     func renameCollection(id: String, organizationId: String, encryptedName: String) async throws -> RawCollection {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         try requireTrustedOrganization(organizationId)
-        let url = base.appendingPathComponent("api/organizations/\(organizationId)/collections/\(id)")
+        let url = apiRoot(base).appendingPathComponent("organizations/\(organizationId)/collections/\(id)")
         var request = baseRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -40,7 +40,7 @@ extension PrizmAPIClientImpl {
     func deleteCollection(id: String, organizationId: String) async throws {
         try requireTrustedOrganization(organizationId)
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/organizations/\(organizationId)/collections/\(id)")
+        let url = apiRoot(base).appendingPathComponent("organizations/\(organizationId)/collections/\(id)")
         var request = baseRequest(url: url)
         request.httpMethod = "DELETE"
         authorize(&request)

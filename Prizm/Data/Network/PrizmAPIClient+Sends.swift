@@ -42,14 +42,14 @@ extension PrizmAPIClientImpl {
     func uploadSendFile(sendId: String, fileId: String, encryptedFileName: String,
                         encryptedBlob: Data, progress: (@Sendable (Double) -> Void)?) async throws {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/sends").appendingPathComponent(sendId)
+        let url = apiRoot(base).appendingPathComponent("sends").appendingPathComponent(sendId)
             .appendingPathComponent("file").appendingPathComponent(fileId)
         try await uploadMultipart(to: url, fileName: encryptedFileName, blob: encryptedBlob, progress: progress)
     }
 
     func sendFileDownloadURL(accessId: String, fileId: String, passwordHash: String?) async throws -> URL {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        let url = base.appendingPathComponent("api/sends").appendingPathComponent(accessId)
+        let url = apiRoot(base).appendingPathComponent("sends").appendingPathComponent(accessId)
             .appendingPathComponent("access").appendingPathComponent("file").appendingPathComponent(fileId)
         // Anonymous endpoint, as in the Bitwarden web client: no bearer token is sent.
         var request = baseRequest(url: url)
@@ -68,7 +68,7 @@ extension PrizmAPIClientImpl {
 
     private func sendRequest(method: String, id: String? = nil, suffix: [String] = []) throws -> URLRequest {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
-        var url = base.appendingPathComponent("api/sends")
+        var url = apiRoot(base).appendingPathComponent("sends")
         if let id { url.appendPathComponent(id) }
         for component in suffix { url.appendPathComponent(component) }
         var request = baseRequest(url: url)

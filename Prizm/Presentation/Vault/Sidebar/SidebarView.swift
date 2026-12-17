@@ -25,6 +25,10 @@ struct SidebarView: View {
     var onDeleteFolder: ((Folder) -> Void)?
     /// Incremented by File > New Folder (⇧⌘N); starts the inline name field.
     var newFolderRequest: Int = 0
+    /// Incremented by File > Rename Folder… / Rename Collection…: renames the selected one inline.
+    var renameRequest: Int = 0
+    /// Incremented by File > Delete Folder… / Delete Collection…: asks to delete the selected one.
+    var deleteRequest: Int = 0
 
     // Collection actions — provided by VaultBrowserViewModel
     var onCreateCollection: ((String, String) -> Void)?  // (name, organizationId)
@@ -96,9 +100,12 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .environment(\.sidebarSelection, selection)
         .interfaceSidebar()
         .accessibilityLabel("Sidebar")
         .onChange(of: newFolderRequest) { beginNewFolder() }
+        .onChange(of: renameRequest) { beginRenameOfSelection() }
+        .onChange(of: deleteRequest) { deleteSelection() }
         .onChange(of: selection, initial: true) { _, selection in
             // A template chosen elsewhere (menu, search, Back) must not hide inside the closed group.
             if case .template? = selection, !moreCategoriesExpanded { moreCategoriesExpanded = true }
@@ -269,6 +276,12 @@ struct SidebarView: View {
                             onDelete: { deletingSend = $0 })
         case .trash:
             SidebarRowView(title: "Trash", systemImage: "trash", selection: .trash, count: itemCounts[.trash] ?? 0)
+            // Under Trash, as in 1Password; hidden on servers without Archive.
+            if sendViewModel.isArchiveAvailable {
+                SidebarRowView(title: "Archive", systemImage: "archivebox", selection: .archive,
+                               count: itemCounts[.archive] ?? 0)
+                    .accessibilityIdentifier(AccessibilityID.Sidebar.archive)
+            }
         }
     }
 
@@ -283,6 +296,46 @@ struct SidebarView: View {
         case .types:
             ItemType.allCases.contains { shows(.type($0)) } || ItemTemplate.allCases.contains { shows(.template($0)) }
         default: true
+        }
+    }
+
+    private var editTarget: SidebarEditTarget? {
+        SidebarEditTarget.resolve(selection: selection, folders: folders, organizations: organizations,
+                                  collections: collections, readOnly: readOnly)
+    }
+
+    /// The menu-bar twin of the row's Rename: the same inline field, on the selected row. The
+    /// section (and organization) opens first so the field is on screen.
+    private func beginRenameOfSelection() {
+        guard let target = editTarget, target.canRename else { return }
+        switch target.kind {
+        case .folder:
+            guard let folder = folders.first(where: { $0.id == target.id }) else { return }
+            collapsed.remove(.folders)
+            renameText = folder.name.split(separator: "/").last.map(String.init) ?? folder.name
+            renamingFolderId = folder.id
+            isRenameFocused = true
+        case .collection:
+            guard let collection = collections.first(where: { $0.id == target.id }) else { return }
+            collapsed.remove(.organizations)
+            expandedOrgIds.insert(collection.organizationId)
+            collectionRenameText = collection.name
+            renamingCollectionId = collection.id
+            renamingCollectionOrgId = collection.organizationId
+            isCollectionRenameFocused = true
+        }
+    }
+
+    /// Same confirmation as the row's Delete: nothing is deleted from the menu without it.
+    private func deleteSelection() {
+        guard let target = editTarget, target.canDelete else { return }
+        switch target.kind {
+        case .folder:
+            if let folder = folders.first(where: { $0.id == target.id }) { onDeleteFolder?(folder) }
+        case .collection:
+            guard let collection = collections.first(where: { $0.id == target.id }) else { return }
+            collectionToDelete = collection
+            showDeleteCollectionAlert = true
         }
     }
 
@@ -410,15 +463,17 @@ private struct FolderRowLabel: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        SidebarLabel(displayName ?? folder.name, systemImage: "folder")
+        SidebarActionRow(actionsLabel: "Actions for \(displayName ?? folder.name)",
+                         selectionTag: .folder(folder.id)) {
+            SidebarLabel(displayName ?? folder.name, systemImage: "folder")
+        } actions: {
+            Button("Rename…", systemImage: "pencil") { onRename() }.vaultMutationControl()
+            Divider()
+            Button("Delete Folder…", systemImage: "trash", role: .destructive) { onDelete() }.vaultMutationControl()
+        }
             .sidebarCount(count)
             .tag(SidebarSelection.folder(folder.id))
             .listRowBackground(isDropTargeted ? Color.accentColor.opacity(Opacity.dropTarget(contrast)) : Color.clear)
-            .contextMenu {
-                Button("Rename") { onRename() }.vaultMutationControl()
-                Divider()
-                Button("Delete Folder", role: .destructive) { onDelete() }.vaultMutationControl()
-            }
             .dropDestination(for: String.self) { itemIds, _ in
                 // Only known, writable items are accepted; anything else is refused, not "moved".
                 guard !itemIds.isEmpty else { return false }
@@ -511,7 +566,7 @@ private struct OrgDisclosureRow: View {
         }
         .tag(SidebarSelection.organization(org.id))
         .contextMenu {
-            if org.canManageCollections {
+            if org.canCreateCollections {
                 Button("New Collection…") {
                     newCollectionName = ""
                     creatingCollectionInOrg = org.id
@@ -598,29 +653,48 @@ private struct CollectionTreeRow: View {
                 isCollectionRenameFocused = false
             }
         } else if let col = node.collection {
-            SidebarLabel(node.name, systemImage: "tray.2")
+            // Per collection, not per organization: a member may manage one collection and only
+            // read the next (Bitwarden `manage`). A collection with no action gets no "…".
+            if org.canEdit(col) || org.canDelete(col) {
+                SidebarActionRow(actionsLabel: "Actions for \(node.name)",
+                                 selectionTag: .collection(col.id)) {
+                    SidebarLabel(node.name, systemImage: "tray.2")
+                } actions: {
+                    collectionActions(col)
+                }
                 .sidebarCount(itemCounts[.collection(col.id)] ?? 0)
                 .tag(SidebarSelection.collection(col.id))
-                .contextMenu {
-                    if org.canManageCollections {
-                        Button("Rename") {
-                            collectionRenameText    = col.name
-                            renamingCollectionId    = col.id
-                            renamingCollectionOrgId = col.organizationId
-                            isCollectionRenameFocused = true
-                        }
-                        .vaultMutationControl()
-                        Divider()
-                        Button("Delete Collection", role: .destructive) {
-                            onDeleteCollection(col)
-                        }
-                        .vaultMutationControl()
-                    }
-                }
+            } else {
+                SidebarLabel(node.name, systemImage: "tray.2")
+                    .sidebarCount(itemCounts[.collection(col.id)] ?? 0)
+                    .tag(SidebarSelection.collection(col.id))
+            }
         } else {
             // Virtual parent node — not selectable, no context menu
             SidebarLabel(node.name, systemImage: "tray.2")
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension CollectionTreeRow {
+    @ViewBuilder
+    fileprivate func collectionActions(_ col: OrgCollection) -> some View {
+        if org.canEdit(col) {
+            Button("Rename…", systemImage: "pencil") {
+                collectionRenameText    = col.name
+                renamingCollectionId    = col.id
+                renamingCollectionOrgId = col.organizationId
+                isCollectionRenameFocused = true
+            }
+            .vaultMutationControl()
+        }
+        if org.canEdit(col) && org.canDelete(col) { Divider() }
+        if org.canDelete(col) {
+            Button("Delete Collection…", systemImage: "trash", role: .destructive) {
+                onDeleteCollection(col)
+            }
+            .vaultMutationControl()
         }
     }
 }
@@ -636,7 +710,7 @@ private struct SidebarRowView: View {
     var fullTitle:   String? = nil
 
     var body: some View {
-        SidebarLabel(title, systemImage: systemImage)
+        SidebarLabel(title, systemImage: systemImage, tint: SidebarIconTint.color(for: selection))
             .sidebarCount(count)
             .help(fullTitle ?? title)
             .accessibilityLabel(fullTitle ?? title)

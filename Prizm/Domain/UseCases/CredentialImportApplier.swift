@@ -81,6 +81,13 @@ final class CredentialImportApplier {
     func apply(_ work: [(entry: CredentialImportEntry, action: CredentialImportAction)],
                options: CredentialImportOptions, generation: UInt64,
                progress: (Int) -> Void) async throws {
+        // Checked once up front: with "Remove individual vault" in force an import into the
+        // personal vault would fail item by item; refuse it before anything is written.
+        if work.contains(where: { $0.action == .create }),
+           let refusal = PolicyEvaluator.creationRefusal(organizationId: options.organizationID,
+                                                         policies: try await vault.effectivePolicies()) {
+            throw VaultError.policyForbids(refusal)
+        }
         for (entry, action) in work {
             try await checkSession(generation)
             do {

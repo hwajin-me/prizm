@@ -52,6 +52,14 @@ struct TOTPCodeRowView: View {
                         secondsRemaining: code.period - seconds % max(1, code.period))
     }
 
+    /// The code on screen, concealed, in the detail card only (list rows select on drag). The
+    /// card shows this row only once codes may be generated (not hidden, re-prompt verified).
+    private var dragPayload: FieldDragPayload? {
+        guard label != nil, case .code(let code) = state else { return nil }
+        return FieldDragPolicy.payload(value: code.digits, isMasked: true, isSecret: true, hiddenByPolicy: false,
+                                       repromptLocked: false, canCopy: true)
+    }
+
     private var row: some View {
         // In the detail card the label sits above the code, like every other field row.
         VStack(alignment: .leading, spacing: Spacing.compact) {
@@ -114,6 +122,7 @@ struct TOTPCodeRowView: View {
         .sheet(isPresented: $showsLargeType) {
             if case .code(let code) = state { LargeTypeView(title: "One-Time Code for \(name)", value: code.digits) }
         }
+        .fieldDrag(dragPayload)
         .contentShape(Rectangle())
         .onHover { hovering in
             optionalAnimation(.easeInOut(duration: 0.15)) { isHovered = hovering }

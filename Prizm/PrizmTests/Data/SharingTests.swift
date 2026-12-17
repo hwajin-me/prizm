@@ -120,9 +120,11 @@ final class SharingTests: XCTestCase {
             } catch { XCTAssertEqual(error as? SharingError, .collectionPermissionDenied) }
             XCTAssertNil(api.lastCreateCollectionEncryptedName)
         }
-        for role in [OrgRole.owner, .admin, .manager] {
-            XCTAssertTrue(Organization(id: "org", name: "Work", role: role).canManageCollections)
+        for role in [OrgRole.owner, .admin] {
+            XCTAssertTrue(Organization(id: "org", name: "Work", role: role).canEditAnyCollection)
         }
+        // A manager is limited to collections assigned with Manage (`CollectionPermissionTests`).
+        XCTAssertFalse(Organization(id: "org", name: "Work", role: .manager).canEditAnyCollection)
     }
 
     func testMissingOrganizationKeyIsTyped() async throws {

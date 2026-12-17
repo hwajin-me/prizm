@@ -6,6 +6,13 @@ import os
 /// Ciphertext-only storage shared with the offline credential provider.
 nonisolated protocol EncryptedVaultCacheLocation: Sendable {
     var directory: URL { get throws }
+    /// Folders of earlier versions whose snapshot files `EncryptedVaultCache` moves into
+    /// `directory` under its write lock. Reading this never moves or creates anything.
+    var legacyDirectories: [URL] { get throws }
+}
+
+nonisolated extension EncryptedVaultCacheLocation {
+    var legacyDirectories: [URL] { [] }
 }
 
 nonisolated struct AppContainerVaultCacheLocation: EncryptedVaultCacheLocation {
@@ -97,7 +104,8 @@ actor EncryptedVaultCache {
         let lock = try await acquireWriteLock(in: directory)
         defer { close(lock) }
         if let expectedGeneration, expectedGeneration != generation { throw SyncError.sessionChanged }
-        let url = directory.appendingPathComponent("vault.json")
+        migrateLegacySnapshotsLocked(in: directory)
+        let url = directory.appendingPathComponent(Self.fileName(for: snapshot.accountID))
         var options: Data.WritingOptions = [.atomic]
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
         options.insert(.completeFileProtectionUntilFirstUserAuthentication)
@@ -116,8 +124,10 @@ actor EncryptedVaultCache {
         try keychain.write(data: Data(bytes: &bigEndian, count: 8), key: IntegrityKey.generation(snapshot.accountID))
     }
 
-    func read(accountID: String) throws -> EncryptedVaultSnapshot? {
-        let url = try location.directory.appendingPathComponent("vault.json")
+    func read(accountID: String) async throws -> EncryptedVaultSnapshot? {
+        let directory = try location.directory
+        await migrateLegacySnapshots(in: directory)
+        let url = directory.appendingPathComponent(Self.fileName(for: accountID))
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let snapshot = try JSONDecoder().decode(EncryptedVaultSnapshot.self, from: Data(contentsOf: url))
         guard snapshot.accountID == accountID else { return nil }
@@ -128,7 +138,75 @@ actor EncryptedVaultCache {
         return snapshot
     }
 
-    // MARK: - Integrity
+    // MARK: - Files
+
+    /// Every account keeps its own snapshot: with one shared file, syncing account B replaced
+    /// A's copy, and switching to A offline found nothing usable. The name is a digest of the
+    /// local account ID, because IDs can contain "@" (`AccountRegistry.localID`) and the
+    /// shared App Group folder need not list them. Integrity is unchanged: the tag binds the
+    /// account inside the file, not the file name.
+    nonisolated static func fileName(for accountID: String) -> String {
+        let digest = SHA256.hash(data: Data(accountID.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return "vault-\(digest).json"
+    }
+
+    /// The single snapshot file of versions before per-account files.
+    nonisolated static let legacyFileName = "vault.json"
+
+    /// Moves earlier versions' snapshot files into per-account files (see
+    /// `LegacySnapshotMigration`), taking the write lock only when there is something to move.
+    ///
+    /// Fix (red team P2): migration used to run outside the lock, so a sync landing between its
+    /// steps could be overwritten by an older copy while the Keychain counter kept the newer
+    /// generation, and offline unlock then rejected the snapshot until the next sync. Now every
+    /// migration and every write hold the same `flock`, in all processes.
+    /// Failures are logged and keep the earlier files for the next attempt.
+    private func migrateLegacySnapshots(in directory: URL) async {
+        guard hasLegacySnapshots(in: directory) else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                   attributes: [.posixPermissions: 0o700])
+            let lock = try await acquireWriteLock(in: directory)
+            defer { close(lock) }
+            migrateLegacySnapshotsLocked(in: directory)
+        } catch {
+            logger.error("Offline snapshot migration postponed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Caller holds the write lock (`write` calls this inside its transaction, so the lock is
+    /// never taken twice: a second `flock` descriptor in the same process would wait on itself).
+    private func migrateLegacySnapshotsLocked(in directory: URL) {
+        for source in legacySnapshotSources(in: directory) {
+            LegacySnapshotMigration.migrateLogged(source: source, into: directory,
+                                                  afterStaging: migrationHookForTesting)
+        }
+    }
+
+    /// The app container's files first, then this folder's own `vault.json`.
+    private func legacySnapshotSources(in directory: URL) -> [URL] {
+        var sources: [URL] = []
+        do {
+            for folder in try location.legacyDirectories where folder.standardizedFileURL != directory.standardizedFileURL {
+                sources += try LegacySnapshotMigration.snapshotFiles(in: folder)
+            }
+        } catch {
+            logger.error("Earlier offline snapshot folder unreadable: \(error.localizedDescription, privacy: .public)")
+        }
+        let own = directory.appendingPathComponent(Self.legacyFileName)
+        if FileManager.default.fileExists(atPath: own.path) { sources.append(own) }
+        return sources
+    }
+
+    private func hasLegacySnapshots(in directory: URL) -> Bool { !legacySnapshotSources(in: directory).isEmpty }
+
+    #if DEBUG
+    /// Runs inside migration after a candidate is staged and before it is compared and installed.
+    private var migrationHookForTesting: (@Sendable () -> Void)?
+    func setMigrationHookForTesting(_ hook: (@Sendable () -> Void)?) { migrationHookForTesting = hook }
+    #else
+    private let migrationHookForTesting: (@Sendable () -> Void)? = nil
+    #endif
 
     /// False for anything unverifiable; Keychain errors other than "not found" are thrown,
     /// never read as "no key" or "generation 0".
@@ -226,23 +304,58 @@ actor EncryptedVaultCache {
         }
     }
 
+    /// Removes every account's snapshot (the last sign-out, or a server change).
     func wipe() async throws {
         var revocationError: Error?
         do { try await revokeCredentials() } catch { revocationError = error }
         generation &+= 1
-        let url = try location.directory.appendingPathComponent("vault.json")
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
+        let directory = try location.directory
+        if FileManager.default.fileExists(atPath: directory.path) {
+            for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                where Self.isSnapshotFile(file.lastPathComponent) {
+                try FileManager.default.removeItem(at: file)
+            }
+        }
+        // Earlier versions' files would otherwise migrate back after sign-out.
+        for folder in try location.legacyDirectories where folder.standardizedFileURL != directory.standardizedFileURL {
+            for file in try LegacySnapshotMigration.snapshotFiles(in: folder) {
+                try FileManager.default.removeItem(at: file)
+            }
         }
         // A new key next time: no copy of an earlier snapshot verifies after sign-out.
         do { try keychain.delete(key: IntegrityKey.macKey) }
         catch { logger.info("Offline snapshot key already absent") }
         if let revocationError { throw revocationError }
     }
+
+    /// Removes one account's snapshot when that account signs out; the other accounts keep
+    /// theirs and stay readable offline (the shared key is kept). AutoFill sessions are revoked
+    /// so an extension that unlocked the signed-out account must unlock again. In-flight writes
+    /// are invalidated as for `wipe()`; a sync of another account then simply writes again.
+    func wipe(accountID: String) async throws {
+        var revocationError: Error?
+        do { try await revokeCredentials() } catch { revocationError = error }
+        generation &+= 1
+        let directory = try location.directory
+        // First move earlier versions' files, so this account's legacy copy is removed with it.
+        await migrateLegacySnapshots(in: directory)
+        let url = directory.appendingPathComponent(Self.fileName(for: accountID))
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        if let revocationError { throw revocationError }
+    }
+
+    /// Includes migration temp files: they hold ciphertext too, and a crash can leave one.
+    private nonisolated static func isSnapshotFile(_ name: String) -> Bool {
+        LegacySnapshotMigration.isSnapshotFile(name) || LegacySnapshotMigration.isTemporaryFile(name)
+    }
 }
 
-/// Uses the entitled group only when available. Migration never overwrites a newer
-/// group snapshot, and removes the legacy copy only after a successful atomic write.
+/// Uses the entitled group only when available. Snapshots left in the app container by
+/// earlier versions are listed as `legacyDirectories`; `EncryptedVaultCache` moves them under
+/// its write lock. This getter moves nothing: it is also used by other stores and by code that
+/// already holds the lock.
 nonisolated struct AppGroupVaultCacheLocation: EncryptedVaultCacheLocation {
     let groupContainer: @Sendable () -> URL?
     let legacyDirectory: @Sendable () throws -> URL
@@ -259,20 +372,128 @@ nonisolated struct AppGroupVaultCacheLocation: EncryptedVaultCacheLocation {
     var directory: URL {
         get throws {
             guard let container = groupContainer() else { return try legacyDirectory() }
-            let directory = container.appendingPathComponent("EncryptedVault", isDirectory: true)
-            let legacy = try legacyDirectory().appendingPathComponent("vault.json")
-            let destination = directory.appendingPathComponent("vault.json")
-            if FileManager.default.fileExists(atPath: legacy.path) {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                       attributes: [.posixPermissions: 0o700])
-                if !FileManager.default.fileExists(atPath: destination.path) {
-                    try Data(contentsOf: legacy).write(to: destination, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-                }
-                try FileManager.default.removeItem(at: legacy)
-            }
-            return directory
+            return container.appendingPathComponent("EncryptedVault", isDirectory: true)
         }
+    }
+
+    /// Fix (Codex P2): the app-container file and the group file can belong to different
+    /// accounts; each goes to its own account's file instead of one being deleted.
+    var legacyDirectories: [URL] {
+        get throws { groupContainer() == nil ? [] : [try legacyDirectory()] }
+    }
+}
+
+/// Moves snapshot files of earlier versions into per-account files without losing an account.
+///
+/// Earlier versions kept one `vault.json` per folder: the app container (before the App Group)
+/// and the group folder (before per-account files), and the two can hold different accounts.
+/// Each source is therefore routed by the account ID inside it, never by its location.
+/// - Same account in two places: the newer copy wins, by integrity generation and then
+///   revision date. Only the highest generation can verify anyway (`isAuthentic` rejects
+///   anything below the Keychain counter), so keeping it never discards a usable snapshot.
+/// - A source is deleted only after its content is installed or found superseded, so a failure
+///   or crash leaves it for the next attempt; a retry finds an equal copy and only deletes.
+/// - Callers hold `EncryptedVaultCache`'s write lock (the same `flock` every writer in every
+///   process takes), so no sync can land between the comparison and the install. The install
+///   itself is one atomic `rename`, so a crash leaves either the old or the new file.
+/// - Not done: unreadable sources are not moved; nothing can tell their account, and they
+///   would not verify. They stay in place and are logged; the next sync writes fresh files.
+nonisolated enum LegacySnapshotMigration {
+    enum Outcome: Equatable { case absent, installed, superseded }
+
+    private static let logger = Logger(subsystem: "com.prizm", category: "OfflineCache")
+    private static let temporaryPrefix = ".migrate-"
+
+    static func isSnapshotFile(_ name: String) -> Bool {
+        name == EncryptedVaultCache.legacyFileName || (name.hasPrefix("vault-") && name.hasSuffix(".json"))
+    }
+
+    static func isTemporaryFile(_ name: String) -> Bool { name.hasPrefix(temporaryPrefix) }
+
+    /// Snapshot files in a folder of an earlier version; none when the folder does not exist.
+    static func snapshotFiles(in directory: URL) throws -> [URL] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { isSnapshotFile($0.lastPathComponent) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    static func migrateLogged(source: URL, into directory: URL, afterStaging: (() -> Void)? = nil) {
+        do {
+            switch try migrate(source: source, into: directory, afterStaging: afterStaging) {
+            case .absent: break
+            case .installed: logger.info("Offline snapshot moved to its account's file")
+            case .superseded: logger.info("Older duplicate offline snapshot removed")
+            }
+        } catch {
+            logger.error("Offline snapshot migration failed; the earlier file stays for the next attempt: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Caller holds the write lock of `directory` (see the type comment).
+    @discardableResult
+    static func migrate(source: URL, into directory: URL, afterStaging: (() -> Void)? = nil) throws -> Outcome {
+        guard FileManager.default.fileExists(atPath: source.path) else { return .absent }
+        let data: Data
+        do { data = try Data(contentsOf: source) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return .absent // another process migrated it after the existence check
+        }
+        let candidate = try JSONDecoder().decode(EncryptedVaultSnapshot.self, from: data)
+        let destination = directory.appendingPathComponent(EncryptedVaultCache.fileName(for: candidate.accountID))
+        // Already the account's own file in place: nothing to move, and never delete it.
+        if source.standardizedFileURL == destination.standardizedFileURL { return .installed }
+        let outcome = try install(data, candidate, at: destination, in: directory, afterStaging: afterStaging)
+        do { try FileManager.default.removeItem(at: source) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile {
+            logger.info("Earlier offline snapshot already removed by another process")
+        }
+        return outcome
+    }
+
+    /// Newer by integrity generation, then revision date. A copy without integrity never wins
+    /// against one with it, because it can never be read back.
+    static func isNewer(_ lhs: EncryptedVaultSnapshot, than rhs: EncryptedVaultSnapshot) -> Bool {
+        switch (lhs.integrity, rhs.integrity) {
+        case let (left?, right?) where left.generation != right.generation: left.generation > right.generation
+        case (nil, _?): false
+        case (_?, nil): true
+        default: lhs.revisionDate > rhs.revisionDate
+        }
+    }
+
+    private enum Existing { case missing, replaceable, snapshot(EncryptedVaultSnapshot) }
+
+    /// An unreadable file, or one naming another account, is unusable and may be replaced.
+    private static func existing(at url: URL, accountID: String) -> Existing {
+        guard let data = try? Data(contentsOf: url) else {
+            return FileManager.default.fileExists(atPath: url.path) ? .replaceable : .missing
+        }
+        guard let snapshot = try? JSONDecoder().decode(EncryptedVaultSnapshot.self, from: data),
+              snapshot.accountID == accountID else { return .replaceable }
+        return .snapshot(snapshot)
+    }
+
+    private static func install(_ data: Data, _ candidate: EncryptedVaultSnapshot, at destination: URL,
+                                in directory: URL, afterStaging: (() -> Void)?) throws -> Outcome {
+        let temporary = directory.appendingPathComponent(temporaryPrefix + UUID().uuidString + ".json")
+        try data.write(to: temporary, options: .atomic)
+        defer { removeTemporary(temporary) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        afterStaging?()
+        if case .snapshot(let current) = existing(at: destination, accountID: candidate.accountID),
+           !isNewer(candidate, than: current) { return .superseded }
+        guard rename(temporary.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return .installed
+    }
+
+    /// After a successful rename the temp file is gone; otherwise it holds a superseded copy.
+    private static func removeTemporary(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do { try FileManager.default.removeItem(at: url) }
+        catch { logger.error("Offline snapshot temp file not removed: \(error.localizedDescription, privacy: .public)") }
     }
 }
 

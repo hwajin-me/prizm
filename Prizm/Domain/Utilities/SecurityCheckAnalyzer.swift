@@ -123,7 +123,8 @@ nonisolated enum SecurityCheckAnalyzer {
 
         for (index, item) in items.enumerated() {
             if index % Policy.cancellationStride == 0 { try Task.checkCancellation() }
-            guard !item.isDeleted else { continue }
+            // Watchtower checks what is in use: archived items are left out, as in 1Password.
+            guard item.isInActiveVault else { continue }
             summaries[item.id] = SecurityItemSummary(id: item.id, name: item.name, type: itemType(of: item),
                                                      revisionDate: item.revisionDate)
 
@@ -193,7 +194,7 @@ nonisolated enum SecurityCheckAnalyzer {
         var candidates: [BreachCandidate] = []
         var revisions: [String: Date] = [:]
         var skipped = 0
-        for item in items where !item.isDeleted {
+        for item in items where item.isInActiveVault {
             guard case .login(let login) = item.content, let password = login.password,
                   item.canViewPassword(in: collections) else { continue }
             guard item.reprompt == 0 else { skipped += 1; continue }

@@ -70,6 +70,9 @@ nonisolated struct RawCipher: Codable {
     var edit: Bool? { unknown["edit"]?.boolValue ?? unknown["Edit"]?.boolValue }
     /// Bitwarden `CipherDetailsResponseModel.ViewPassword`; nil when the server did not send it.
     var viewPassword: Bool? { unknown["viewPassword"]?.boolValue ?? unknown["ViewPassword"]?.boolValue }
+    /// Bitwarden `CipherDetailsResponseModel.ArchivedDate` (ISO-8601 UTC); nil when the item is
+    /// not archived or the server has no Archive. Response-only: archiving is its own request.
+    var archivedDate: String? { unknown["archivedDate"]?.stringValue ?? unknown["ArchivedDate"]?.stringValue }
     /// Bitwarden `CipherPermissionsResponseModel` (`delete`, `restore`); nil on older servers.
     func permission(_ name: String) -> Bool? {
         guard case .object(let values)? = unknown["permissions"] ?? unknown["Permissions"] else { return nil }
@@ -181,6 +184,11 @@ nonisolated enum JSONValue: Codable, Equatable, Hashable, Sendable {
 
     var boolValue: Bool? {
         if case .bool(let value) = self { return value }
+        return nil
+    }
+
+    var stringValue: String? {
+        if case .string(let value) = self { return value }
         return nil
     }
 

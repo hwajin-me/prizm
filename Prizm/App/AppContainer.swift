@@ -19,6 +19,8 @@ final class AppContainer: ObservableObject {
     let biometricKeychain: BiometricKeychainServiceImpl
     let vaultStore:    VaultRepositoryImpl
     let itemHistory:   any ItemHistoryRepository
+    /// Username generation, including forwarded email aliases with Keychain-held service tokens.
+    let usernameGeneration: UsernameGeneration
     /// Rebuilds the system AutoFill index when the login order or priority field changed.
     let refreshAutoFillRanks: () async -> Void
     let faviconLoader: FaviconLoader
@@ -125,6 +127,10 @@ final class AppContainer: ObservableObject {
         let crypto        = PrizmCryptoServiceImpl()
         let keychain      = KeychainServiceImpl()
         let biometricKeychain = BiometricKeychainServiceImpl()
+        let forwarderTokens = ForwarderTokenStoreImpl(keychain: keychain)
+        usernameGeneration = UsernameGeneration(
+            forwarder: ForwardedAliasGenerator(clients: EmailForwarderClients.all(), tokens: forwarderTokens),
+            tokens: forwarderTokens)
         let keyCache      = VaultKeyCache()
         let offlineCache = EncryptedVaultCache()
         let accessState = VaultAccessState()
@@ -241,14 +247,15 @@ final class AppContainer: ObservableObject {
             accessMode: { await accessState.mode },
             create: CreateVaultItemUseCaseImpl(repository: vault),
             edit: EditVaultItemUseCaseImpl(repository: vault),
-            verifyPassword: { try await verifyMaster.execute($0) }
+            verifyPassword: { try await verifyMaster.execute($0) },
+            collections: { try await vault.collections() }
         ))
         let exchangeService = CredentialExchangeServiceImpl(vault: vault)
         let exchangeDestination: @MainActor () -> CredentialExchangeDestination? = { [weak auth] in
             auth?.storedAccount().map { account in
                 let base = account.serverEnvironment.base
                 return CredentialExchangeDestination(server: base.host ?? base.absoluteString, account: account.email,
-                                                     scope: base.absoluteString + "\n" + account.userId)
+                                                     scope: AppleSyncScope.of(account))
             }
         }
         let appleSyncStore = AppleSyncStateStoreImpl(keychain: keychain)
@@ -442,6 +449,7 @@ final class AppContainer: ObservableObject {
         )
         let verifyMasterPassword = VerifyMasterPasswordUseCaseImpl(auth: authRepository)
         model.verifyPassword = { password in try await verifyMasterPassword.execute(password) }
+        model.archiveUseCase = ArchiveVaultItemUseCaseImpl(repository: vaultStore)
         // A save, delete or upload can be the first to learn that the session was revoked.
         Task { [apiClient] in
             await apiClient.setSessionExpiredHandler { [weak model] in model?.onSessionRevoked?() }

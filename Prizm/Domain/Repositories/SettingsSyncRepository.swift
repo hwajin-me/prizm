@@ -67,12 +67,25 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
     }
     /// Stored sorted, so equal sets encode alike and an unchanged choice never looks changed.
     private var hiddenSidebarCategoryList: [String] = []
+    /// Settings > Security > "Require master password": days Touch ID may unlock before the
+    /// master password is needed again (`AppVisibilityPolicy.reauthIntervalOptions`; 0 = every
+    /// unlock, -1 = never). 14 days by default, as 1Password and Apple Passwords do. The name
+    /// avoids "password", which settings sync forbids in field names.
+    var reauthIntervalDays: Int = 14
+    /// Lock when the last main window closes. Off by default: closing the window to the menu
+    /// bar is how Prizm is normally put away.
+    var lockWhenWindowClosed: Bool = false
+    /// System events that lock the vault. All on by default, as before they were settings.
+    var lockOnSleep: Bool = true
+    var lockOnScreenLock: Bool = true
+    var lockOnScreensaver: Bool = true
+    var lockOnUserSwitch: Bool = true
 
     init(serverURL: String = "", accountEmail: String = "", apiURL: String = "", identityURL: String = "", iconsURL: String = "", appearance: Appearance = .system) {
         self.serverURL = serverURL; self.accountEmail = accountEmail
         self.apiURL = apiURL; self.identityURL = identityURL; self.iconsURL = iconsURL; self.appearance = appearance
     }
-    enum CodingKeys: String, CodingKey { case biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme, hiddenSidebarCategoryList = "hiddenSidebarCategories" }
+    enum CodingKeys: String, CodingKey { case biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme, hiddenSidebarCategoryList = "hiddenSidebarCategories", reauthIntervalDays, lockWhenWindowClosed, lockOnSleep, lockOnScreenLock, lockOnScreensaver, lockOnUserSwitch }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         biometricUnlockPreferred = try c.decodeIfPresent(Bool.self, forKey: .biometricUnlockPreferred) ?? biometricUnlockPreferred
@@ -135,6 +148,23 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
         if let values = try? c.decodeIfPresent([String].self, forKey: .hiddenSidebarCategoryList) {
             hiddenSidebarCategories = Set(values.filter(HiddenSidebarCategories.isKey).prefix(HiddenSidebarCategories.maxCount))
         }
+        // Security choices added later: absent in older payloads, so the defaults apply. An
+        // interval a newer Mac added falls back to the default rather than rejecting the payload.
+        if let value = try c.decodeIfPresent(Int.self, forKey: .reauthIntervalDays),
+           AppVisibilityPolicy.reauthIntervalOptions.contains(value) {
+            reauthIntervalDays = value
+        }
+        lockWhenWindowClosed = try c.decodeIfPresent(Bool.self, forKey: .lockWhenWindowClosed) ?? lockWhenWindowClosed
+        lockOnSleep = try c.decodeIfPresent(Bool.self, forKey: .lockOnSleep) ?? lockOnSleep
+        lockOnScreenLock = try c.decodeIfPresent(Bool.self, forKey: .lockOnScreenLock) ?? lockOnScreenLock
+        lockOnScreensaver = try c.decodeIfPresent(Bool.self, forKey: .lockOnScreensaver) ?? lockOnScreensaver
+        lockOnUserSwitch = try c.decodeIfPresent(Bool.self, forKey: .lockOnUserSwitch) ?? lockOnUserSwitch
+    }
+
+    /// The system events that lock the vault, as chosen in Settings > Security.
+    var lockTriggers: LockTriggers {
+        LockTriggers(sleep: lockOnSleep, screenLock: lockOnScreenLock, screensaver: lockOnScreensaver,
+                     userSwitch: lockOnUserSwitch, windowClosed: lockWhenWindowClosed)
     }
 
     /// Sort and filter names are short ASCII identifiers, never free text.
@@ -167,6 +197,7 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
               Self.sortFieldOptions.contains(vaultSortField), Self.listFilterOptions.contains(vaultListFilter),
               Self.interfaceSizeOptions.contains(interfaceSize), Self.listDensityOptions.contains(listDensity),
               Self.themeOptions.contains(theme),
+              AppVisibilityPolicy.reauthIntervalOptions.contains(reauthIntervalDays),
               hiddenSidebarCategoryList.count <= HiddenSidebarCategories.maxCount,
               hiddenSidebarCategoryList.allSatisfy(HiddenSidebarCategories.isKey),
               ["password", "passphrase"].contains(pwgenMode) else { throw SettingsSyncError.invalidRemoteSettings }
@@ -202,7 +233,7 @@ nonisolated enum HiddenSidebarCategories {
         case .type(let type): "type.\(type.rawValue)"
         case .template(let template): "template.\(template.rawValue)"
         case .tag: tags
-        case .allItems, .trash, .folder, .newFolder, .organization, .collection, .newCollection: nil
+        case .allItems, .trash, .archive, .folder, .newFolder, .organization, .collection, .newCollection: nil
         }
     }
 
@@ -255,8 +286,8 @@ nonisolated enum AppVisibilityPolicy {
     static func stricterTimeout(local: Double, remote: Double) -> Double {
         remote == 0 ? local : (local == 0 ? remote : min(local, remote))
     }
-    /// Inactivity before the master password (or Touch ID) is required again. 0 = Never.
-    /// Sleep and screen lock always lock, independent of this value.
+    /// "Lock after inactivity": seconds without input before the vault locks. 0 = Never.
+    /// Sleep, screen lock, screen saver and user switching lock as chosen in Settings.
     static let lockTimeoutOptions: [Double] = [60, 300, 600, 1800, 3600, 86_400, 0]
 
     /// Picker rows: the fixed options plus a stored value outside them (an older or synced
@@ -326,8 +357,68 @@ nonisolated enum AppVisibilityPolicy {
         return next
     }
 
+    /// "Require master password" choices in days: every unlock, 1, 7, 14, 30 days, never (-1).
+    static let reauthIntervalOptions: [Int] = [0, 1, 7, 14, 30, -1]
+    static let reauthNever = -1
+
+    /// Another Mac may shorten how long Touch ID unlocks without the master password here,
+    /// never lengthen it (Never counts as longest).
+    static func stricterReauthInterval(local: Int, remote: Int) -> Int {
+        func length(_ days: Int) -> Int { days == reauthNever ? Int.max : days }
+        return length(remote) < length(local) ? remote : local
+    }
+
+    /// Another Mac may turn a lock trigger on here, never off.
+    static func stricterLockTrigger(local: Bool, remote: Bool) -> Bool { local || remote }
+
+    /// Whether Touch ID must wait for the master password.
+    ///
+    /// - Security goal: biometrics alone do not keep a vault open forever; the master password
+    ///   is proven again at least every `intervalDays` (Settings > Security).
+    /// - Fails closed: no record (first unlock after this setting shipped, or after a restore)
+    ///   and a record in the future (the clock was set back) both require the password.
+    /// - Relaunch: unchanged. Quitting and reopening Prizm does not by itself require the
+    ///   password; only the interval (or "Every unlock") does.
+    static func requiresMasterPassword(lastPasswordUnlock: Date?, intervalDays: Int, now: Date) -> Bool {
+        if intervalDays == reauthNever { return false }
+        guard intervalDays > 0, let last = lastPasswordUnlock, last <= now else { return true }
+        return now.timeIntervalSince(last) >= Double(intervalDays) * 86_400
+    }
+
+    /// Lock when a main window closes only if the setting is on and no other main window
+    /// (visible or minimized) stays open; Settings and About windows do not count.
+    static func shouldLockOnWindowClose(enabled: Bool, closingIsMain: Bool, otherMainWindows: Int) -> Bool {
+        enabled && closingIsMain && otherMainWindows == 0
+    }
+
     /// ⌘Q and Quit Completely ask first only when closing would discard work.
     static func needsDiscardConfirmation(hasSheet: Bool, hasUnsavedEdit: Bool) -> Bool {
         hasSheet || hasUnsavedEdit
+    }
+}
+
+// MARK: - Lock triggers
+
+/// A system event that can lock the vault.
+nonisolated enum SystemLockEvent: Equatable, Sendable {
+    case sleep, screenLock, screensaver, userSwitch
+}
+
+/// Which system events lock the vault (Settings > Security). The defaults are the behaviour
+/// from before these were settings: every system event locks, closing the window does not.
+nonisolated struct LockTriggers: Equatable, Sendable {
+    var sleep = true
+    var screenLock = true
+    var screensaver = true
+    var userSwitch = true
+    var windowClosed = false
+
+    func shouldLock(on event: SystemLockEvent) -> Bool {
+        switch event {
+        case .sleep: sleep
+        case .screenLock: screenLock
+        case .screensaver: screensaver
+        case .userSwitch: userSwitch
+        }
     }
 }

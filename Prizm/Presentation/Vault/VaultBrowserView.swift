@@ -52,6 +52,9 @@ struct VaultBrowserView: View {
     @State private var isSearchFieldFocused = false
     @State private var bulkTrashPending: [String] = []
     @State private var newFolderRequest = 0
+    /// File › Rename… / Delete… on the sidebar's selected folder or collection.
+    @State private var renameSidebarRequest = 0
+    @State private var deleteSidebarRequest = 0
     /// Kept for the whole unlocked session so breach results survive leaving the screen. The
     /// model clears its own findings on lock; dropping it here also frees it.
     @State private var securityCheckModel: SecurityCheckViewModel?
@@ -156,6 +159,7 @@ struct VaultBrowserView: View {
         case .folder: ("Empty Folder", "Drag items here or choose Move to Folder.")
         case .collection, .organization: ("No Items", "Nothing in this collection is shared with you.")
         case .allItems: ("No Items", "Choose New Item to add your first login.")
+        case .archive: ("No Archived Items", "Archive items you want to keep but no longer use. They stay out of search, Watchtower and AutoFill.")
         default: ("No Items", "No items in this category.")
         }
     }
@@ -269,7 +273,7 @@ struct VaultBrowserView: View {
             return [ItemListCreateAction(title: "New \(template.title)", symbol: template.symbol) { createFromTemplate(template) }]
         case .allItems, .favorites, .folder, .collection, .organization, .tag:
             return ItemType.allCases.map(create)
-        case .trash, .verificationCodes, .securityCheck, .newFolder, .newCollection:
+        case .trash, .archive, .verificationCodes, .securityCheck, .newFolder, .newCollection:
             return []
         }
     }
@@ -399,6 +403,8 @@ struct VaultBrowserView: View {
                         showDeleteFolderAlert = true
                     },
                     newFolderRequest: newFolderRequest,
+                    renameRequest: renameSidebarRequest,
+                    deleteRequest: deleteSidebarRequest,
                     onCreateCollection: { name, orgId in viewModel.createCollection(name: name, organizationId: orgId) },
                     onRenameCollection: { id, orgId, name in viewModel.renameCollection(id: id, organizationId: orgId, name: name) },
                     onDeleteCollection: { id, orgId in viewModel.deleteCollection(id: id, organizationId: orgId) }
@@ -437,8 +443,11 @@ struct VaultBrowserView: View {
                         .accessibilityIdentifier(AccessibilityID.Create.newItemButton)
                         .menuIndicator(.visible)
                         .vaultMutationControl()
+                        // An organization's "Disable Send" policy: unavailable, and the tooltip says why.
+                        let sendRefusal = PolicyEvaluator.sendRefusal(policies: OrganizationPolicyState.shared.effective)
                         Button("New Send…", systemImage: "paperplane") { showCreateSend = true }
-                            .help("New Send")
+                            .help(sendRefusal ?? "New Send")
+                            .disabled(sendRefusal != nil)
                             .vaultMutationControl()
                     }
                 }
@@ -451,7 +460,15 @@ struct VaultBrowserView: View {
             },
             detail: {
                 itemDetail
-                .overlay(alignment: .bottom) { copyFeedback }
+                .overlay(alignment: .bottom) {
+                    // Undo above "Copied", so a copy right after a delete never covers Undo.
+                    VStack(spacing: Spacing.none) {
+                        RemovalUndoToast(model: viewModel.removalUndo) {
+                            Task { await viewModel.undoLastRemoval() }
+                        }
+                        copyFeedback
+                    }
+                }
                 .toolbar { detailToolbar }
             }
         )
@@ -574,6 +591,7 @@ struct VaultBrowserView: View {
             permissions: viewModel.itemSelection.map { viewModel.permissions(for: $0) } ?? .full,
             selectionCount: viewModel.selectedItemIDs.count,
             readOnly: viewModel.isReadOnly, canShare: !viewModel.organizations.isEmpty,
+            canArchive: viewModel.isArchiveAvailable,
             perform: { action in if let item = viewModel.itemSelection { performMenuAction(action, item: item) } },
             performBulk: { performBulk($0) },
             save: { viewModel.triggerSave() }, canSave: viewModel.editSheetOpen,
@@ -586,8 +604,20 @@ struct VaultBrowserView: View {
             create: { viewModel.createTemplate = nil; viewModel.createItemType = $0 },
             template: { createFromTemplate($0) },
             newFolder: { newFolderRequest += 1 },
+            // As the sidebar sees it: global search shows no sidebar selection, so nothing to rename.
+            sidebarTarget: SidebarEditTarget.resolve(selection: viewModel.isGlobalSearch ? nil : viewModel.sidebarSelection,
+                                                     folders: viewModel.folders,
+                                                     organizations: viewModel.organizations,
+                                                     collections: viewModel.collections, readOnly: viewModel.isReadOnly),
+            renameSidebarTarget: { renameSidebarRequest += 1 },
+            deleteSidebarTarget: { deleteSidebarRequest += 1 },
+            folders: viewModel.folders,
+            movableItemIDs: movableItemIDs,
+            moveToFolder: { ids, folderId in viewModel.moveItemsToFolder(itemIds: ids, folderId: folderId) },
+            isEditingText: isSearchFieldFocused || viewModel.editSheetOpen,
             importAuthenticator: importAuthenticatorAction))
         .environment(\.vaultCanShare, !viewModel.organizations.isEmpty)
+        .environment(\.vaultCanArchive, viewModel.isArchiveAvailable)
         .sheet(isPresented: Binding(get: { viewModel.verificationItem != nil }, set: { if !$0 { viewModel.cancelVerification() } }),
                onDismiss: {
                    let action = afterVerification
@@ -714,6 +744,14 @@ struct VaultBrowserView: View {
             .accessibilityValue(item.isFavorite ? "Favorite" : "Not favorite")
             .vaultMutationControl()
         }
+        if PendingOpenFill.website(of: item) != nil {
+            ToolbarItem(placement: .primaryAction) {
+                Button(VaultMenuAction.openAndFill.rawValue, systemImage: VaultMenuAction.openAndFill.symbol) {
+                    performMenuAction(.openAndFill, item: item)
+                }
+                .help("Open the website in your browser; Prizm's Safari extension fills this login there")
+            }
+        }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) {
             Button("Edit") { performMenuAction(.edit, item: item) }
@@ -792,6 +830,14 @@ struct VaultBrowserView: View {
         else if available.contains(.openWebsite) { performMenuAction(.openWebsite, item: item) }
     }
 
+    /// The selected items Item › Move to Folder can move: personal, not in Trash. Organization
+    /// items live in collections, as in the list's own Move to Folder.
+    private var movableItemIDs: [String] {
+        let selected = viewModel.selectedItemIDs.count > 1
+            ? viewModel.selectedItems : (viewModel.itemSelection.map { [$0] } ?? [])
+        return selected.filter { $0.organizationId == nil && !$0.isDeleted }.map(\.id)
+    }
+
     private func performBulk(_ action: VaultBulkAction) {
         let ids = Array(viewModel.selectedItemIDs)
         guard !ids.isEmpty else { return }
@@ -825,6 +871,14 @@ struct VaultBrowserView: View {
                ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 NSWorkspace.shared.open(url)
                 viewModel.recordUse(item.id)
+            }
+        case .openAndFill:
+            Task {
+                switch await SafariAppBridge.openAndFill(item) {
+                case .fillingInSafari: viewModel.recordUse(item.id)
+                case .openedWithoutFill: viewModel.showNotice("Opened — use Prizm in Safari to fill")
+                case .nothingToOpen: break
+                }
             }
         case .username, .password, .website:
             if case .login(let login) = item.content {
@@ -863,6 +917,13 @@ struct VaultBrowserView: View {
         case .share: if item.organizationId == nil && !viewModel.organizations.isEmpty { sharingItem = item }
         case .trash: bulkTrashPending = [item.id]
         case .restore: Task { await viewModel.performRestore(id: item.id) }
+        case .archive, .unarchive:
+            // Hidden when the server has no Archive; a shortcut or stale menu still says why.
+            guard viewModel.isArchiveAvailable else {
+                viewModel.actionError = VaultError.archiveUnsupported.localizedDescription
+                return
+            }
+            Task { await viewModel.setArchived(action == .archive, ids: [item.id]) }
         }
     }
 

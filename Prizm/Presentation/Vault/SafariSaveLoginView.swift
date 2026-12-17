@@ -20,7 +20,7 @@ struct SafariSaveLoginView: View {
                     Picker("Save as", selection: $model.target) {
                         Text("New login").tag(SafariSaveLoginViewModel.Target.new)
                         ForEach(model.candidates) { item in
-                            Text("Update “\(item.name)”" + username(item).map { " — \($0)" }.orEmpty)
+                            Text("Update password for “\(item.name)”" + username(item).map { " — \($0)" }.orEmpty)
                                 .tag(SafariSaveLoginViewModel.Target.update(item.id))
                         }
                     }
@@ -86,7 +86,7 @@ struct SafariSaveLoginView: View {
                         .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(model.isSaving ? "Saving…" : "Save") { Task { await model.save() } }
+                    Button(model.isSaving ? "Saving…" : (model.target == .new ? "Save" : "Update Password")) { Task { await model.save() } }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!model.canSave)
                 }

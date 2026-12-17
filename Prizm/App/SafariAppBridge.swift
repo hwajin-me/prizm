@@ -1,3 +1,5 @@
+import AppKit
+import SafariServices
 import Combine
 import Foundation
 import Darwin
@@ -13,16 +15,137 @@ import os
     private var lastEpoch: UInt64?
     private var watcher: Task<Void, Never>?
     private var prewarming: Task<Void, Never>?
+    private var terminating: (any NSObjectProtocol)?
     private weak var root: RootViewModel?
     private let vault: VaultRepositoryImpl
     /// Save Login and Generate Password. Nil: the bridge answers those with "rejected".
     private let saves: SafariSaveCoordinator?
-    static func start(root: RootViewModel, vault: VaultRepositoryImpl, saves: SafariSaveCoordinator? = nil) {
+    /// `activeAccountID`: the account whose vault the app has open (AutoFill requests name theirs).
+    static func start(root: RootViewModel, vault: VaultRepositoryImpl, saves: SafariSaveCoordinator? = nil,
+                      activeAccountID: @escaping @MainActor () -> String?) {
         guard !AppContainer.isRunningTests else { return }
         let bridge = SafariAppBridge(root: root, vault: vault, saves: saves)
+        bridge.activeAccountID = activeAccountID
         retained = bridge
+        // Quitting ends every vault session: the extension must not keep showing rows.
+        bridge.terminating = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+                signalVaultChange()
+                // The session ends with the app: no AutoFill request may be stamped with it.
+                AutofillSessionID.publish(unlocked: false)
+            }
+        // The system AutoFill extension asks for a filled login's code (`AutofillCodeRequest`).
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(bridge).toOpaque(),
+                                        { _, _, _, _, _ in Task { @MainActor in await SafariAppBridge.retained?.copyRequestedCode() } },
+                                        AutofillCodeRequest.notification as CFString, nil, .deliverImmediately)
         bridge.watch(root)
         bridge.listen()
+    }
+
+    // MARK: - Open & Fill
+
+    enum OpenAndFillResult { case fillingInSafari, openedWithoutFill, nothingToOpen }
+
+    /// Asks Prizm's Safari extension to open the item's website in a tab of its own and fill
+    /// it there (`SafariOpenAndFill`). When the extension cannot be reached (turned off, or
+    /// Safari not running), the website opens in the default browser and nothing is filled.
+    static func openAndFill(_ item: VaultItem) async -> OpenAndFillResult {
+        guard let url = PendingOpenFill.website(of: item) else { return .nothingToOpen }
+        let failure: (any Error)? = await withCheckedContinuation { done in
+            SFSafariApplication.dispatchMessage(withName: PendingOpenFill.messageName,
+                                                toExtensionWithIdentifier: PendingOpenFill.extensionIdentifier,
+                                                userInfo: ["itemID": item.id, "url": url.absoluteString]) { done.resume(returning: $0) }
+        }
+        guard let failure else {
+            // The extension opens the tab; Safari comes to the front so the user sees it fill.
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first?.activate()
+            return .fillingInSafari
+        }
+        log.info("Open & Fill without the Safari extension: \(String(describing: type(of: failure)), privacy: .public)")
+        NSWorkspace.shared.open(url)
+        return .openedWithoutFill
+    }
+
+    // MARK: - Verification code after filling
+
+    /// Copies the current code of a just-filled login through `SecretClipboard` (concealed,
+    /// this Mac only, cleared by the clipboard setting and on lock) when the setting, the
+    /// item's reprompt and its collection's password visibility allow (`AutofillCodeCopy`).
+    private func copyCodeAfterFill(itemID: String, session: AutofillSession) async -> Bool {
+        do {
+            return try await codeCopier.copyCode(itemID: itemID, session: session)
+        } catch {
+            Self.log.error("Verification code not copied: \(String(describing: type(of: error)), privacy: .public)")
+            return false
+        }
+    }
+
+    private var codeCopier: AutofillCodeCopier {
+        let vault = self.vault
+        return AutofillCodeCopier(
+            current: { [weak self] in
+                // The generation first (an await), then the root's state with no await after
+                // it: a lock or switch on the main actor cannot slip in before the caller acts.
+                let generation = await vault.sessionGeneration
+                guard let root = self?.root, root.isVaultUnlocked, !root.safariBlocked else { return nil }
+                return AutofillSession(epoch: root.safariEpoch, generation: generation)
+            },
+            item: { id in
+                let snapshot = try await vault.itemsSnapshot()
+                guard let item = snapshot.items.first(where: { $0.id == id }) else { return nil }
+                let collections = item.organizationId == nil ? [] : try await vault.collections()
+                return (item, item.organizationId == nil || item.canViewPassword(in: CollectionIndex(collections)))
+            },
+            code: { seed in try await GenerateTOTPCodeUseCaseImpl(crypto: PrizmCryptoServiceImpl()).execute(seed: seed, at: Date()).digits },
+            copy: { SecretClipboard.shared.copy($0) },
+            enabled: { AutofillCodeCopy.isEnabled(in: AppDefaults.store) })
+    }
+
+    /// The system AutoFill extension filled a login: take its single-use request.
+    private func copyRequestedCode() async {
+        // The session is captured with no await before the request is judged, so the request
+        // is held against exactly this session; the generation read below cannot adopt a later
+        // one, because any lock, unlock or switch also changes the epoch checked after it.
+        guard let root, root.isVaultUnlocked, !root.safariBlocked else { return }
+        let epoch = root.safariEpoch
+        guard let request = AutofillCodeRequest.take() else { return }
+        guard publishedEpoch == epoch,
+              AutofillCodeRequest.accepts(request, activeAccountID: activeAccountID(), currentSessionID: AutofillSessionID.current()) else {
+            Self.log.info("AutoFill code request ignored: another account or another vault session")
+            return
+        }
+        let generation = await vault.sessionGeneration
+        guard root.safariEpoch == epoch, root.isVaultUnlocked, !root.safariBlocked else { return }
+        _ = await copyCodeAfterFill(itemID: request.itemID, session: AutofillSession(epoch: epoch, generation: generation))
+    }
+
+    /// An "ok" fill reply that carries values (not a "Sign in with" button to press).
+    nonisolated static func filledValues(_ reply: Data) -> Bool {
+        guard let object = replyObject(reply), object["status"] as? String == "ok",
+              let fields = object["fields"] as? [String: Any] else { return false }
+        return !fields.isEmpty
+    }
+
+    /// `reply` with `extra` keys; the unchanged reply if it cannot be re-encoded, so the fill
+    /// itself still goes out (the note is only lost).
+    nonisolated static func adding(_ extra: [String: Any], to reply: Data) -> Data {
+        guard var object = replyObject(reply) else { return reply }
+        object.merge(extra) { _, new in new }
+        do {
+            return try JSONSerialization.data(withJSONObject: object)
+        } catch {
+            log.error("Fill reply note not added: \(String(describing: type(of: error)), privacy: .public)")
+            return reply
+        }
+    }
+
+    nonisolated private static func replyObject(_ reply: Data) -> [String: Any]? {
+        do {
+            return try JSONSerialization.jsonObject(with: reply) as? [String: Any]
+        } catch {
+            log.error("Fill reply unreadable: \(String(describing: type(of: error)), privacy: .public)")
+            return nil
+        }
     }
 
     /// Lock, sign-out and account switch all change the root's screen: forget grants, the
@@ -33,6 +156,17 @@ import os
         watcher = Task { [weak self] in
             for await _ in screens {
                 guard let self else { return }
+                // A new screen is a new vault session (lock, unlock, sign-out, switch): a new
+                // session ID for AutoFill code requests (none while locked), and one still
+                // waiting is dropped. `publishedEpoch` says which epoch the ID belongs to.
+                AutofillCodeRequest.clear()
+                if let root = self.root {
+                    AutofillSessionID.publish(unlocked: root.isVaultUnlocked && !root.safariBlocked)
+                    self.publishedEpoch = root.safariEpoch
+                }
+                // A running extension drops the rows it keeps for an instant listing and any
+                // Open & Fill not yet sent.
+                Self.signalVaultChange()
                 self.prewarming?.cancel()
                 await self.session.forget()
                 await self.signIn.forget()
@@ -60,10 +194,22 @@ import os
             }
         }
     }
+    private var activeAccountID: @MainActor () -> String? = { nil }
+    /// The Safari epoch the published `AutofillSessionID` belongs to. Until the screen watcher
+    /// has published a new ID after a lock or switch, the epochs differ and requests wait out.
+    private var publishedEpoch: UInt64?
+
     private init(root: RootViewModel, vault: VaultRepositoryImpl, saves: SafariSaveCoordinator?) {
         self.root = root; self.vault = vault; self.saves = saves
     }
     nonisolated private static let log = Logger(subsystem: "com.prizm", category: "Safari")
+
+    /// Lock, unlock, account switch or quit. The notification carries nothing; see
+    /// `SafariVaultSignal`.
+    nonisolated static func signalVaultChange() {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName(SafariVaultSignal.name as CFString), nil, nil, true)
+    }
 
     /// Records why Safari cannot reach Prizm, for the extension's popover; nil clears it.
     /// Only a short code is stored, never a path.
@@ -247,7 +393,15 @@ import os
                 })
             let currentGeneration = await vault.sessionGeneration
             guard root.isVaultUnlocked, !root.safariBlocked, root.safariEpoch == epoch, currentGeneration == generation else { await session.invalidate(); return locked }
+            // The login's values are on their way to the page: its code follows on the clipboard.
+            if parsed.action == "fill", parsed.kind == "login", let itemID = parsed.itemID, Self.filledValues(response),
+               await copyCodeAfterFill(itemID: itemID, session: AutofillSession(epoch: epoch, generation: generation)) {
+                return Self.adding(["codeCopied": true], to: response)
+            }
             return response
+        } catch SafariFillError.noLongerListed {
+            // Said apart from a refusal: the popover then names the item and asks for a refresh.
+            return SafariSaveReply.status("noMatch")
         } catch { return SafariSaveReply.status("rejected") }
     }
 
@@ -380,4 +534,40 @@ nonisolated final class SafariConnectionCount: @unchecked Sendable {
     }
 
     func leave() { lock.withLock { count -= 1 } }
+}
+
+/// The vault session a code belongs to: Safari's epoch (lock, unlock, account switch) and the
+/// vault's session generation.
+nonisolated struct AutofillSession: Equatable, Sendable {
+    let epoch: UInt64
+    let generation: UInt64
+}
+
+/// Copies a just-filled login's current verification code, every input injected (tests).
+///
+/// Security: the caller captures the session the fill belongs to before anything is read and
+/// hands it in; the copier never adopts a session of its own. The item is read and the code
+/// made across several awaits, so the session must still be exactly that one right before
+/// copying (no await between that check and the copy): a lock and unlock, or an account
+/// switch, in between would otherwise put an item of the previous session on the clipboard.
+@MainActor
+struct AutofillCodeCopier {
+    /// The vault session now; nil when locked or blocked for Safari. Reads the generation (an
+    /// await) before the main actor's state, so nothing can change between it and the copy.
+    var current: @MainActor () async -> AutofillSession?
+    /// The item and whether its passwords (and so its codes) may be shown; nil when gone.
+    var item: @MainActor (String) async throws -> (item: VaultItem, canViewPassword: Bool)?
+    var code: @MainActor (_ seed: String) async throws -> String
+    var copy: @MainActor (String) -> Void
+    var enabled: @MainActor () -> Bool
+
+    func copyCode(itemID: String, session start: AutofillSession) async throws -> Bool {
+        guard enabled() else { return false }
+        guard let found = try await item(itemID),
+              let seed = AutofillCodeCopy.seed(after: found.item, enabled: true, canViewPassword: found.canViewPassword) else { return false }
+        let value = try await code(seed)
+        guard await current() == start else { return false }
+        copy(value)
+        return true
+    }
 }

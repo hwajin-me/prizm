@@ -233,4 +233,70 @@ final class SafariPerformanceTests: XCTestCase {
         let otherTab = try await send("otp", "mfa.example.com", tab: 2)
         XCTAssertEqual(otherTab.first?["id"] as? String, "a")
     }
+
+    // MARK: - Listing reuse, ordering and popover search
+
+    /// The second and later listings of one host reuse eligibility and row projection; only
+    /// ordering and new grants are made per request. Expected: the first card listing of the
+    /// 10,000-item vault (1,000 cards) about 3-8 ms in Release, each repeat under 2 ms (it was
+    /// the same 3-8 ms on every request before).
+    func testRepeatedListingsOfTenThousandItemsReuseTheListing() async throws {
+        let items = Self.large
+        let session = SafariFillSession()
+        await session.prewarm(items, ticket: await session.forgotten)
+        let clock = ContinuousClock()
+        for (kind, host) in [("card", "shop.site42.co.kr"), ("login", "shop.site42.co.kr")] {
+            _ = try await session.handle(summaries(kind, host: host), peerTrusted: true, generation: 1, items: items)
+            let repeats = try await clock.measure {
+                for _ in 0..<20 { _ = try await session.handle(summaries(kind, host: host), peerTrusted: true, generation: 1, items: items) }
+            }
+            XCTAssertLessThan(repeats / 20, .milliseconds(10) * Self.slowdown, kind)
+        }
+        let built = await session.listingsBuilt
+        XCTAssertEqual(built, 2, "One listing per kind and host")
+    }
+
+    /// Ranking every card of the large vault for one page, as each card listing does.
+    /// Expected: about 1-3 ms in Release for 1,000 cards.
+    func testOrderingAThousandCardsStaysUnderBudget() {
+        let cards = Self.large.filter { if case .card = $0.content { true } else { false } }
+        XCTAssertEqual(cards.count, 1000)
+        let clock = ContinuousClock()
+        var ordered: [LoginMatchRanking.Ranked] = []
+        let elapsed = clock.measure {
+            ordered = SafariFillProjection.order(cards, origin: "https://shop.site42.co.kr", suggested: nil, recent: cards[500].id,
+                                                 order: .bestMatch, lastUsed: [:], priorityFieldNames: [])
+        }
+        XCTAssertEqual(ordered.count, 1000)
+        XCTAssertLessThan(elapsed, .milliseconds(30) * Self.slowdown)
+    }
+
+    /// 500 rows of title, user, host and tags. Per keystroke the old path folded all of them
+    /// (about 2,500 strings: roughly 3-6 ms plus a detached task); with each row folded once
+    /// a keystroke only searches bytes. Expected: under 0.5 ms per keystroke in Release.
+    func testSearchingFiveHundredRowsPerKeystroke() throws {
+        let rows: [(id: String, texts: [String])] = (0..<500).map { i in
+            ("row-\(i)", ["Item \(i) 국민 Café", "user\(i)@mail.example", "", "www.site\(i % 50).co.kr", "Work", "Tag \(i % 7)"])
+        }
+        let clock = ContinuousClock()
+        var haystacks: [(id: String, haystack: SafariRowFilter.Haystack)] = []
+        let folding = clock.measure { haystacks = rows.map { ($0.id, SafariRowFilter.Haystack($0.texts)) } }
+        let queries = ["i", "it", "ite", "item", "item 4", "item 42", "ㄱㅁ", "cafe", "user1", "site4"]
+        var counts: [Int] = []
+        let searching = clock.measure {
+            for query in queries {
+                guard let filter = SafariRowFilter(query) else { continue }
+                counts.append(filter.matching(haystacks).count)
+            }
+        }
+        // The precomputed path finds exactly what folding per keystroke finds.
+        for (query, count) in zip(queries, counts) {
+            let filter = try XCTUnwrap(SafariRowFilter(query))
+            XCTAssertEqual(rows.filter { filter.matches($0.texts) }.count, count, query)
+        }
+        XCTAssertEqual(counts.count, queries.count)
+        XCTAssertTrue(counts.allSatisfy { $0 > 0 }, "Every query finds rows")
+        XCTAssertLessThan(folding, .milliseconds(100) * Self.slowdown, "Folding 500 rows once")
+        XCTAssertLessThan(searching / queries.count, .milliseconds(2) * Self.slowdown, "One keystroke over 500 rows")
+    }
 }

@@ -71,8 +71,12 @@ private nonisolated final class HistoryEpoch: @unchecked Sendable {
 ///   written before any item file, and a file that cannot be read back is deleted, so a crash
 ///   never leaves history that is partly readable under two keys. Version 1 (`history.json`,
 ///   the whole history in one file) is migrated on first open and then removed.
+/// - `index.json`, encrypted with the same file key, lists each item's change IDs, dates and
+///   sizes (no values), so opening decrypts only the items that are asked for. It is deleted
+///   before item files change and written again after (`commit`): an index on disk always
+///   matches the item files, and a missing or unreadable one is rebuilt in the background.
 /// - Decrypted history lives in memory only while unlocked, and only for the `Limits.cachedItems`
-///   most recently used items; `lock()` drops it.
+///   most recently used items; `lock()` drops it, and drops queued recordings at once.
 /// - Intentionally NOT done: the history is never uploaded, and no value, item name or field
 ///   name is ever logged. A failure to record is logged and dropped; it never fails a save.
 actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
@@ -85,6 +89,7 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         /// Longer old values (large notes, keys) are cut and flagged `truncated`.
         static let maxValueCharacters = 8 * 1024
         static let keyFileName = "key.json"
+        static let indexFileName = "index.json"
         static let itemsDirectoryName = "items"
         static let itemFileExtension = "history"
         /// Version 1: the whole history in one file.
@@ -115,6 +120,12 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         let changes: [ItemFieldChange]
     }
 
+    /// Encrypted content of `index.json`.
+    private nonisolated struct IndexPayload: Codable {
+        let accountID: String
+        let items: [String: [ChangeStub]]
+    }
+
     private nonisolated struct Envelope: Codable {
         let version: Int
         let wrappedKey: String
@@ -126,23 +137,32 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         case barrier(CheckedContinuation<Void, Never>)
     }
 
-    /// Metadata of one stored change, kept for every item while open: enough to apply the age,
-    /// per-item and total-size limits without holding any old value in memory.
-    private nonisolated struct ChangeStub {
+    /// Metadata of one stored change, kept for every item while open and persisted in the
+    /// index: enough to apply the age, per-item and total-size limits without any old value.
+    private nonisolated struct ChangeStub: Codable {
         let id: UUID
         let date: Date
         let size: Int
     }
 
     private nonisolated struct Opened {
+        /// Identifies this open, so background maintenance never acts on a later one.
+        let session: UUID
         let epoch: UInt64
         let accountID: String
         let cryptoGeneration: UInt64
         let fileKey: Data
         let wrappedKey: String
         let nameKey: Data
-        /// Every item with history, without values. Decrypted changes live only in `loaded`.
+        /// Items with history, without values. Decrypted changes live only in `loaded`.
         var index: [String: [ChangeStub]]
+        /// False while the index is being rebuilt: items missing from it may still have a file,
+        /// and it is not written to disk until the rebuild has seen every file.
+        var indexComplete: Bool
+        /// The index file was deleted for item writes and is not written back yet: in memory
+        /// it is current, on disk it is absent (so a crash now means a rebuild, never a stale
+        /// index). Written by `writePendingIndex` after a debounce, on flush, lock and close.
+        var indexPending = false
     }
 
     private let logger = Logger(subsystem: "com.prizm", category: "ItemHistory")
@@ -158,6 +178,12 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
     /// whole vault's history: other items are decrypted from disk on demand. Emptied whenever
     /// `opened` ends (lock, sign-out, account switch, wipe).
     private var loaded = RecentlyUsedCache<[ItemFieldChange]>(capacity: Limits.cachedItems)
+    /// Index rebuild or pruning for the current open; cancelled when it ends.
+    private var maintenance: Task<Void, Never>?
+    /// The debounced index write for the current open, if one is scheduled.
+    private var indexWrite: Task<Void, Never>?
+    /// How long item writes may accumulate before the index is written back once.
+    private let indexWriteDelay: Duration
     /// Bumped by `invalidate()`, `lock()` and `clearAll()`; work from before is abandoned.
     private nonisolated let epoch = HistoryEpoch()
     /// Single consumer, so recordings are applied in the order they were enqueued.
@@ -167,12 +193,14 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
          location: any EncryptedVaultCacheLocation = ItemHistoryLocation(),
          accountID: @escaping @MainActor @Sendable () throws -> String?,
          recordingEnabled: @escaping @Sendable () -> Bool = { AppDefaults.itemHistoryEnabled },
-         now: @escaping @Sendable () -> Date = { Date() }) {
+         now: @escaping @Sendable () -> Date = { Date() },
+         indexWriteDelay: Duration = .seconds(1)) {
         self.crypto = crypto
         self.location = location
         self.accountID = accountID
         self.recordingEnabled = recordingEnabled
         self.now = now
+        self.indexWriteDelay = indexWriteDelay
         let jobs = HistoryJobQueue<Job>(warnAfter: Limits.backlogWarning)
         self.jobs = jobs
         Task { [weak self] in
@@ -189,8 +217,32 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     deinit { jobs.finish() }
 
+    // MARK: - Test hooks
+
     /// IDs of the decrypted histories held in memory, least recently used first. For tests.
     var loadedItemIDs: [String] { loaded.keys }
+
+    /// Item files decrypted since this repository was made. For tests.
+    private(set) var decryptedItemFileCount = 0
+
+    /// Index files written since this repository was made. For tests.
+    private(set) var indexWriteCount = 0
+
+    /// Recordings waiting in the queue (not the one being applied). For tests.
+    nonisolated var queuedRecordingCount: Int {
+        jobs.count { job in
+            if case .record = job { return true }
+            return false
+        }
+    }
+
+    /// Whether the open history's index covers every item file. For tests.
+    var indexIsComplete: Bool { opened?.indexComplete ?? false }
+
+    /// Returns once the background rebuild or pruning started by the last open has ended. For tests.
+    func waitForMaintenance() async {
+        if let maintenance { await maintenance.value }
+    }
 
     // MARK: - ItemHistoryRepository
 
@@ -201,7 +253,7 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     func clear(itemID: String) async throws {
         guard try await open() else { throw ItemHistoryError.locked }
-        guard opened?.index[itemID] != nil else { return }
+        guard try hasHistory(itemID) else { return }
         try persist([itemID: []])
     }
 
@@ -211,8 +263,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         let isCurrent = opened?.accountID == accountID || current == accountID
         if isCurrent {
             // Abandon queued work so nothing is written back into the deleted directory.
-            epoch.bump()
-            close()
+            endEpoch()
+            close(writingIndex: false)
         }
         let directory = try location.directory
             .appendingPathComponent(Self.directoryName(for: accountID), isDirectory: true)
@@ -222,8 +274,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
     }
 
     func clearAll() async throws {
-        epoch.bump()
-        close()
+        endEpoch()
+        close(writingIndex: false)
         let directory = try location.directory
         if FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
@@ -232,23 +284,29 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     // MARK: - Recording (called by VaultRepositoryImpl)
 
-    /// Drops the decrypted history. Called when the vault locks.
+    /// Drops the decrypted history and every queued recording. Called when the vault locks.
     func lock() {
-        epoch.bump()
+        endEpoch()
         close()
     }
 
-    /// Synchronous part of a lock: tickets taken before this call are refused from now on.
-    nonisolated func invalidate() { epoch.bump() }
+    /// Synchronous part of a lock: tickets taken before this call are refused from now on, and
+    /// recordings already queued under them are dropped before this returns.
+    nonisolated func invalidate() { endEpoch() }
 
     /// A ticket for revision pairs made now.
     nonisolated func ticket() -> ItemHistoryTicket { epoch.ticket }
 
-    /// Queues a recording without waiting. Applied strictly in call order and never merged or
-    /// dropped: merging A→B with B→C would lose B, a value the history must keep.
+    /// Queues a recording without waiting. Applied strictly in call order and never merged:
+    /// merging A→B with B→C would lose B, a value the history must keep. Pairs whose session
+    /// has already ended are refused here, so their plaintext is never queued.
     nonisolated func enqueue(_ pairs: [ItemRevisionPair], source: ItemFieldChange.Source, collections: [OrgCollection],
                              removedItemIDs: [String] = [], ticket: ItemHistoryTicket) {
-        jobs.push(.record(ticket, pairs, source, collections, removedItemIDs))
+        // Checked under the queue's lock: `endEpoch` bumps first and purges after, so a pair is
+        // either refused here or queued in time to be purged.
+        let queued = jobs.push(.record(ticket, pairs, source, collections, removedItemIDs),
+                               unless: { ticket.epoch != epoch.current })
+        if !queued { logger.info("Item history not recorded: changes belong to an ended session") }
     }
 
     /// Returns once everything enqueued before this call has been applied.
@@ -256,6 +314,27 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             if !jobs.push(.barrier(continuation)) { continuation.resume() }
         }
+        // Everything enqueued before is applied: put the index back now, not after the debounce.
+        writePendingIndex()
+    }
+
+    /// Ends the epoch and drops every queued recording made in an earlier one.
+    ///
+    /// Security goal: a queued pair holds the old and new item in plaintext (passwords, notes).
+    /// They are dropped, not recorded: `record` refuses a ticket from an ended epoch anyway, and
+    /// encrypting them first would need the keys the lock is tearing down. Removing them from
+    /// the queue releases its references at once; Swift strings cannot be wiped in place, so
+    /// this is the earliest point their memory can go. Barriers stay, in order, so every
+    /// `flush()` still returns. The one recording the consumer may be applying right now holds
+    /// its pairs only until `record` checks the epoch and returns.
+    private nonisolated func endEpoch() {
+        epoch.bump()
+        let current = epoch.current
+        let dropped = jobs.removeAll { job in
+            if case .record(let ticket, _, _, _, _) = job { return ticket.epoch != current }
+            return false
+        }
+        if dropped > 0 { logger.info("Item history: \(dropped, privacy: .public) queued recordings dropped at lock") }
     }
 
     private func run(_ job: Job) async {
@@ -305,8 +384,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
                 return
             }
             var updates: [String: [ItemFieldChange]] = [:]
-            for id in removedItemIDs where state.index[id] != nil {
-                updates[id] = []
+            for id in removedItemIDs {
+                if try hasHistory(id) { updates[id] = [] }
             }
             for (id, list) in additions {
                 // The item's earlier changes are read now, on demand, and stay in the cache.
@@ -321,17 +400,25 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     // MARK: - Storage
 
-    /// Ends the open history and forgets every decrypted change.
-    private func close() {
+    /// Ends the open history, stops its maintenance and forgets every decrypted change.
+    ///
+    /// A pending index is written first (lock, account or key change), so the next open finds
+    /// it; `writingIndex: false` when the history is about to be deleted anyway.
+    private func close(writingIndex: Bool = true) {
+        if writingIndex { writePendingIndex() }
+        indexWrite?.cancel()
+        indexWrite = nil
+        maintenance?.cancel()
+        maintenance = nil
         opened = nil
         loaded.removeAll()
     }
 
     /// Opens (or creates) the current account's history. False while locked or signed out.
     ///
-    /// Opening reads each item file once, one at a time, to apply the age and per-item limits
-    /// and to build `Opened.index`; the decrypted values are released right after, so only
-    /// items that are viewed or changed stay decrypted (`loaded`).
+    /// Opening decrypts the key file and the index only; item files are decrypted when asked
+    /// for. Pruning, and rebuilding a missing or unreadable index, run afterwards in the
+    /// background (`maintain`), a file at a time, so a lock is never held up behind them.
     private func open() async throws -> Bool {
         let started = epoch.current
         guard await crypto.isUnlocked, let account = try await accountID() else { return false }
@@ -354,6 +441,7 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         let keyURL = directory.appendingPathComponent(Limits.keyFileName)
         let legacyURL = directory.appendingPathComponent(Limits.legacyFileName)
         let itemsURL = directory.appendingPathComponent(Limits.itemsDirectoryName, isDirectory: true)
+        let indexURL = directory.appendingPathComponent(Limits.indexFileName)
 
         var keyInfo: (fileKey: Data, wrappedKey: String, nameKey: Data)?
         if fileManager.fileExists(atPath: keyURL.path) {
@@ -393,8 +481,9 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
         let writesKeyFile = keyInfo == nil
         if keyInfo == nil {
-            // Item files are only readable with the key file that named them.
+            // Item files and the index are only readable with the key file that made them.
             if fileManager.fileExists(atPath: itemsURL.path) { try fileManager.removeItem(at: itemsURL) }
+            if fileManager.fileExists(atPath: indexURL.path) { try fileManager.removeItem(at: indexURL) }
             let fileKey = try legacyKey?.fileKey ?? crypto.generateAttachmentKey()
             let wrappedKey = try legacyKey?.wrappedKey ?? crypto.encryptAttachmentKey(fileKey, cipherKey: keys)
             let nameKey = try crypto.generateAttachmentKey()
@@ -402,18 +491,24 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         }
         guard let key = keyInfo else { return false }
 
-        var candidate = Opened(epoch: started, accountID: account, cryptoGeneration: generation, fileKey: key.fileKey,
-                               wrappedKey: key.wrappedKey, nameKey: key.nameKey, index: [:])
+        var candidate = Opened(session: UUID(), epoch: started, accountID: account, cryptoGeneration: generation,
+                               fileKey: key.fileKey, wrappedKey: key.wrappedKey, nameKey: key.nameKey,
+                               index: [:], indexComplete: true)
         // The key file names every item file; only once it is on disk may the history be used,
         // otherwise item files written now could never be read again. On failure `opened`
         // stays nil and the next call retries from the start.
         if writesKeyFile {
             try writeKeyFile(for: candidate)
+        } else if let index = try readIndex(at: indexURL, state: candidate) {
+            candidate.index = index
         } else {
-            candidate.index = try indexItemFiles(in: itemsURL, state: candidate)
+            candidate.indexComplete = false
         }
         opened = candidate
         epoch.bind(account, epoch: started)
+        // No await from here to the return, so the maintenance task cannot start before the
+        // caller's own read: the item asked for is never queued behind a rebuild.
+        startMaintenance()
         // Merge, not replace: a migration interrupted by a crash runs again over files it wrote.
         var migrated: [String: [ItemFieldChange]] = [:]
         for (id, list) in legacy {
@@ -423,47 +518,164 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         }
         // Also applies the total-size limit to what was read.
         try persist(migrated)
+        if writesKeyFile { storeIndex() }
         if fileManager.fileExists(atPath: legacyURL.path) { try fileManager.removeItem(at: legacyURL) }
         return true
     }
 
-    /// Reads every item file once, one at a time: applies the age and per-item limits (rewriting
-    /// files that shrank) and returns the metadata index. Files that cannot be decrypted or do
-    /// not belong here are deleted. No decrypted value outlives the loop iteration.
-    private func indexItemFiles(in itemsURL: URL, state: Opened) throws -> [String: [ChangeStub]] {
+    /// The stored index, or nil when there is none or it cannot be used (then it is deleted and
+    /// rebuilt). Throws only when an unusable index cannot be deleted: it must not be trusted
+    /// by a later open after the item files have moved on.
+    private func readIndex(at url: URL, state: Opened) throws -> [String: [ChangeStub]]? {
         let fileManager = FileManager.default
-        guard let files = try? fileManager.contentsOfDirectory(at: itemsURL, includingPropertiesForKeys: nil) else { return [:] }
-        var index: [String: [ChangeStub]] = [:]
-        for file in files {
-            guard let payload = readItemFile(file, state: state, expectedItemID: nil) else { continue }
+        guard fileManager.fileExists(atPath: url.path) else {
+            logger.info("Item history index missing; rebuilding it")
+            return nil
+        }
+        do {
+            let payload = try JSONDecoder().decode(IndexPayload.self,
+                                                   from: crypto.decryptData(Data(contentsOf: url), attachmentKey: state.fileKey))
+            guard payload.accountID == state.accountID else { throw CocoaError(.fileReadCorruptFile) }
+            return payload.items
+        } catch {
+            logger.error("Item history index unreadable; rebuilding it: \(String(describing: type(of: error)), privacy: .public)")
+            try fileManager.removeItem(at: url)
+            return nil
+        }
+    }
+
+    // MARK: Background maintenance
+
+    private func startMaintenance() {
+        maintenance?.cancel()
+        guard let session = opened?.session else { return }
+        maintenance = Task(priority: .utility) { [weak self] in
+            await self?.maintain(session: session)
+        }
+    }
+
+    /// Rebuilds a missing index, or prunes what expired since the last open. One item file per
+    /// step with a yield in between, so `lock()` and reads interleave instead of waiting.
+    private func maintain(session: UUID) async {
+        do {
+            if opened?.session == session, opened?.indexComplete == false {
+                try await rebuildIndex(session: session)
+            } else {
+                try await pruneExpired(session: session)
+            }
+        } catch is CancellationError {
+            logger.debug("Item history maintenance stopped: history closed")
+        } catch {
+            logger.error("Item history maintenance failed: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    /// Lets other work on the actor run, then stops if this open has ended meanwhile.
+    private func checkpoint(_ session: UUID) async throws {
+        await Task.yield()
+        try Task.checkCancellation()
+        guard let state = opened, state.session == session, state.epoch == epoch.current else {
+            throw CancellationError()
+        }
+    }
+
+    /// Reads every item file once, one per step: applies the age and per-item limits and fills
+    /// the index from what is actually on disk. Files that cannot be decrypted or do not belong
+    /// here are deleted. Reads and recordings meanwhile go to the files directly
+    /// (`hasHistory`), so nothing waits for the rebuild.
+    private func rebuildIndex(session: UUID) async throws {
+        guard let state = opened, state.session == session else { return }
+        let fileManager = FileManager.default
+        let itemsURL = try itemsDirectory(for: state)
+        var files: [URL] = []
+        if fileManager.fileExists(atPath: itemsURL.path) {
+            files = try fileManager.contentsOfDirectory(at: itemsURL, includingPropertiesForKeys: nil)
+        }
+        for file in files where file.pathExtension == Limits.itemFileExtension {
+            try await checkpoint(session)
+            guard let current = opened else { return }
+            // Read now, not at listing time: a recording since then is already in the file.
+            guard let payload = readItemFile(file, state: current, expectedItemID: nil) else { continue }
             let kept = pruned(payload.changes)
             if kept.count != payload.changes.count {
-                try writeItemFile(payload.itemID, changes: kept, state: state)
+                try commit([payload.itemID: kept])
+            } else {
+                opened?.index[payload.itemID] = kept.isEmpty ? nil : kept.map(Self.stub)
             }
-            if !kept.isEmpty { index[payload.itemID] = kept.map(Self.stub) }
         }
-        return index
+        try await checkpoint(session)
+        opened?.indexComplete = true
+        storeIndex()
+        // The total-size limit needs the whole index; recordings during the rebuild saw part.
+        try persist([:])
+    }
+
+    /// Applies the age limit to items the index shows as expired, one per step; then the
+    /// total-size limit. Nothing is decrypted for items that need no change.
+    private func pruneExpired(session: UUID) async throws {
+        guard let state = opened, state.session == session else { return }
+        let cutoff = now().addingTimeInterval(-Limits.maxAge)
+        var expired: [String] = []
+        for (id, stubs) in state.index
+        where stubs.count > Limits.changesPerItem || stubs.contains(where: { $0.date < cutoff }) {
+            expired.append(id)
+        }
+        for id in expired {
+            try await checkpoint(session)
+            // Prunes and rewrites (or deletes) the file; the result is not kept in memory.
+            _ = try readCurrent(id)
+        }
+        try await checkpoint(session)
+        try persist([:])
+    }
+
+    // MARK: Reading
+
+    /// Whether the item may have stored history: from the index, or, while it is being
+    /// rebuilt, from its file being there.
+    private func hasHistory(_ itemID: String) throws -> Bool {
+        guard let state = opened else { return false }
+        if state.index[itemID] != nil { return true }
+        guard !state.indexComplete else { return false }
+        let url = try itemURL(itemID, state: state)
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
     /// The item's changes: from the cache, else decrypted from its file (then cached).
     private func history(for itemID: String) throws -> [ItemFieldChange] {
         if let cached = loaded.value(for: itemID) { return cached }
-        guard var state = opened, state.index[itemID] != nil else { return [] }
-        let url = try itemsDirectory(for: state).appendingPathComponent(Self.itemFileName(for: itemID, nameKey: state.nameKey))
+        guard let changes = try readCurrent(itemID) else { return [] }
+        loaded.insert(changes, for: itemID)
+        return changes
+    }
+
+    /// Decrypts one item's file and applies the age and per-item limits, rewriting the file
+    /// at once when they removed changes, so expired values leave the disk on first read
+    /// rather than at the next maintenance pass. Nil when the item has no readable history.
+    /// Does not touch the cache.
+    private func readCurrent(_ itemID: String) throws -> [ItemFieldChange]? {
+        guard let state = opened, try hasHistory(itemID) else { return nil }
+        let url = try itemURL(itemID, state: state)
         guard let payload = readItemFile(url, state: state, expectedItemID: itemID) else {
-            // Deleted as unreadable: forget it so the limits do not count it.
-            state.index[itemID] = nil
-            opened = state
-            return []
+            // Missing, or deleted as unreadable: forget it so the limits do not count it.
+            if state.index[itemID] != nil { try commit([itemID: []]) }
+            return nil
         }
-        loaded.insert(payload.changes, for: itemID)
-        return payload.changes
+        let kept = pruned(payload.changes)
+        if kept.count != payload.changes.count {
+            try commit([itemID: kept])
+        } else if !state.indexComplete {
+            // Learnt before the rebuild reached this file.
+            opened?.index[itemID] = kept.isEmpty ? nil : kept.map(Self.stub)
+        }
+        return kept.isEmpty ? nil : kept
     }
 
     /// Decrypts and checks one item file; deletes it when it is unreadable or misplaced.
     private func readItemFile(_ file: URL, state: Opened, expectedItemID: String?) -> ItemPayload? {
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: file.path) else { return nil }
+        decryptedItemFileCount += 1
         do {
             let payload = try JSONDecoder().decode(ItemPayload.self,
                                                    from: crypto.decryptData(Data(contentsOf: file), attachmentKey: state.fileKey))
@@ -490,11 +702,10 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     /// The oldest changes, across all items, that must go to bring the history under
     /// `maxTotalBytes`, by item. Uses the index only; nothing is decrypted to decide.
-    private func overBudget() -> [String: Set<UUID>] {
-        guard let state = opened else { return [:] }
-        var total = state.index.values.reduce(0) { $0 + $1.reduce(0) { $0 + $1.size } }
+    nonisolated private static func overBudget(_ index: [String: [ChangeStub]]) -> [String: Set<UUID>] {
+        var total = index.values.reduce(0) { $0 + $1.reduce(0) { $0 + $1.size } }
         guard total > Limits.maxTotalBytes else { return [:] }
-        let oldestFirst = state.index.flatMap { id, stubs in stubs.map { (id, $0) } }.sorted { $0.1.date < $1.1.date }
+        let oldestFirst = index.flatMap { id, stubs in stubs.map { (id, $0) } }.sorted { $0.1.date < $1.1.date }
         var drop: [String: Set<UUID>] = [:]
         for (id, stub) in oldestFirst where total > Limits.maxTotalBytes {
             drop[id, default: []].insert(stub.id)
@@ -513,6 +724,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
             + (change.oldValue?.utf8.count ?? 0)
     }
 
+    // MARK: Writing
+
     private func accountDirectory(for state: Opened) throws -> URL {
         let directory = try location.directory
             .appendingPathComponent(Self.directoryName(for: state.accountID), isDirectory: true)
@@ -523,6 +736,10 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     private func itemsDirectory(for state: Opened) throws -> URL {
         try accountDirectory(for: state).appendingPathComponent(Limits.itemsDirectoryName, isDirectory: true)
+    }
+
+    private func itemURL(_ itemID: String, state: Opened) throws -> URL {
+        try itemsDirectory(for: state).appendingPathComponent(Self.itemFileName(for: itemID, nameKey: state.nameKey))
     }
 
     private func writeKeyFile(for state: Opened) throws {
@@ -547,30 +764,89 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         try Self.write(crypto.encryptData(plaintext, attachmentKey: state.fileKey), to: url)
     }
 
+    /// The only way item files change while open. With a complete index, the index file is
+    /// deleted before the first item write of a burst, so a crash before it is written back
+    /// leaves no index (rebuilt on the next open) rather than one that disagrees with the
+    /// files. A deletion that fails stops the write. Writing it back is coalesced
+    /// (`scheduleIndexWrite`): a burst of recordings encrypts and writes the index once, not
+    /// once per recording. During a rebuild the index is neither written nor trusted.
+    private func commit(_ files: [String: [ItemFieldChange]]) throws {
+        guard let state = opened, !files.isEmpty else { return }
+        if state.indexComplete, !state.indexPending {
+            let url = try accountDirectory(for: state).appendingPathComponent(Limits.indexFileName)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            opened?.indexPending = true
+        }
+        for (id, list) in files {
+            try writeItemFile(id, changes: list, state: state)
+            opened?.index[id] = list.isEmpty ? nil : list.map(Self.stub)
+            if list.isEmpty { loaded.remove(id) } else { loaded.replaceIfPresent(list, for: id) }
+        }
+        scheduleIndexWrite()
+    }
+
+    /// One delayed write per burst: later commits before it fires only update the index in memory.
+    private func scheduleIndexWrite() {
+        guard indexWrite == nil, let session = opened?.session, opened?.indexPending == true else { return }
+        let delay = indexWriteDelay
+        indexWrite = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch {
+                // Cancelled by `close`, which has already written the index.
+                return
+            }
+            await self?.indexWriteFired(session: session)
+        }
+    }
+
+    private func indexWriteFired(session: UUID) {
+        indexWrite = nil
+        guard opened?.session == session else { return }
+        writePendingIndex()
+    }
+
+    /// Writes the index if item writes left it deleted.
+    private func writePendingIndex() {
+        guard opened?.indexPending == true else { return }
+        storeIndex()
+    }
+
+    /// Writes the index when complete. A failure is logged and not thrown: the index is
+    /// derived from the item files, and without it the next open rebuilds it in the background.
+    private func storeIndex() {
+        guard let state = opened, state.indexComplete else { return }
+        do {
+            let plaintext = try JSONEncoder().encode(IndexPayload(accountID: state.accountID, items: state.index))
+            try Self.write(crypto.encryptData(plaintext, attachmentKey: state.fileKey),
+                           to: accountDirectory(for: state).appendingPathComponent(Limits.indexFileName))
+            indexWriteCount += 1
+            // The file now matches memory again. Left pending on failure, so the next flush,
+            // lock or debounce retries.
+            opened?.indexPending = false
+        } catch {
+            logger.error("Item history index not written; it will be rebuilt: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
     /// Stores new change lists (empty = delete): applies the per-item and age limits, then the
     /// total-size limit across items (reading on demand only the items that lose changes),
     /// and rewrites only the files that changed.
     private func persist(_ updates: [String: [ItemFieldChange]]) throws {
-        guard var state = opened else { return }
+        guard let state = opened else { return }
         var dirty: [String: [ItemFieldChange]] = [:]
+        // The index as it will be, so the budget counts these updates before anything is written.
+        var index = state.index
         for (id, list) in updates {
             let kept = pruned(list)
             dirty[id] = kept
-            state.index[id] = kept.isEmpty ? nil : kept.map(Self.stub)
+            index[id] = kept.isEmpty ? nil : kept.map(Self.stub)
         }
-        opened = state
-        for (id, drop) in overBudget() {
-            let list = try dirty[id] ?? history(for: id)
-            let kept = list.filter { !drop.contains($0.id) }
-            dirty[id] = kept
-            guard var current = opened else { return }
-            current.index[id] = kept.isEmpty ? nil : kept.map(Self.stub)
-            opened = current
+        for (id, drop) in Self.overBudget(index) {
+            guard let list = try dirty[id] ?? readCurrent(id) else { continue }
+            dirty[id] = list.filter { !drop.contains($0.id) }
         }
-        guard let current = opened else { return }
-        for (id, list) in dirty {
-            try writeItemFile(id, changes: list, state: current)
-            if list.isEmpty { loaded.remove(id) } else { loaded.insert(list, for: id) }
+        try commit(dirty)
+        for id in updates.keys {
+            if let list = dirty[id], !list.isEmpty { loaded.insert(list, for: id) }
         }
     }
 
@@ -632,6 +908,11 @@ nonisolated struct RecentlyUsedCache<Value> {
         keys.removeAll()
     }
 
+    /// Replaces a held value without changing its recency; does nothing when it is not held.
+    mutating func replaceIfPresent(_ value: Value, for key: String) {
+        if values[key] != nil { values[key] = value }
+    }
+
     private mutating func touch(_ key: String) {
         keys.removeAll { $0 == key }
         keys.append(key)
@@ -667,11 +948,12 @@ nonisolated final class HistoryJobQueue<Element: Sendable>: @unchecked Sendable 
         case queued(warnBacklog: Int?)
     }
 
-    /// False once finished; the element was not queued.
+    /// False once finished, or when `isStale` (evaluated under the lock) says so; the element
+    /// was not queued. Checking under the lock orders the push against `removeAll(where:)`.
     @discardableResult
-    func push(_ element: Element) -> Bool {
+    func push(_ element: Element, unless isStale: () -> Bool = { false }) -> Bool {
         let outcome: PushOutcome = lock.withLock {
-            if finished { return .refused }
+            if finished || isStale() { return .refused }
             if let waiter {
                 self.waiter = nil
                 return .handOver(waiter)
@@ -715,6 +997,34 @@ nonisolated final class HistoryJobQueue<Element: Sendable>: @unchecked Sendable 
                 return nil
             }
             if let ready { continuation.resume(returning: ready) }
+        }
+    }
+
+    /// Removes every queued element that matches, keeping the rest in order. The removed
+    /// elements are released when this returns, outside the lock, so what they hold is freed
+    /// now instead of when the consumer would have reached them.
+    @discardableResult
+    func removeAll(where shouldRemove: (Element) -> Bool) -> Int {
+        var removed: [Element] = []
+        lock.withLock {
+            var kept: [Element?] = []
+            kept.reserveCapacity(buffer.count - head)
+            for case let element? in buffer[head...] {
+                if shouldRemove(element) { removed.append(element) } else { kept.append(element) }
+            }
+            buffer = kept
+            head = 0
+            if buffer.count <= warnAfter / 2 { warned = false }
+        }
+        return removed.count
+    }
+
+    /// Queued elements that match.
+    func count(where predicate: (Element) -> Bool) -> Int {
+        lock.withLock {
+            var matches = 0
+            for case let element? in buffer[head...] where predicate(element) { matches += 1 }
+            return matches
         }
     }
 

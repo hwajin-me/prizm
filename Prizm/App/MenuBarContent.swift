@@ -234,7 +234,7 @@ struct MenuBarContent: View {
             }
             Menu {
                 VaultItemActions(item: item, readOnly: true,
-                                 supported: [.username, .password, .code, .website, .openWebsite],
+                                 supported: [.username, .password, .code, .website, .openWebsite, .openAndFill],
                                  permissions: root.vaultBrowserVM.permissions(for: item)) { perform($0, item: item) }
                 Divider()
                 // Favorites are the panel's default list, so they are managed here too.
@@ -323,6 +323,17 @@ struct MenuBarContent: View {
         case .username: if let value = login.username { vault.copy(value, label: action.copiedLabel, itemID: item.id) }
         case .password: if let value = login.password { vault.copy(value, label: action.copiedLabel, itemID: item.id) }
         case .website: if let value = login.uris.first?.uri { vault.copy(value, label: action.copiedLabel, itemID: item.id) }
+        case .openAndFill:
+            Task {
+                switch await SafariAppBridge.openAndFill(item) {
+                case .fillingInSafari:
+                    vault.recordUse(item.id)
+                    dismiss()
+                case .openedWithoutFill: showFeedback("Opened — use Prizm in Safari to fill")
+                case .nothingToOpen: break
+                }
+            }
+            return
         case .openWebsite:
             if let value = login.uris.first?.uri, let url = URL(string: value) {
                 vault.recordUse(item.id)

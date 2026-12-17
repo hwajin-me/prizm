@@ -155,12 +155,19 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
             }
         }
         let generation = await vault.sessionGeneration
-        let items = try await vault.allItems()
+        // Archived items are part of the vault and must survive an export and re-import.
+        let items = try await vault.itemsIncludingArchived()
         let folders = try await vault.folders()
+        let policies = try await vault.effectivePolicies()
+        // Every read above belongs to the session whose master password was re-verified.
         guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
         let current = items.filter { !$0.isDeleted }
         let personal = current.filter { $0.organizationId == nil }
         guard !personal.isEmpty else { throw VaultFileExportError.nothingToExport }
+        // This export writes personal items only, so the policy refuses all of it.
+        if let refusal = PolicyEvaluator.exportRefusal(organizationIds: personal.map(\.organizationId), policies: policies) {
+            throw VaultError.policyForbids(refusal)
+        }
         let crypto = crypto
         let kdf = kdf
         let preparing = Task.detached(priority: .userInitiated) {

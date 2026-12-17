@@ -34,14 +34,19 @@ nonisolated struct SyncResponse: Decodable {
     let organizations: [RawOrganization]
     /// Collections across all organizations. Defaults to `[]` when absent.
     let collections: [RawCollection]
+    /// Policies of the user's organizations (enabled and disabled). Defaults to `[]` when
+    /// absent: older Vaultwarden versions omit the key.
+    let policies: [RawPolicy]
 
     init(profile: RawProfile, ciphers: [RawCipher], folders: [RawFolder] = [],
-         organizations: [RawOrganization] = [], collections: [RawCollection] = []) {
+         organizations: [RawOrganization] = [], collections: [RawCollection] = [],
+         policies: [RawPolicy] = []) {
         self.profile = profile
         self.ciphers = ciphers
         self.folders = folders
         self.organizations = organizations
         self.collections = collections
+        self.policies = policies
     }
 
     init(from decoder: Decoder) throws {
@@ -61,6 +66,18 @@ nonisolated struct SyncResponse: Decodable {
         collections = (try? container.decode([RawCollection].self, forKey: FlexKeys("collections")))
                ?? (try? container.decode([RawCollection].self, forKey: FlexKeys("Collections")))
                ?? []
+        // One unreadable policy must not drop the others (or the sync): each is decoded alone.
+        policies = ((try? container.decode([LossyPolicy].self, forKey: FlexKeys("policies")))
+               ?? (try? container.decode([LossyPolicy].self, forKey: FlexKeys("Policies")))
+               ?? []).compactMap(\.policy)
+    }
+
+    /// Decodes one policy, or nil when it is malformed, so a bad entry is skipped.
+    private struct LossyPolicy: Decodable {
+        let policy: RawPolicy?
+        init(from decoder: Decoder) throws {
+            policy = try? RawPolicy(from: decoder)
+        }
     }
 
     /// Ad-hoc `CodingKey` that accepts any string key, used to try multiple casing variants.
@@ -91,12 +108,22 @@ nonisolated struct RawOrganization: Codable, Equatable {
     let key:  String
     /// Membership role integer: 0=Owner, 1=Admin, 2=User, 3=Manager, 4=Custom.
     let type: Int
+    /// Custom-role grants (`permissions` object). Nil when absent: nothing is granted.
+    var permissions: RawOrgPermissions? = nil
+    /// Organization settings that narrow who may create or delete collections. Nil when the
+    /// server does not send them; `OrgCollectionPolicy` then assumes the limit is on.
+    var limitCollectionCreation: Bool? = nil
+    var limitCollectionDeletion: Bool? = nil
 
-    init(id: String, name: String, key: String, type: Int) {
+    init(id: String, name: String, key: String, type: Int, permissions: RawOrgPermissions? = nil,
+         limitCollectionCreation: Bool? = nil, limitCollectionDeletion: Bool? = nil) {
         self.id   = id
         self.name = name
         self.key  = key
         self.type = type
+        self.permissions = permissions
+        self.limitCollectionCreation = limitCollectionCreation
+        self.limitCollectionDeletion = limitCollectionDeletion
     }
 
     init(from decoder: Decoder) throws {
@@ -105,6 +132,28 @@ nonisolated struct RawOrganization: Codable, Equatable {
         name = try (try? c.decode(String.self, forKey: .name)) ?? c.decode(String.self, forKey: .nameUpper)
         key  = try (try? c.decode(String.self, forKey: .key))  ?? c.decode(String.self, forKey: .keyUpper)
         type = try (try? c.decode(Int.self,    forKey: .type)) ?? c.decode(Int.self,    forKey: .typeUpper)
+        // Optional and lenient: an unreadable flag must not drop the whole organization
+        // (and with it every shared item); it only falls back to the restrictive default.
+        permissions = (try? c.decode(RawOrgPermissions.self, forKey: .permissions))
+                   ?? (try? c.decode(RawOrgPermissions.self, forKey: .permissionsUpper))
+        // Older servers send one combined setting for creation and deletion.
+        let combined = (try? c.decode(Bool.self, forKey: .limitCollectionCreationDeletion))
+                    ?? (try? c.decode(Bool.self, forKey: .limitCollectionCreationDeletionUpper))
+        limitCollectionCreation = (try? c.decode(Bool.self, forKey: .limitCollectionCreation))
+                               ?? (try? c.decode(Bool.self, forKey: .limitCollectionCreationUpper)) ?? combined
+        limitCollectionDeletion = (try? c.decode(Bool.self, forKey: .limitCollectionDeletion))
+                               ?? (try? c.decode(Bool.self, forKey: .limitCollectionDeletionUpper)) ?? combined
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: FlexOrgKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(key, forKey: .key)
+        try c.encode(type, forKey: .type)
+        try c.encodeIfPresent(permissions, forKey: .permissions)
+        try c.encodeIfPresent(limitCollectionCreation, forKey: .limitCollectionCreation)
+        try c.encodeIfPresent(limitCollectionDeletion, forKey: .limitCollectionDeletion)
     }
 
     private enum FlexOrgKeys: String, CodingKey {
@@ -112,6 +161,62 @@ nonisolated struct RawOrganization: Codable, Equatable {
         case name = "name", nameUpper = "Name"
         case key  = "key",  keyUpper  = "Key"
         case type = "type", typeUpper = "Type"
+        case permissions = "permissions", permissionsUpper = "Permissions"
+        case limitCollectionCreation = "limitCollectionCreation"
+        case limitCollectionCreationUpper = "LimitCollectionCreation"
+        case limitCollectionDeletion = "limitCollectionDeletion"
+        case limitCollectionDeletionUpper = "LimitCollectionDeletion"
+        case limitCollectionCreationDeletion = "limitCollectionCreationDeletion"
+        case limitCollectionCreationDeletionUpper = "LimitCollectionCreationDeletion"
+    }
+}
+
+/// The collection grants of a custom role (Bitwarden `Permissions`). Other grants in the
+/// object (users, policies, reports) are not used by Prizm and are not decoded.
+nonisolated struct RawOrgPermissions: Codable, Equatable {
+    var createNewCollections = false
+    var editAnyCollection = false
+    var deleteAnyCollection = false
+
+    init(createNewCollections: Bool = false, editAnyCollection: Bool = false, deleteAnyCollection: Bool = false) {
+        self.createNewCollections = createNewCollections
+        self.editAnyCollection = editAnyCollection
+        self.deleteAnyCollection = deleteAnyCollection
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        func flag(_ key: Keys, _ upper: Keys) -> Bool {
+            (try? c.decode(Bool.self, forKey: key)) ?? (try? c.decode(Bool.self, forKey: upper)) ?? false
+        }
+        createNewCollections = flag(.createNewCollections, .createNewCollectionsUpper)
+        editAnyCollection = flag(.editAnyCollection, .editAnyCollectionUpper)
+        deleteAnyCollection = flag(.deleteAnyCollection, .deleteAnyCollectionUpper)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(createNewCollections, forKey: .createNewCollections)
+        try c.encode(editAnyCollection, forKey: .editAnyCollection)
+        try c.encode(deleteAnyCollection, forKey: .deleteAnyCollection)
+    }
+
+    private enum Keys: String, CodingKey {
+        case createNewCollections = "createNewCollections", createNewCollectionsUpper = "CreateNewCollections"
+        case editAnyCollection = "editAnyCollection", editAnyCollectionUpper = "EditAnyCollection"
+        case deleteAnyCollection = "deleteAnyCollection", deleteAnyCollectionUpper = "DeleteAnyCollection"
+    }
+}
+
+nonisolated extension OrgCollectionPolicy {
+    /// The one place sync turns an organization's wire flags into its collection policy.
+    /// A missing limit counts as on: deny by default.
+    init(_ raw: RawOrganization) {
+        self.init(createNewCollections: raw.permissions?.createNewCollections ?? false,
+                  editAnyCollection: raw.permissions?.editAnyCollection ?? false,
+                  deleteAnyCollection: raw.permissions?.deleteAnyCollection ?? false,
+                  limitCollectionCreation: raw.limitCollectionCreation ?? true,
+                  limitCollectionDeletion: raw.limitCollectionDeletion ?? true)
     }
 }
 
@@ -133,13 +238,18 @@ nonisolated struct RawCollection: Codable, Equatable {
     /// Passwords of items reached only through this collection stay hidden
     /// (`CollectionDetailsResponseModel.HidePasswords`). Absent on older servers: false.
     var hidePasswords:  Bool = false
+    /// The user manages this collection (`CollectionDetailsResponseModel.Manage`).
+    /// Absent on older servers: false.
+    var manage:         Bool = false
 
-    init(id: String, organizationId: String, name: String, readOnly: Bool = false, hidePasswords: Bool = false) {
+    init(id: String, organizationId: String, name: String, readOnly: Bool = false, hidePasswords: Bool = false,
+         manage: Bool = false) {
         self.id             = id
         self.organizationId = organizationId
         self.name           = name
         self.readOnly       = readOnly
         self.hidePasswords  = hidePasswords
+        self.manage         = manage
     }
 
     init(from decoder: Decoder) throws {
@@ -151,6 +261,8 @@ nonisolated struct RawCollection: Codable, Equatable {
                       ?? (try? c.decode(Bool.self, forKey: .readOnlyUpper)) ?? false
         hidePasswords  = (try? c.decode(Bool.self, forKey: .hidePasswords))
                       ?? (try? c.decode(Bool.self, forKey: .hidePasswordsUpper)) ?? false
+        manage         = (try? c.decode(Bool.self, forKey: .manage))
+                      ?? (try? c.decode(Bool.self, forKey: .manageUpper)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -160,6 +272,7 @@ nonisolated struct RawCollection: Codable, Equatable {
         try c.encode(name, forKey: .name)
         try c.encode(readOnly, forKey: .readOnly)
         try c.encode(hidePasswords, forKey: .hidePasswords)
+        try c.encode(manage, forKey: .manage)
     }
 
     private enum FlexCollKeys: String, CodingKey {
@@ -168,6 +281,7 @@ nonisolated struct RawCollection: Codable, Equatable {
         case name           = "name",           nameUpper           = "Name"
         case readOnly       = "readOnly",       readOnlyUpper       = "ReadOnly"
         case hidePasswords  = "hidePasswords",  hidePasswordsUpper  = "HidePasswords"
+        case manage         = "manage",         manageUpper         = "Manage"
     }
 }
 
@@ -176,7 +290,7 @@ nonisolated extension OrgCollection {
     /// flags cannot be dropped by a caller that only copies the decrypted name.
     init(_ raw: RawCollection, name: String) {
         self.init(id: raw.id, organizationId: raw.organizationId, name: name,
-                  readOnly: raw.readOnly, hidePasswords: raw.hidePasswords)
+                  readOnly: raw.readOnly, hidePasswords: raw.hidePasswords, manage: raw.manage)
     }
 }
 
@@ -252,5 +366,121 @@ nonisolated struct RawProfile: Codable {
         case privateKey = "privateKey", privateKeyUpper = "PrivateKey"
         case organizations = "organizations", organizationsUpper = "Organizations"
         case avatarColor = "avatarColor", avatarColorUpper = "AvatarColor"
+    }
+}
+
+// MARK: - RawPolicy
+
+/// Wire-format organization policy from the sync response (`policies`).
+///
+/// `data` is a free-form JSON object whose keys depend on `type`; only the settings Prizm
+/// enforces are read, each leniently (a number may arrive as a string, a key may be
+/// PascalCase), and a missing or null `data` reads as "no settings".
+/// Reference: Bitwarden Server `PolicyResponseModel` and the policy data models in
+/// src/Core/AdminConsole/Models/Data/Organizations/Policies.
+nonisolated struct RawPolicy: Decodable, Equatable {
+    let organizationId: String
+    let type: Int
+    let enabled: Bool
+    let data: RawPolicyData
+
+    init(organizationId: String, type: Int, enabled: Bool, data: RawPolicyData = RawPolicyData()) {
+        self.organizationId = organizationId
+        self.type = type
+        self.enabled = enabled
+        self.data = data
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        organizationId = try c.flexible(String.self, "organizationId")
+        type = try c.flexible(Int.self, "type")
+        enabled = try c.flexible(Bool.self, "enabled")
+        data = (try? c.flexible(RawPolicyData.self, "data")) ?? RawPolicyData()
+    }
+}
+
+/// The policy settings Prizm reads. Absent keys stay nil.
+nonisolated struct RawPolicyData: Decodable, Equatable {
+    var defaultType: String?
+    var minLength: Int?
+    var useUpper: Bool?
+    var useLower: Bool?
+    var useNumbers: Bool?
+    var useSpecial: Bool?
+    var minNumbers: Int?
+    var minSpecial: Int?
+    var minNumberWords: Int?
+    var capitalize: Bool?
+    var includeNumber: Bool?
+    var disableHideEmail: Bool?
+    var minutes: Int?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        defaultType = c.lenientString("defaultType")
+        minLength = c.lenientInt("minLength")
+        useUpper = c.lenientBool("useUpper")
+        useLower = c.lenientBool("useLower")
+        useNumbers = c.lenientBool("useNumbers")
+        useSpecial = c.lenientBool("useSpecial")
+        minNumbers = c.lenientInt("minNumbers")
+        minSpecial = c.lenientInt("minSpecial")
+        minNumberWords = c.lenientInt("minNumberWords")
+        capitalize = c.lenientBool("capitalize")
+        includeNumber = c.lenientBool("includeNumber")
+        disableHideEmail = c.lenientBool("disableHideEmail")
+        minutes = c.lenientInt("minutes")
+    }
+}
+
+/// Any string key, for camelCase / PascalCase fallbacks.
+nonisolated private struct AnyKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init(_ string: String) { stringValue = string }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+}
+
+nonisolated private extension KeyedDecodingContainer where K == AnyKey {
+    static func pascal(_ key: String) -> String { key.prefix(1).uppercased() + key.dropFirst() }
+
+    /// camelCase first, then PascalCase; throws when neither decodes.
+    func flexible<T: Decodable>(_ type: T.Type, _ key: String) throws -> T {
+        if let value = try? decode(type, forKey: AnyKey(key)) { return value }
+        return try decode(type, forKey: AnyKey(Self.pascal(key)))
+    }
+
+    func lenientInt(_ key: String) -> Int? {
+        for name in [key, Self.pascal(key)] {
+            if let value = try? decode(Int.self, forKey: AnyKey(name)) { return value }
+            if let text = try? decode(String.self, forKey: AnyKey(name)),
+               let value = Int(text.trimmingCharacters(in: .whitespaces)) { return value }
+        }
+        return nil
+    }
+
+    func lenientBool(_ key: String) -> Bool? {
+        for name in [key, Self.pascal(key)] {
+            if let value = try? decode(Bool.self, forKey: AnyKey(name)) { return value }
+            if let text = try? decode(String.self, forKey: AnyKey(name)) {
+                switch text.lowercased() {
+                case "true": return true
+                case "false": return false
+                default: continue
+                }
+            }
+        }
+        return nil
+    }
+
+    func lenientString(_ key: String) -> String? {
+        for name in [key, Self.pascal(key)] {
+            if let value = try? decode(String.self, forKey: AnyKey(name)) { return value }
+        }
+        return nil
     }
 }

@@ -43,6 +43,11 @@ struct ItemEditView: View {
             header
                 .disabled(readOnly)
             Form {
+            if !viewModel.isEditing && (!viewModel.organizations.isEmpty || viewModel.ownershipRefusal != nil) {
+                ownerSection
+            } else if viewModel.isEditing && !viewModel.organizations.isEmpty {
+                currentOwnerSection
+            }
             // Collection picker — shown for org items (replaces folder picker).
             // Folder picker — shown for personal items when folders exist.
             if viewModel.draft.organizationId != nil {
@@ -164,6 +169,53 @@ struct ItemEditView: View {
         .onChange(of: viewModel.saveError) { _, error in
             if let error { AccessibilityNotification.Announcement("Could not save. \(error)").post() }
         }
+    }
+
+    // MARK: - Owner
+
+    /// Where a new item is saved. With "Remove individual vault" in force My Vault is not
+    /// offered and the reason is shown, instead of a Save that fails.
+    @ViewBuilder
+    private var ownerSection: some View {
+        Section {
+            Picker("Owner", selection: Binding(get: { viewModel.draft.organizationId },
+                                               set: { viewModel.setOwner($0) })) {
+                if viewModel.allowsPersonalOwnership || viewModel.draft.organizationId == nil {
+                    Text("My Vault").tag(String?.none)
+                }
+                ForEach(viewModel.organizations) { organization in
+                    Text(organization.name).tag(Optional(organization.id))
+                }
+            }
+            .pickerStyle(.menu)
+            if let refusal = viewModel.ownershipRefusal {
+                InlineNotice(message: refusal, isError: true)
+            } else if !viewModel.allowsPersonalOwnership {
+                Text(viewModel.policies.attributed("New items must be saved to an organization.", .personalOwnership))
+                    .font(Typography.utility)
+                    .secondaryText()
+            }
+        }
+    }
+
+    /// An existing item's owner, read-only: the editor saves changes in place and never moves
+    /// an item. Moving a personal item is its own action (it re-encrypts the item and cannot be
+    /// undone), so the hint names it.
+    @ViewBuilder
+    private var currentOwnerSection: some View {
+        Section {
+            LabeledContent("Owner", value: ownerName)
+            if viewModel.draft.organizationId == nil {
+                Text("Use Move to Organization… to change it.")
+                    .font(Typography.utility)
+                    .secondaryText()
+            }
+        }
+    }
+
+    private var ownerName: String {
+        guard let organizationId = viewModel.draft.organizationId else { return "My Vault" }
+        return viewModel.organizations.first { $0.id == organizationId }?.name ?? "Organization"
     }
 
     // MARK: - Header

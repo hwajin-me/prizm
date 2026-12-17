@@ -20,6 +20,9 @@ final class SafariSaveCoordinator {
         var create: any CreateVaultItemUseCase
         var edit: any EditVaultItemUseCase
         var verifyPassword: @MainActor (Data) async throws -> Void
+        /// For collection edit permissions: a login the user may not edit is never offered
+        /// for update.
+        var collections: @MainActor () async throws -> [OrgCollection] = { [] }
         var defaults: UserDefaults = AppDefaults.store
         var random: any RandomnessProvider = CryptographicRandomnessProvider()
         var activate: @MainActor () -> Void = { NSApp.activate() }
@@ -158,10 +161,20 @@ final class SafariSaveCoordinator {
         // Locked or discarded while loading: nothing may appear afterwards.
         guard discards == epoch else { throw SafariFillError.invalid }
         guard presented == nil || queue.count < Self.maxWaiting else { throw SafariSaveError.busy }
+        let collections: CollectionIndex
+        do {
+            collections = CollectionIndex(try await dependencies.collections())
+        } catch {
+            // Without the collections the server's own edit flag still decides (`canEdit`);
+            // a save is never blocked by a failed lookup.
+            logger.error("Collections unavailable for the save sheet: \(String(describing: type(of: error)), privacy: .public)")
+            collections = CollectionIndex([])
+        }
+        guard await dependencies.currentGeneration() == generation, discards == epoch else { throw SafariFillError.invalid }
         let dependencies = dependencies
         let model = SafariSaveLoginViewModel(
             origin: origin, username: username, password: password, generated: generated,
-            candidates: SafariSavePolicy.candidates(items, origin: origin),
+            candidates: SafariSavePolicy.candidates(items, origin: origin).filter { $0.canEdit(in: collections) },
             create: dependencies.create, edit: dependencies.edit, verifyPassword: dependencies.verifyPassword,
             isWritable: { await dependencies.accessMode() == .online },
             isCurrent: { await dependencies.currentGeneration() == generation })

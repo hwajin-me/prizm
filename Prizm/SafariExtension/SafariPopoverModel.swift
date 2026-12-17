@@ -65,6 +65,8 @@ final class SafariPopoverModel {
         var now: @MainActor () -> ContinuousClock.Instant = { .now }
         /// True when the app recorded that its Safari connection failed to open.
         var bridgeProblem: @MainActor () -> Bool = { false }
+        /// How long "Verification code copied" stays before the popover closes after a fill.
+        var copiedNoteDuration: Duration = .milliseconds(1200)
     }
 
     enum Phase: Equatable {
@@ -91,7 +93,7 @@ final class SafariPopoverModel {
         let kind: SafariFillKind
         let title: String
         let subtitle: String?
-        /// The app's one-use grant for this row; renewed when it is about to expire.
+        /// The app's one-use grant for this row; an old one is renewed by the app at fill time.
         var requestID: String
         var badge: String?
         var favorite = false
@@ -138,14 +140,20 @@ final class SafariPopoverModel {
         didSet { if search != oldValue { filterRows() } }
     }
     private(set) var rows: [Row] = [] {
-        didSet { filterRows() }
+        didSet { refreshHaystacks(); filterRows() }
     }
-    /// `rows` narrowed by `search`, worked out off the main actor. While a search runs, the
-    /// rows found last stay visible.
+    /// The rows remembered from this site's last listing, shown until the app answers. They
+    /// cannot be filled: choosing one waits for the fresh list (`pendingChoice`).
+    private(set) var rowsAreProvisional = false
+    /// `rows` narrowed by `search`. Small lists are filtered at once; a long one off the main
+    /// actor, while the rows found last stay visible.
     private(set) var visibleRows: [Row] = []
     /// What the page asks for; empty until it was read.
     private(set) var offer = SafariPageOffer()
     private(set) var notice: Notice?
+    /// Spoken by VoiceOver when set (the popover view posts it): news the user would not see
+    /// otherwise, such as a copied verification code.
+    private(set) var announcement: String?
     private(set) var signInNotice: String?
     private(set) var prompt: Prompt?
     private(set) var busy = false
@@ -197,15 +205,34 @@ final class SafariPopoverModel {
     /// The latest listing's request to the app: cancelled by a newer listing and on closing, so
     /// an outdated one does not stay in line ahead of it.
     @ObservationIgnored private var listingRequest: Task<[String: SafariJSON], any Error>?
-    @ObservationIgnored private var listedAt: [SafariFillKind: ContinuousClock.Instant] = [:]
+    /// The last list per site and kind, so the next opening shows rows before the app answers.
+    /// In memory only, never for private windows; dropped on the app's lock signal and on any
+    /// listing that fails, and replaced by the app's answer on every opening.
+    @ObservationIgnored private var remembered: [String: (rows: [Row], at: ContinuousClock.Instant)] = [:]
+    /// The payment frame the user just confirmed, as validated then: the fill that follows
+    /// sends to that document without reading every frame again.
+    @ObservationIgnored private var chosenFrame: (origin: String, snapshot: SafariPageSnapshot, at: ContinuousClock.Instant)?
+    /// A provisional row the user chose before the fresh list arrived: chosen again from it.
+    /// Observed: the popover says that the choice waits for the check.
+    private var pendingChoice: (itemID: String, kind: SafariFillKind)?
+    /// Between an opening (or refresh) and closing: what the popover shows belongs to the
+    /// vault session it was listed in.
+    @ObservationIgnored private var isShown = false
+    /// Search text per row, folded once per row instead of once per keystroke.
+    @ObservationIgnored private var haystacks: [String: (texts: [String], haystack: SafariRowFilter.Haystack)] = [:]
     /// The top page's snapshot from the latest listing, reused by a fill while fresh.
     @ObservationIgnored private var page: (snapshot: SafariPageSnapshot, at: ContinuousClock.Instant)?
     /// Skeleton rows shown while listing: as many as the last list had (bounded).
     private(set) var placeholderCount = 3
     @ObservationIgnored private let signposter = OSSignposter(subsystem: "com.prizm", category: "SafariPerformance")
-    /// The app's grants live 20 s (`SafariFillSession.grantLifetime`); older rows are renewed
-    /// before use, with a margin for the round trip.
-    static let grantRenewal: Duration = .seconds(15)
+    /// Remembered rows older than this are not shown. Kept short on purpose: they appear before
+    /// the app confirms the vault is unlocked, and the lock signal that wipes them is never sent
+    /// if Prizm crashes, so this bounds how long names could linger after a crash.
+    static let rememberedLifetime: Duration = .seconds(60)
+    static let maxRemembered = 32
+    /// Lists up to this long are searched on the main actor: folding is done once per row, so
+    /// matching hundreds of rows takes well under a millisecond, less than a task hop.
+    static let synchronousSearchLimit = 600
 
     /// Ends the current flow when the popover closed (or reopened) during a suspension.
     private struct Ended: Error {}
@@ -244,21 +271,29 @@ final class SafariPopoverModel {
     /// The popover closed: end every flow of this session, drop listed grants, a pending
     /// question and the retry loop.
     func close() {
+        isShown = false
+        endFlows()
+        rows = []
+        targets = [:]
+        page = nil
+        busy = false
+        isListing = false
+        lastPhase = phase
+        phase = .loading
+        notice = nil
+        rowsAreProvisional = false
+        pendingChoice = nil
+        chosenFrame = nil
+    }
+
+    /// Ends every flow of this session: a late reply, a waiting question, the retry loop.
+    private func endFlows() {
         session &+= 1
         answer(nil)
         for task in tasks.values { task.cancel() }
         tasks = [:]
         listingRequest?.cancel(); listingRequest = nil
         retry?.cancel(); retry = nil; retryUntil = nil
-        rows = []
-        targets = [:]
-        page = nil
-        listedAt = [:]
-        busy = false
-        isListing = false
-        lastPhase = phase
-        phase = .loading
-        notice = nil
     }
 
     /// Runs a popover action as a task owned by this session: closing cancels it, and the
@@ -287,7 +322,8 @@ final class SafariPopoverModel {
         session &+= 1
         busy = false
         retry?.cancel(); retry = nil; retryUntil = nil
-        rows = []; notice = nil; hint = nil; prompt = nil; targets = [:]; origin = nil; page = nil
+        rows = []; notice = nil; hint = nil; prompt = nil; targets = [:]; origin = nil; page = nil; announcement = nil
+        rowsAreProvisional = false; pendingChoice = nil; chosenFrame = nil
         search = ""; offer = SafariPageOffer()
         phase = Self.staysWhileListing(lastPhase) ? lastPhase : .loading
     }
@@ -297,6 +333,7 @@ final class SafariPopoverModel {
     func refresh() async { await list(detectKind: false) }
 
     private func list(detectKind: Bool) async {
+        isShown = true
         retry?.cancel(); retry = nil
         listingRequest?.cancel(); listingRequest = nil
         listing &+= 1
@@ -311,7 +348,8 @@ final class SafariPopoverModel {
         // only flicker.
         if !Self.staysWhileListing(phase) { phase = .loading }
         rows = []
-        listedAt = [:]
+        rowsAreProvisional = false
+        pendingChoice = nil
         hint = nil
         notice = nil
         page = nil
@@ -328,6 +366,7 @@ final class SafariPopoverModel {
         self.origin = origin
         if detectKind, let known = kindsByOrigin[origin] { kind = known }
         let requested = kind
+        showRemembered(origin: origin, kind: requested)
         // In parallel: the page snapshot (one message) and the app's list (one socket request).
         async let reading = snapshotResult(tab: tab, origin: origin)
         if !([.login, .otp].contains(requested) && Self.insecure(origin)) {
@@ -422,6 +461,18 @@ final class SafariPopoverModel {
 
     // MARK: - Search
 
+    /// Folds each row's search text once, when the rows change; a keystroke then only matches.
+    private func refreshHaystacks() {
+        var next: [String: (texts: [String], haystack: SafariRowFilter.Haystack)] = [:]
+        next.reserveCapacity(rows.count)
+        for row in rows {
+            let texts = row.searchTexts
+            if let known = haystacks[row.id], known.texts == texts { next[row.id] = known; continue }
+            next[row.id] = (texts, SafariRowFilter.Haystack(texts))
+        }
+        haystacks = next
+    }
+
     private func filterRows() {
         filtering?.cancel(); filtering = nil
         filterPass &+= 1
@@ -429,13 +480,22 @@ final class SafariPopoverModel {
             visibleRows = rows
             return
         }
+        let searched = rows.map { row in (id: row.id, haystack: haystacks[row.id]?.haystack ?? SafariRowFilter.Haystack(row.searchTexts)) }
+        if rows.count <= Self.synchronousSearchLimit {
+            let found = filter.matching(searched)
+            visibleRows = rows.filter { found.contains($0.id) }
+            return
+        }
         // Changes to shown rows (used, a new grant, gone) show at once, the new result when ready.
         let current = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         visibleRows = visibleRows.compactMap { current[$0.id] }
-        let pass = filterPass, rows = self.rows
+        let pass = filterPass
         filtering = Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { filter.matching(rows.map { ($0.id, $0.searchTexts) }) }.value
-            guard let self, pass == self.filterPass else { return }
+            // The detached task is not a child: cancel it with this one, so a newer keystroke
+            // stops the outdated pass instead of letting it finish.
+            let work = Task.detached(priority: .userInitiated) { filter.matching(searched) }
+            let found = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard let self, !Task.isCancelled, pass == self.filterPass else { return }
             self.visibleRows = self.rows.filter { found.contains($0.id) }
         }
     }
@@ -454,25 +514,26 @@ final class SafariPopoverModel {
         do {
             reply = try await asking.value
         } catch {
-            if live() && first { appFailure(error) }
+            if live() && first { dropProvisional(); appFailure(error) }
             if !first { logger.debug("Second list not shown: \(String(describing: type(of: error)), privacy: .public)") }
             return
         }
         guard live(), self.kind == kind || !first else { return }
         guard reply["status"]?.string == "ok" else {
-            if first { appStatus(reply["status"]?.string) }
+            if first { dropProvisional(); appStatus(reply["status"]?.string) }
             return
         }
         let listedRows = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: kind, first: first) }
         targets[kind] = listed
-        listedAt[kind] = dependencies.now()
         guard first else {
             if rows.isEmpty && !listedRows.isEmpty { notice = nil }
             rows += listedRows
             return
         }
         retryUntil = nil
+        rowsAreProvisional = false
         rows = listedRows
+        remember(listedRows, origin: origin, kind: kind)
         placeholderCount = min(max(rows.count, 1), Self.maxPlaceholders)
         if rows.isEmpty {
             notice = Notice(text: emptyText(listed), isError: false)
@@ -482,6 +543,14 @@ final class SafariPopoverModel {
         phase = .ready
         // Shown: from here a failure belongs to what the user chooses.
         isListing = false
+        if let pending = pendingChoice {
+            pendingChoice = nil
+            if let fresh = rows.first(where: { $0.itemID == pending.itemID && $0.kind == pending.kind }) {
+                perform { await $0.choose(fresh) }
+            } else {
+                notice = Notice(text: "The item you chose no longer matches this page.", isError: true)
+            }
+        }
         // "Sign in with" automation refines the rows in its own task: neither this listing
         // nor a kind correction after it waits for the driver.
         if let driver = dependencies.signIn, kind == .login {
@@ -498,6 +567,58 @@ final class SafariPopoverModel {
                 self.preferPageProviders()
             }
         }
+    }
+
+    // MARK: - Remembered rows
+
+    private static func rememberedKey(_ origin: String, _ kind: SafariFillKind) -> String { kind.rawValue + " " + origin }
+
+    /// Shows this site's last list while the app is asked again; the app's answer replaces it.
+    private func showRemembered(origin: String, kind: SafariFillKind) {
+        let key = Self.rememberedKey(origin, kind)
+        guard !isPrivate, phase == .loading, rows.isEmpty, let kept = remembered[key] else { return }
+        guard dependencies.now() - kept.at < Self.rememberedLifetime, !kept.rows.isEmpty else { remembered[key] = nil; return }
+        rowsAreProvisional = true
+        rows = kept.rows
+        phase = .ready
+    }
+
+    private func remember(_ listed: [Row], origin: String, kind: SafariFillKind) {
+        let key = Self.rememberedKey(origin, kind)
+        guard !isPrivate, !listed.isEmpty else { remembered[key] = nil; return }
+        if remembered[key] == nil, remembered.count >= Self.maxRemembered { remembered.removeAll() }
+        // Only what the list shows: the old grants are useless to a later opening.
+        remembered[key] = (listed.map { row in var kept = row; kept.used = false; kept.automatic = nil; return kept }, dependencies.now())
+    }
+
+    /// The app could not list: nothing remembered may stand in for its answer, here or later.
+    private func dropProvisional() {
+        remembered.removeAll()
+        pendingChoice = nil
+        guard rowsAreProvisional else { return }
+        rowsAreProvisional = false
+        rows = []
+    }
+
+    /// The app's lock, unlock or account switch (`SafariVaultSignal`). Nothing listed under the
+    /// previous vault session may stay on screen or be filled: remembered rows go, and an open
+    /// popover drops everything it shows, ends its flows (late replies are ignored) and lists
+    /// again against the current session, which shows "locked" when Prizm is locked.
+    func vaultChanged() {
+        remembered.removeAll()
+        guard isShown else { return }
+        endFlows()
+        reset()
+        busy = false; isListing = false; chosenFrame = nil
+        signInNotice = nil
+        phase = .loading
+        perform { await $0.refresh() }
+    }
+
+    /// Shown under remembered rows until the app has confirmed them; nil otherwise.
+    var provisionalStatus: String? {
+        guard rowsAreProvisional else { return nil }
+        return pendingChoice == nil ? "Checking matches…" : "Checking matches… Prizm fills your choice once it is confirmed."
     }
 
     private func snapshotResult(tab: SafariTabID, origin: String) async -> Result<SafariPageSnapshot, any Error> {
@@ -560,15 +681,19 @@ final class SafariPopoverModel {
         let confirmed = await ask("Send card details to \(frameOrigin), embedded in \(base.topOrigin)?", ["Allow", "Cancel"])
         try ensureLive(session)
         guard confirmed == 0 else { throw FillProblem(text: "Not filled. Choose Refresh to pick again.") }
+        if let frame = SafariCardFrames.candidates(top: top, topOrigin: base.topOrigin, frames: frames).first(where: { $0.origin == frameOrigin }) {
+            chosenFrame = (frameOrigin, frame.snapshot, dependencies.now())
+        }
         return Target(tab: base.tab, kind: base.kind, topOrigin: base.topOrigin, frameOrigin: frameOrigin, confirmHTTP: base.confirmHTTP)
     }
 
-    private func request(_ action: String, _ target: Target, extra: [String: SafariJSON] = [:]) -> [String: SafariJSON] {
+    /// `privateWindow`: the inline menu's own page; the popover's by default.
+    private func request(_ action: String, _ target: Target, extra: [String: SafariJSON] = [:], privateWindow: Bool? = nil) -> [String: SafariJSON] {
         var message: [String: SafariJSON] = [
             "action": .string(action), "origin": .string(target.frameOrigin), "topOrigin": .string(target.topOrigin),
             "kind": .string(target.kind.rawValue), "confirmHTTP": .bool(target.confirmHTTP), "confirmFrame": .bool(target.isFrame),
             "tabID": .number(Double(target.tab.rawValue % 1_000_000_000)), "frameID": .number(target.isFrame ? 1 : 0),
-            "privateWindow": .bool(isPrivate),
+            "privateWindow": .bool(privateWindow ?? isPrivate),
         ]
         message.merge(extra) { _, new in new }
         return message
@@ -576,11 +701,16 @@ final class SafariPopoverModel {
 
     // MARK: - Filling
 
-    /// Messages for a fill: page origin check, one app request (two when the grant is old or
-    /// the target became a frame), one fill message; the page snapshot from opening is reused
+    /// Messages for a fill: page origin check, one app request (which renews an old grant
+    /// itself), one fill message; the page snapshot from opening is reused
     /// while fresh, since the script re-checks every element before writing.
     func choose(_ row: Row) async {
         // The row's current state decides, not the caller's copy: a used grant is never retried.
+        if rowsAreProvisional {
+            // Remembered rows carry no grant for this tab: fill once the fresh list is in.
+            pendingChoice = (row.itemID, row.kind)
+            return
+        }
         guard !busy, let listed = targets[row.kind], let index = rows.firstIndex(where: { $0.id == row.id }), !rows[index].used else { return }
         let session = self.session
         busy = true
@@ -626,13 +756,16 @@ final class SafariPopoverModel {
             }
             let reply: [String: SafariJSON]
             do {
-                reply = try await askFill(for: row, target: target, session: session, retarget: target != listed)
+                reply = try await askFill(for: row, target: target, session: session)
             } catch is AppBusy {
                 // The request never ran, so nothing is repeated: ask once more, after all checks.
                 notice = Notice(text: "Prizm is busy. Trying again…", isError: false)
-                reply = try await askFill(for: row, target: target, session: session, retarget: target != listed)
+                reply = try await askFill(for: row, target: target, session: session)
             }
             notice = nil
+            if reply["status"]?.string == "noMatch" {
+                throw FillProblem(text: "“\(row.title)” no longer matches this page. Choose Refresh.")
+            }
             guard reply["status"]?.string == "ok" else { return appStatus(reply["status"]?.string) }
             if let signIn = reply["signIn"]?.string {
                 notice = Notice(text: signIn + ": choose that button on this page. On the sign-in page, Prizm lists that account first.", isError: false)
@@ -643,7 +776,16 @@ final class SafariPopoverModel {
             try await apply(values, target: target, session: session)
             // A private window leaves no trace in the shared last-used dates.
             if target.kind == .login && !isPrivate { dependencies.recordUse(row.itemID) }
-            notice = Notice(text: "Filled \(row.title).", isError: false)
+            if reply["codeCopied"]?.bool == true {
+                // Prizm copied the login's verification code after filling: the user learns it
+                // here, before the popover closes, or would not know the clipboard changed.
+                notice = Notice(text: "Filled \(row.title). Verification code copied.", isError: false)
+                announcement = "Verification code copied"
+                try await Task.sleep(for: dependencies.copiedNoteDuration)
+                try ensureLive(session)
+            } else {
+                notice = Notice(text: "Filled \(row.title).", isError: false)
+            }
             dependencies.dismiss()
         } catch let error where session != self.session {
             logger.debug("Fill ended, the popover closed: \(String(describing: type(of: error)), privacy: .public)")
@@ -663,45 +805,18 @@ final class SafariPopoverModel {
 
     /// One fill request, with every check before it: Safari's current origin, then a live grant.
     /// Values received after the popover closed are dropped here, never written.
-    private func askFill(for row: Row, target: Target, session: UInt64, retarget: Bool) async throws -> [String: SafariJSON] {
+    private func askFill(for row: Row, target: Target, session: UInt64) async throws -> [String: SafariJSON] {
         try await verify(target)
         try ensureLive(session)
-        let requestID = try await grant(for: row, target: target, session: session, retarget: retarget)
-        var extra: [String: SafariJSON] = ["itemID": .string(row.itemID), "requestID": .string(requestID)]
+        // The listed grant, even when old or for another frame: the app renews it within this
+        // request after matching the item to this target again (one round trip, not two).
+        let requestID = rows.first(where: { $0.id == row.id })?.requestID ?? row.requestID
+        var extra: [String: SafariJSON] = ["itemID": .string(row.itemID), "requestID": .string(requestID), "renew": .bool(true)]
         if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
         let reply = try await dependencies.app.request(request("fill", target, extra: extra))
         try ensureLive(session)
         if reply["status"]?.string == "appBusy" { throw AppBusy() }
         return reply
-    }
-
-    /// The row's grant, renewed first when the app may already have expired it or the fill
-    /// goes to a frame the list was not made for: the item is listed again for that target
-    /// (whose page was just re-verified) and its new one-use grant is taken.
-    private func grant(for row: Row, target: Target, session: UInt64, retarget: Bool) async throws -> String {
-        if !retarget, let listedAt = listedAt[row.kind], dependencies.now() - listedAt < Self.grantRenewal {
-            // The listed row, not the caller's copy: an earlier renewal replaced its grant.
-            return rows.first(where: { $0.id == row.id })?.requestID ?? row.requestID
-        }
-        let reply = try await dependencies.app.request(request("summaries", target))
-        try ensureLive(session)
-        if reply["status"]?.string == "appBusy" { throw AppBusy() }
-        guard reply["status"]?.string == "ok" else { throw FillProblem(text: Self.statusText(reply["status"]?.string)) }
-        let fresh = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: row.kind, first: true) }
-        guard let renewed = fresh.first(where: { $0.itemID == row.itemID }) else {
-            throw FillProblem(text: "“\(row.title)” no longer matches this page. Choose Refresh.")
-        }
-        if !retarget {
-            let grants = Dictionary(fresh.map { ($0.itemID, $0.requestID) }, uniquingKeysWith: { first, _ in first })
-            rows = rows.map { listed in
-                guard listed.kind == row.kind, let grant = grants[listed.itemID] else { return listed }
-                var renewed = listed
-                renewed.requestID = grant
-                return renewed
-            }
-            listedAt[row.kind] = dependencies.now()
-        }
-        return renewed.requestID
     }
 
     struct FillProblem: Error { let text: String }
@@ -727,14 +842,25 @@ final class SafariPopoverModel {
     /// and planned once more. A fill that wrote anything, or got no answer, is never repeated.
     private func apply(_ values: [String: String], target: Target, session: UInt64) async throws {
         if target.isFrame {
+            // Card values only, ever, into a frame.
+            guard values.keys.allSatisfy({ $0.hasPrefix("cc-") }) else { throw FillProblem(text: "Prizm fills only card fields in embedded frames.") }
+            // The frame validated moments ago: the fill names its document, so a frame that
+            // navigated or was replaced since answers "gone" or "stale" before anything is
+            // written, and then every frame is read and validated again below.
+            if let chosen = chosenFrame, chosen.origin == target.frameOrigin, dependencies.now() - chosen.at < Self.snapshotReuse {
+                chosenFrame = nil
+                do {
+                    return try await send(values, to: chosen.snapshot, target: target, session: session, rereads: true)
+                } catch let stale as StaleSnapshot {
+                    logger.debug("Reused frame snapshot: \(stale.status, privacy: .public); reading the frames again")
+                }
+            }
             let top = try await topSnapshot(tab: target.tab, origin: target.topOrigin)
             try ensureLive(session)
             let frames = try await frameSnapshots(tab: target.tab, origin: target.topOrigin, expected: top.frames.count + 1)
             try ensureLive(session)
             guard let frame = SafariCardFrames.candidates(top: top, topOrigin: target.topOrigin, frames: frames)
                 .first(where: { $0.origin == target.frameOrigin }) else { throw FillProblem(text: "The payment frame changed. Choose Refresh.") }
-            // Card values only, ever, into a frame.
-            guard values.keys.allSatisfy({ $0.hasPrefix("cc-") }) else { throw FillProblem(text: "Prizm fills only card fields in embedded frames.") }
             try await send(values, to: frame.snapshot, target: target, session: session)
             return
         }
@@ -779,6 +905,138 @@ final class SafariPopoverModel {
             default: throw FillProblem(text: "The page changed before Prizm could fill it. Choose Refresh.")
             }
         }
+    }
+
+    // MARK: - Inline menu
+
+    /// The inline menu's last listing: the same one-use grants as popover rows, kept apart from
+    /// the popover's own list, and named to the page only by position (`ref`) and `listing`.
+    @ObservationIgnored private var inlineRows: [Row] = []
+    @ObservationIgnored private var inlineTarget: Target?
+    @ObservationIgnored private var inlinePrivate = false
+    @ObservationIgnored private var inlineListing = 0
+    @ObservationIgnored private var inlineBusy = false
+
+    /// Kinds the inline menu lists and fills: logins only. Cards and addresses go through the
+    /// popover (the page's entry opens it), so a page that hides or overlays the inline menu
+    /// cannot get them filled by a misdirected click; documents are confirmed there by name.
+    static let inlineKinds: Set<SafariFillKind> = [.login]
+    static let inlineItems = 8
+
+    /// Answers one request of the inline menu (prizm-page.js "Inline menu") from the top page
+    /// of `tab`, which `SafariInlineMenu` checked is the active tab and the sender.
+    ///
+    /// Security: the page sees item names and user names only (`title`, `subtitle`): never a
+    /// password or another field value, which go into the page only through `prizm.fill`, as
+    /// from the popover. Every fill uses a grant from the listing and the checks of the
+    /// popover's fill (Safari's current origin, the app's grant, a plan on a fresh snapshot).
+    /// Plain HTTP pages get no list: the popover asks before anything is sent there.
+    func inline(_ request: [String: SafariJSON], tab: SafariTabID, enabled: Bool) async -> [String: SafariJSON] {
+        let action = request["action"]?.string
+        if action == "state" { return ["status": .string("ok"), "enabled": .bool(enabled)] }
+        if action == "unlock" {
+            dependencies.openApp()
+            return ["status": .string("ok")]
+        }
+        guard enabled else { return ["status": .string("off")] }
+        switch action {
+        case "list":
+            guard let kind = SafariFillKind(rawValue: request["kind"]?.string ?? ""), Self.inlineKinds.contains(kind) else { return Self.inlineInvalid }
+            return await inlineList(kind, tab: tab)
+        case "fill":
+            guard let ref = request["ref"]?.number, let listing = request["listing"]?.number else { return Self.inlineInvalid }
+            return await inlineFill(ref: Int(exactly: ref) ?? -1, listing: Int(exactly: listing) ?? -1, tab: tab)
+        case "generate":
+            return await inlineGenerate(tab: tab)
+        default:
+            return Self.inlineInvalid
+        }
+    }
+
+    private static let inlineInvalid: [String: SafariJSON] = ["status": .string("invalid")]
+
+    private static func inlineProblem(_ text: String) -> [String: SafariJSON] {
+        ["status": .string("failed"), "text": .string(text)]
+    }
+
+    private static let inlineHTTP = "This page is not encrypted (HTTP). Use Prizm’s toolbar button to fill it."
+
+    private func inlineList(_ kind: SafariFillKind, tab: SafariTabID) async -> [String: SafariJSON] {
+        guard let info = await dependencies.channel.info(of: tab), let origin = info.origin else { return Self.inlineProblem("Prizm cannot read this page.") }
+        guard origin.hasPrefix("https:") else { return Self.inlineProblem(Self.inlineHTTP) }
+        let target = Target(tab: tab, kind: kind, topOrigin: origin, frameOrigin: origin, confirmHTTP: false)
+        let reply: [String: SafariJSON]
+        do {
+            reply = try await dependencies.app.request(request("summaries", target, privateWindow: info.isPrivate))
+        } catch {
+            logger.error("Inline list failed: \(String(describing: type(of: error)), privacy: .public)")
+            return ["status": .string("unavailable")]
+        }
+        switch reply["status"]?.string ?? "" {
+        case "ok": break
+        case "locked": return ["status": .string("locked")]
+        case let status: return ["status": .string("unavailable"), "text": .string(Self.statusText(status))]
+        }
+        // "Sign in with" rows press a button on the page, which the popover explains first.
+        let rows = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: kind, first: true) }.filter { $0.signIn == nil }
+        inlineRows = Array(rows.prefix(Self.inlineItems))
+        inlineTarget = target
+        inlinePrivate = info.isPrivate
+        inlineListing &+= 1
+        let items: [SafariJSON] = inlineRows.enumerated().map { index, row in
+            .object(["ref": .number(Double(index)), "title": .string(row.title), "subtitle": .string(row.subtitle ?? "")])
+        }
+        return ["status": .string("ok"), "listing": .number(Double(inlineListing)), "items": .array(items)]
+    }
+
+    private func inlineFill(ref: Int, listing: Int, tab: SafariTabID) async -> [String: SafariJSON] {
+        guard !inlineBusy, listing == inlineListing, inlineRows.indices.contains(ref), let target = inlineTarget, target.tab == tab,
+              !inlineRows[ref].used else { return Self.inlineProblem("This list is out of date. Open it again.") }
+        inlineBusy = true
+        defer { inlineBusy = false }
+        // One grant, one fill, as in the popover.
+        inlineRows[ref].used = true
+        let row = inlineRows[ref]
+        do {
+            try await verify(target)
+            var extra: [String: SafariJSON] = ["itemID": .string(row.itemID), "requestID": .string(row.requestID), "renew": .bool(true)]
+            if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
+            let reply = try await dependencies.app.request(request("fill", target, extra: extra, privateWindow: inlinePrivate))
+            switch reply["status"]?.string ?? "" {
+            case "ok": break
+            case "locked": return ["status": .string("locked")]
+            case "noMatch": return Self.inlineProblem("“\(row.title)” no longer matches this page.")
+            case let status: return Self.inlineProblem(Self.statusText(status))
+            }
+            if reply["signIn"] != nil { return Self.inlineProblem("This login signs in through another account. Use Prizm’s toolbar button.") }
+            var values: [String: String] = [:]
+            for (key, value) in reply["fields"]?.object ?? [:] { if let text = value.string { values[key] = text } }
+            // A fresh reading: the page changed at least by the focus that opened the menu.
+            let top = try await topSnapshot(tab: target.tab, origin: target.topOrigin)
+            try await send(values, to: top, target: target, session: session)
+            if target.kind == .login && !inlinePrivate { dependencies.recordUse(row.itemID) }
+            // The page shows "Verification code copied" for a moment; no code goes there.
+            return ["status": .string("ok"), "codeCopied": .bool(reply["codeCopied"]?.bool == true)]
+        } catch let problem as FillProblem {
+            return Self.inlineProblem(problem.text)
+        } catch {
+            logger.error("Inline fill failed: \(String(describing: type(of: error)), privacy: .public)")
+            return Self.inlineProblem("Prizm could not fill this page. Use Prizm’s toolbar button.")
+        }
+    }
+
+    /// The popover's Generate Password, started from the page: the app's generator under the
+    /// account's policy, both new-password boxes filled, then Prizm's Save Login window.
+    private func inlineGenerate(tab: SafariTabID) async -> [String: SafariJSON] {
+        guard !busy, await dependencies.channel.activeTab() == tab else { return Self.inlineProblem("Prizm is busy. Try again in a moment.") }
+        // Plain HTTP would make the popover ask first, and the popover is closed.
+        guard let origin = await dependencies.channel.info(of: tab)?.origin, origin.hasPrefix("https:") else {
+            return Self.inlineProblem(Self.inlineHTTP)
+        }
+        notice = nil
+        await generatePassword()
+        if let notice, notice.isError { return Self.inlineProblem(notice.text) }
+        return ["status": .string("ok")]
     }
 
     // MARK: - Save Login and Generate Password
@@ -1090,24 +1348,40 @@ nonisolated struct SafariRowFilter: Sendable {
         if words.isEmpty { return nil }
     }
 
-    func matching(_ rows: [(id: String, texts: [String])]) -> Set<String> {
+    /// A row's search text, folded once. Folding (case, accents, width, kana) is the costly
+    /// part of a search; the rows do not change while the user types.
+    nonisolated struct Haystack: Sendable, Equatable {
+        let folded: [UInt8]
+        /// `folded` projected to Korean initial consonants, for an initials search ("ㄱㅁ");
+        /// nil when there is no projection, and `folded` is searched instead.
+        let initials: [UInt8]?
+
+        init(_ texts: [String]) {
+            // The separator never occurs in folded text, so no word matches across two fields.
+            var folded: [UInt8] = []
+            for text in texts where !text.isEmpty {
+                folded += SearchFolding.foldedBytes(text)
+                folded.append(SearchFolding.fieldSeparator)
+            }
+            self.folded = folded
+            initials = SearchFolding.initialConsonantProjection(folded)
+        }
+    }
+
+    func matching(_ rows: [(id: String, haystack: Haystack)]) -> Set<String> {
         var found: Set<String> = []
         for row in rows {
             if Task.isCancelled { break }
-            if matches(row.texts) { found.insert(row.id) }
+            if matches(row.haystack) { found.insert(row.id) }
         }
         return found
     }
 
-    func matches(_ texts: [String]) -> Bool {
-        // The separator never occurs in folded text, so no word matches across two fields.
-        var folded: [UInt8] = []
-        for text in texts where !text.isEmpty {
-            folded += SearchFolding.foldedBytes(text)
-            folded.append(SearchFolding.fieldSeparator)
-        }
-        let initials = words.contains { $0.initials != nil } ? SearchFolding.initialConsonantProjection(folded) ?? folded : folded
-        return words.allSatisfy { contains($0, folded: folded, initials: initials) }
+    func matches(_ texts: [String]) -> Bool { matches(Haystack(texts)) }
+
+    func matches(_ haystack: Haystack) -> Bool {
+        let initials = haystack.initials ?? haystack.folded
+        return words.allSatisfy { contains($0, folded: haystack.folded, initials: initials) }
     }
 
     private func contains(_ word: Word, folded: [UInt8], initials: [UInt8]) -> Bool {

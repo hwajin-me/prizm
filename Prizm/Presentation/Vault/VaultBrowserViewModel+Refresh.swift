@@ -21,6 +21,8 @@ extension VaultBrowserViewModel {
         cancelSync()
         verifiedItemID = nil
         cancelVerification()
+        // The next unlock may be another account or an upgraded server: ask it again.
+        archiveSupportedByServer = true
         lockGeneration += 1
         listTask?.cancel()
         listTask = nil
@@ -51,6 +53,8 @@ extension VaultBrowserViewModel {
         folders = []
         organizations = []
         collections = []
+        // The rules belong to the account that just locked.
+        OrganizationPolicyState.shared.clear()
         itemCounts = [:]
         clearSends()
         createItemType = nil

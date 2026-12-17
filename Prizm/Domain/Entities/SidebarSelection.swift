@@ -51,6 +51,8 @@ nonisolated enum SidebarSelection {
     case folder(String)
     /// Soft-deleted items awaiting permanent removal (Bitwarden Trash).
     case trash
+    /// Archived items (Bitwarden `archivedDate`): kept, but outside every other list.
+    case archive
     /// Non-trashed Login items that carry a TOTP seed, shown with their current code.
     case verificationCodes
     /// Weak, reused and exposed passwords, inactive two-step login and insecure websites.
@@ -76,6 +78,7 @@ extension SidebarSelection {
         case .template(let template): return template.title
         case .folder:                        return "Folder"
         case .trash:                         return "Trash"
+        case .archive:                       return "Archive"
         case .verificationCodes:             return "Codes"
         case .securityCheck:                 return "Security Check"
         case .newFolder:                     return "New Folder"
@@ -95,6 +98,7 @@ nonisolated extension SidebarSelection: Hashable {
         case (.type(let a), .type(let b)):                               return a == b
         case (.folder(let a), .folder(let b)):                           return a == b
         case (.trash, .trash):                                           return true
+        case (.archive, .archive):                                       return true
         case (.verificationCodes, .verificationCodes):                   return true
         case (.securityCheck, .securityCheck):                           return true
         case (.newFolder, .newFolder):                                   return true
@@ -122,6 +126,7 @@ nonisolated extension SidebarSelection: Hashable {
         case .template(let template): hasher.combine(10); hasher.combine(template.rawValue)
         case .securityCheck:                     hasher.combine(11)
         case .tag(let path):                     hasher.combine(12); hasher.combine(path)
+        case .archive:                           hasher.combine(13)
         }
     }
 }

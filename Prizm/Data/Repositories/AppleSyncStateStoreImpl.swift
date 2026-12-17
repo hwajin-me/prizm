@@ -122,6 +122,15 @@ nonisolated final class AppleSyncStateStoreImpl: AppleSyncStateStore, @unchecked
         }
     }
 
+    func clear(scope: String) async throws {
+        try lock.withLock {
+            let url = fileURL(scope)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
     private func hasRecords() throws -> Bool {
         guard FileManager.default.fileExists(atPath: directory.path) else { return false }
         return try FileManager.default.contentsOfDirectory(atPath: directory.path).contains { $0.hasSuffix(".json") }

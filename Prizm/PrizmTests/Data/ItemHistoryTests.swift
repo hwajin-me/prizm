@@ -35,11 +35,13 @@ final class ItemHistoryTests: XCTestCase {
     }
 
     private func makeStore(account: String = "account-1", enabled: Bool = true,
-                           now: @escaping @Sendable () -> Date = { Date() }) async -> (ItemHistoryRepositoryImpl, PrizmCryptoServiceImpl) {
+                           now: @escaping @Sendable () -> Date = { Date() },
+                           indexWriteDelay: Duration = .seconds(1)) async -> (ItemHistoryRepositoryImpl, PrizmCryptoServiceImpl) {
         let crypto = PrizmCryptoServiceImpl()
         await crypto.unlockWith(keys: Self.keys)
         let store = ItemHistoryRepositoryImpl(crypto: crypto, location: HistoryTestLocation(directory: directory),
-                                              accountID: { account }, recordingEnabled: { enabled }, now: now)
+                                              accountID: { account }, recordingEnabled: { enabled }, now: now,
+                                              indexWriteDelay: indexWriteDelay)
         return (store, crypto)
     }
 
@@ -101,8 +103,11 @@ final class ItemHistoryTests: XCTestCase {
         XCTAssertEqual(changes.map(\.oldValue), ["second", "old-secret"])
         XCTAssertEqual(changes.map(\.source), [.otherDevice, .thisMac])
 
+        await store.flush()  // writes the debounced index back
         let files = storedFiles()
-        XCTAssertEqual(files.map(\.lastPathComponent).filter { $0 != "key.json" }.count, 1, "one file for the one item")
+        XCTAssertEqual(files.map(\.lastPathComponent).filter { $0 != "key.json" && $0 != "index.json" }.count, 1,
+                       "one file for the one item")
+        XCTAssertTrue(files.contains { $0.lastPathComponent == "index.json" }, "the encrypted index is checked below too")
         for file in files {
             let disk = String(decoding: try Data(contentsOf: file), as: UTF8.self)
             XCTAssertFalse(disk.contains("old-secret"))
@@ -523,6 +528,190 @@ final class ItemHistoryTests: XCTestCase {
         let other = try await store.changes(for: "other99")
         XCTAssertEqual(other.count, 1, "nothing in the backlog was dropped")
     }
+
+    // MARK: - Lock drops queued plaintext
+
+    private func enqueueMany(_ store: ItemHistoryRepositoryImpl, _ count: Int) {
+        for index in 0..<count {
+            store.enqueue([ItemRevisionPair(old: Self.login("q\(index)"), new: Self.login("q\(index)", password: "x", revision: 1))],
+                          source: .thisMac, collections: [], ticket: store.ticket())
+        }
+    }
+
+    /// Queued pairs hold old and new items in plaintext; they must not outlive the session.
+    func testLockDropsQueuedRecordingsAtOnceAndFlushStillReturns() async throws {
+        let (store, _) = await makeStore()
+        enqueueMany(store, 200)
+        store.invalidate()
+        XCTAssertEqual(store.queuedRecordingCount, 0, "invalidate drops queued pairs synchronously")
+        await store.flush()  // barriers queued around the purge still resolve
+
+        enqueueMany(store, 200)
+        await store.lock()
+        XCTAssertEqual(store.queuedRecordingCount, 0, "lock drops queued pairs without waiting for the consumer")
+        await store.flush()
+
+        enqueueMany(store, 200)
+        try await store.clear(accountID: "account-1")
+        XCTAssertEqual(store.queuedRecordingCount, 0, "signing the account out drops them too")
+        await store.flush()
+    }
+
+    func testPairsFromAnEndedSessionAreNeverQueued() async throws {
+        let (store, _) = await makeStore()
+        let ticket = store.ticket()
+        store.invalidate()
+        store.enqueue([ItemRevisionPair(old: Self.login(), new: Self.login(password: "x", revision: 1))],
+                      source: .thisMac, collections: [], ticket: ticket)
+        XCTAssertEqual(store.queuedRecordingCount, 0)
+    }
+
+    // MARK: - Persisted index
+
+    private func indexFile(account: String = "account-1") -> URL {
+        directory.appendingPathComponent(ItemHistoryRepositoryImpl.directoryName(for: account), isDirectory: true)
+            .appendingPathComponent(ItemHistoryRepositoryImpl.Limits.indexFileName)
+    }
+
+    func testOpeningWithAnIndexDecryptsOnlyTheRequestedItem() async throws {
+        let (store, _) = await makeStore()
+        for id in ["a", "b", "c", "d"] { await recordOne(store, id) }
+        await store.lock()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile().path))
+
+        // A fresh repository, as after relaunch and unlock.
+        let (reopened, _) = await makeStore()
+        let b = try await reopened.changes(for: "b")
+        XCTAssertEqual(b.map(\.oldValue), ["old-secret"])
+        await reopened.waitForMaintenance()
+        var decrypted = await reopened.decryptedItemFileCount
+        XCTAssertEqual(decrypted, 1, "opening decrypts the requested item file only")
+        let complete = await reopened.indexIsComplete
+        XCTAssertTrue(complete)
+
+        let none = try await reopened.changes(for: "never-recorded")
+        XCTAssertTrue(none.isEmpty)
+        decrypted = await reopened.decryptedItemFileCount
+        XCTAssertEqual(decrypted, 1, "the index answers for items without history")
+    }
+
+    func testDamagedOrMissingIndexIsRebuiltInTheBackground() async throws {
+        let (store, _) = await makeStore()
+        for id in ["a", "b", "c"] { await recordOne(store, id) }
+        await store.lock()
+        try Data("torn write".utf8).write(to: indexFile())
+
+        let (rebuilding, _) = await makeStore()
+        let b = try await rebuilding.changes(for: "b")
+        XCTAssertEqual(b.map(\.oldValue), ["old-secret"], "readable while the index is being rebuilt")
+        await rebuilding.waitForMaintenance()
+        let rebuilt = await rebuilding.indexIsComplete
+        XCTAssertTrue(rebuilt)
+        await rebuilding.lock()
+
+        // The rebuilt index serves the next open: one file per request again.
+        let (indexed, _) = await makeStore()
+        let c = try await indexed.changes(for: "c")
+        XCTAssertEqual(c.map(\.oldValue), ["old-secret"])
+        await indexed.waitForMaintenance()
+        let decrypted = await indexed.decryptedItemFileCount
+        XCTAssertEqual(decrypted, 1)
+        await indexed.lock()
+
+        // Missing (e.g. a crash between an item write and the index write): same path.
+        try FileManager.default.removeItem(at: indexFile())
+        let (missing, _) = await makeStore()
+        let a = try await missing.changes(for: "a")
+        XCTAssertEqual(a.map(\.oldValue), ["old-secret"])
+        await missing.waitForMaintenance()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile().path))
+        let complete = await missing.indexIsComplete
+        XCTAssertTrue(complete)
+        XCTAssertEqual(itemFiles().count, 3, "a rebuild keeps every readable item")
+    }
+
+    // MARK: - Coalesced index writes
+
+    /// Long enough that the debounce never fires during a test: only flush, lock and close write.
+    private static let neverDuringTest: Duration = .seconds(600)
+
+    func testBurstOfRecordingsWritesTheIndexOnce() async throws {
+        let (store, _) = await makeStore(indexWriteDelay: Self.neverDuringTest)
+        _ = try await store.changes(for: "open")  // creates the history (and its first index)
+        let before = await store.indexWriteCount
+        for index in 0..<25 {
+            store.enqueue([ItemRevisionPair(old: Self.login("b\(index)"), new: Self.login("b\(index)", password: "x", revision: 1))],
+                          source: .thisMac, collections: [], ticket: store.ticket())
+        }
+        await store.flush()
+        let after = await store.indexWriteCount
+        XCTAssertEqual(after - before, 1, "25 recordings, one index write")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile().path))
+        await store.flush()
+        let again = await store.indexWriteCount
+        XCTAssertEqual(again, after, "nothing pending, nothing written")
+    }
+
+    func testCrashBeforeTheIndexIsWrittenBackMeansARebuild() async throws {
+        let (store, _) = await makeStore(indexWriteDelay: Self.neverDuringTest)
+        await recordOne(store, "a")
+        await recordOne(store, "b")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: indexFile().path),
+                       "deleted before the item writes, not yet written back")
+
+        // A second repository on the same files, as after a crash: no index, so it rebuilds.
+        let (afterCrash, _) = await makeStore()
+        let a = try await afterCrash.changes(for: "a")
+        XCTAssertEqual(a.map(\.oldValue), ["old-secret"])
+        await afterCrash.waitForMaintenance()
+        let complete = await afterCrash.indexIsComplete
+        XCTAssertTrue(complete)
+        let b = try await afterCrash.changes(for: "b")
+        XCTAssertEqual(b.map(\.oldValue), ["old-secret"], "the rebuilt index found every item")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile().path))
+    }
+
+    func testLockWritesThePendingIndex() async throws {
+        let (store, _) = await makeStore(indexWriteDelay: Self.neverDuringTest)
+        await recordOne(store, "a")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: indexFile().path))
+        await store.lock()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile().path), "lock writes the index back")
+
+        let (reopened, _) = await makeStore()
+        let a = try await reopened.changes(for: "a")
+        XCTAssertEqual(a.map(\.oldValue), ["old-secret"])
+        let complete = await reopened.indexIsComplete
+        XCTAssertTrue(complete, "the written index is used, no rebuild")
+        await reopened.waitForMaintenance()
+        let decrypted = await reopened.decryptedItemFileCount
+        XCTAssertEqual(decrypted, 1)
+    }
+
+    func testDebouncedIndexWriteFiresOnItsOwn() async throws {
+        let (store, _) = await makeStore(indexWriteDelay: .milliseconds(50))
+        await recordOne(store, "a")
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: indexFile().path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile().path), "written without flush or lock")
+    }
+
+    func testExpiredHistoryIsPrunedInTheBackgroundWithoutBeingOpened() async throws {
+        let clock = TestClock(Date(timeIntervalSince1970: 1_000_000_000))
+        let (store, _) = await makeStore(now: { clock.now })
+        for id in ["a", "b", "c"] { await recordOne(store, id) }
+        await store.lock()
+        clock.advance(ItemHistoryRepositoryImpl.Limits.maxAge + 3600)
+
+        let (reopened, _) = await makeStore(now: { clock.now })
+        let a = try await reopened.changes(for: "a")
+        XCTAssertTrue(a.isEmpty)
+        await reopened.waitForMaintenance()
+        XCTAssertTrue(itemFiles().isEmpty, "items never asked for lose expired changes too")
+        let decrypted = await reopened.decryptedItemFileCount
+        XCTAssertEqual(decrypted, 3, "each expired item is read once, one at a time")
+    }
 }
 
 // MARK: - Bounded memory helpers
@@ -570,7 +759,40 @@ final class HistoryJobQueueTests: XCTestCase {
         XCTAssertNil(end)
         XCTAssertFalse(queue.push(2), "nothing is accepted after finish")
     }
+
+    func testRemoveAllDropsMatchesAndKeepsTheRestInOrder() async {
+        let queue = makeQueue()
+        for value in 1...6 { queue.push(value) }
+        XCTAssertEqual(queue.removeAll { $0.isMultiple(of: 2) }, 3)
+        XCTAssertEqual(queue.pendingCount, 3)
+        XCTAssertEqual(queue.count { $0 > 1 }, 2)
+        queue.finish()
+        var drained: [Int] = []
+        while let value = await queue.next() { drained.append(value) }
+        XCTAssertEqual(drained, [1, 3, 5])
+    }
+
+    func testRemovedElementsAreReleasedAtOnce() {
+        let queue = HistoryJobQueue<QueueToken>(warnAfter: 8)
+        var token: QueueToken? = QueueToken()
+        weak var watched = token
+        if let token { queue.push(token) }
+        token = nil
+        XCTAssertNotNil(watched, "held by the queue")
+        queue.removeAll { _ in true }
+        XCTAssertNil(watched, "nothing keeps a removed element alive")
+    }
+
+    func testStalePushIsRefused() {
+        let queue = makeQueue()
+        XCTAssertFalse(queue.push(1, unless: { true }))
+        XCTAssertEqual(queue.pendingCount, 0)
+        XCTAssertTrue(queue.push(2, unless: { false }))
+        XCTAssertEqual(queue.pendingCount, 1)
+    }
 }
+
+private nonisolated final class QueueToken: Sendable {}
 
 /// A clock the tests move by hand.
 private nonisolated final class TestClock: @unchecked Sendable {

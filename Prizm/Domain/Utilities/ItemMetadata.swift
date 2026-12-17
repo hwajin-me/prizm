@@ -522,3 +522,90 @@ nonisolated extension DraftVaultItem {
         ItemMetadata(fields: metadataFields.map(\.customField), configuration: configuration)
     }
 }
+
+/// "Copy verification codes after filling" (Bitwarden's "Copy TOTP automatically").
+nonisolated enum AutofillCodeCopy {
+    /// In the app's own defaults; only the app copies, so the extensions never read it.
+    static let settingKey = "autofill.copyVerificationCode"
+
+    static func isEnabled(in defaults: UserDefaults) -> Bool { defaults.object(forKey: settingKey) as? Bool ?? true }
+
+    /// The seed whose current code is copied after `item` was filled, or nil. Reprompt items
+    /// need the master password for every secret, and a collection that hides passwords also
+    /// hides codes, so neither ever reaches the clipboard on its own.
+    static func seed(after item: VaultItem, enabled: Bool, canViewPassword: Bool) -> String? {
+        guard enabled, canViewPassword, item.reprompt == 0, !item.isDeleted,
+              case .login(let login) = item.content, let seed = login.totp, !seed.isEmpty else { return nil }
+        return seed
+    }
+}
+
+/// The system AutoFill extension hands the app one follow-up: copy the filled login's current
+/// code. Only the item ID and the time cross the app group; the app makes the code, checks the
+/// setting and permissions, and owns the clipboard timer (the extension process ends right
+/// after filling, so a timer of its own would never clear the code).
+nonisolated enum AutofillCodeRequest {
+    static let key = "autofill.copyCodeRequest"
+    /// Darwin notification name; it carries nothing and only makes the app read `key`.
+    static let notification = "us.myong.prizm.copyCode"
+    /// Older requests are ignored: the user has moved on.
+    static let lifetime: TimeInterval = 10
+
+    /// One filled login: the item, the account whose vault it was filled from, the app's
+    /// vault session it was filled in (`AutofillSessionID`), and when.
+    nonisolated struct Request: Equatable, Sendable {
+        let itemID: String
+        let accountID: String
+        let sessionID: String
+        let at: Date
+    }
+
+    static func record(itemID: String, accountID: String, sessionID: String, at now: Date = Date(),
+                       in store: UserDefaults? = SharedPreferences.store) {
+        store?.set(["item": itemID, "account": accountID, "session": sessionID, "at": now.timeIntervalSince1970], forKey: key)
+    }
+
+    /// Takes the request (single use): nil when there is none, it is malformed, older than
+    /// `lifetime` or dated in the future (a clock set back since: its age is unknown).
+    static func take(now: Date = Date(), from store: UserDefaults? = SharedPreferences.store) -> Request? {
+        guard let store, let value = store.dictionary(forKey: key) else { return nil }
+        store.removeObject(forKey: key)
+        guard let id = value["item"] as? String, !id.isEmpty, id.utf8.count <= 256,
+              let account = value["account"] as? String, !account.isEmpty, account.utf8.count <= 256,
+              let session = value["session"] as? String, !session.isEmpty, session.utf8.count <= 64,
+              let at = value["at"] as? Double else { return nil }
+        let age = now.timeIntervalSince1970 - at
+        guard age >= 0, age <= lifetime else { return nil }
+        return Request(itemID: id, accountID: account, sessionID: session, at: Date(timeIntervalSince1970: at))
+    }
+
+    /// Lock, sign-out and account switch: a request from before belongs to an ended session.
+    static func clear(in store: UserDefaults? = SharedPreferences.store) {
+        store?.removeObject(forKey: key)
+    }
+
+    /// The app acts on a request only for the account that is active now and only within the
+    /// same unlocked session: the ID it was stamped with is the one the app published at its
+    /// current unlock. Clock changes cannot reorder that.
+    static func accepts(_ request: Request, activeAccountID: String?, currentSessionID: String?) -> Bool {
+        guard let currentSessionID else { return false }
+        return request.accountID == activeAccountID && request.sessionID == currentSessionID
+    }
+}
+
+/// A random ID per unlocked vault session of the app, in the shared app group. The app writes a
+/// new one at every unlock and removes it at lock, sign-out and account switch; the AutoFill
+/// extension stamps its code request with it (`AutofillCodeRequest`). It names a session only,
+/// so it is no secret: knowing it lets nobody read anything.
+nonisolated enum AutofillSessionID {
+    static let key = "autofill.sessionID"
+
+    static func current(in store: UserDefaults? = SharedPreferences.store) -> String? {
+        store?.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// A new ID for a new unlocked session; nil (locked) removes it.
+    static func publish(unlocked: Bool, in store: UserDefaults? = SharedPreferences.store) {
+        if unlocked { store?.set(UUID().uuidString, forKey: key) } else { store?.removeObject(forKey: key) }
+    }
+}

@@ -14,6 +14,7 @@ extension AuthRepositoryImpl {
             return nil
         }
         activeBiometricEnrolled = biometricEnrollment(for: userId)
+        activePasswordUnlockAt = passwordUnlockDate(for: userId)
         // Also adopts an account signed in before several accounts were supported.
         loadedAccountIDs = accountRegistry.accountIDs()
         do {
@@ -60,8 +61,10 @@ extension AuthRepositoryImpl {
                 SyncTimestampRepositoryImpl.clear(accountID: signingOut,
                                                   email: try? readString(key: KeychainKey.user(signingOut, "email")))
             }
-            // One snapshot slot, written by the active account: it is this account's.
-            try await offlineCache?.wipe()
+            // Snapshots are per account: the others stay usable offline. The last account
+            // removes everything, including the shared integrity key.
+            if remaining.isEmpty { try await offlineCache?.wipe() }
+            else if let signingOut { try await offlineCache?.wipe(accountID: signingOut) }
         } catch {
             // Continue credential removal even when offline storage cannot be wiped.
             deletionError = error
@@ -112,11 +115,13 @@ extension AuthRepositoryImpl {
         loadedAccountIDs = remaining.isEmpty ? nil : remaining
         if let next = remaining.first, let account = try? account(for: next) {
             serverEnvironment = account.serverEnvironment
-            await apiClient.setBaseURL(account.serverEnvironment.base)
+            await apiClient.setServerEnvironment(account.serverEnvironment)
             activeBiometricEnrolled = biometricEnrollment(for: next)
+            activePasswordUnlockAt = passwordUnlockDate(for: next)
         } else {
             serverEnvironment = nil
             activeBiometricEnrolled = nil
+            activePasswordUnlockAt = nil
         }
         await onAccountChanged?()
         pendingTwoFactor  = nil
@@ -126,7 +131,8 @@ extension AuthRepositoryImpl {
     /// Per-account entries removed at sign-out. The accepted-KDF and organization-key pins
     /// stay on purpose: they protect the next sign-in to the same account.
     private static let accountEntrySuffixes = ["accessToken", "refreshToken", "encUserKey", "kdfParams",
-                                               "email", "name", "serverEnvironment", "biometricUnlock", "avatarColor"]
+                                               "email", "name", "serverEnvironment", "biometricUnlock", "avatarColor",
+                                               AuthRepositoryImpl.passwordUnlockEntry]
 
     /// Deletes one account's entries and its place in the account list; returns the first failure.
     private func removeAccountEntries(_ userId: String, updatingList: Bool = true) -> Error? {
@@ -198,8 +204,9 @@ extension AuthRepositoryImpl: AccountDirectory {
         await lockVault()
         try writeString(id, key: KeychainKey.activeUserId)
         serverEnvironment = target.serverEnvironment
-        await apiClient.setBaseURL(target.serverEnvironment.base)
+        await apiClient.setServerEnvironment(target.serverEnvironment)
         activeBiometricEnrolled = biometricEnrollment(for: id)
+        activePasswordUnlockAt = passwordUnlockDate(for: id)
         loadedAccountIDs = accountRegistry.accountIDs()
         logger.info("Switched the active account")
         await onAccountChanged?()
@@ -230,7 +237,7 @@ extension AuthRepositoryImpl: AccountDirectory {
         // The sign-form may have pointed the API client at another server.
         if let previous, let account = try? account(for: previous) {
             serverEnvironment = account.serverEnvironment
-            await apiClient.setBaseURL(account.serverEnvironment.base)
+            await apiClient.setServerEnvironment(account.serverEnvironment)
         }
         logger.info("Adding an account was cancelled")
     }
@@ -261,6 +268,9 @@ extension AuthRepositoryImpl: AccountDirectory {
                                           email: try? readString(key: KeychainKey.user(accountID, "email")))
         do { try await itemHistory?.clear(accountID: accountID) }
         catch { failure = error }
+        // Its offline snapshot must not outlive the sign-out (it holds that account's vault).
+        do { try await offlineCache?.wipe(accountID: accountID) }
+        catch { failure = failure ?? error }
         do { try biometricKeychain.deleteBiometric(key: KeychainKey.biometricVaultKey(accountID)) }
         catch { failure = failure ?? error }
         failure = removeAccountEntries(accountID) ?? failure

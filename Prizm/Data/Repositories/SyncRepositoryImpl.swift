@@ -347,8 +347,11 @@ actor SyncRepositoryImpl: SyncRepository {
                         logger.error("Unknown org role type \(raw.type, privacy: .public) for org \(raw.id.prefix(8), privacy: .public)")
                         return nil
                     }
-                    let org = Organization(id: raw.id, name: raw.name, role: role)
-                    logger.info("Org \(raw.name, privacy: .private): type=\(raw.type, privacy: .public) role=\(String(describing: role), privacy: .public) canManage=\(org.canManageCollections, privacy: .public)")
+                    // Collection rights come from these organization flags together with each
+                    // collection's own `manage` flag, not from the role alone.
+                    let org = Organization(id: raw.id, name: raw.name, role: role,
+                                           collectionPolicy: OrgCollectionPolicy(raw))
+                    logger.info("Org \(raw.name, privacy: .private): type=\(raw.type, privacy: .public) role=\(String(describing: role), privacy: .public) editsAny=\(org.canEditAnyCollection, privacy: .public) creates=\(org.canCreateCollections, privacy: .public)")
                     return org
                 }
 
@@ -461,6 +464,9 @@ actor SyncRepositoryImpl: SyncRepository {
             syncedAt:      syncedAt,
             expectedGeneration: vaultGeneration
         )
+        // Same session check as the items: policies belong to this account's vault state.
+        try await vaultRepository.replaceOrganizationPolicies(PolicyMapper.map(syncResponse.policies),
+                                                              expectedGeneration: vaultGeneration)
 
         try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
         // Reported under the local account ID: the profile's ID is the server's UUID, which two
@@ -659,6 +665,7 @@ actor SyncRepositoryImpl: SyncRepository {
             var previous: [String: VaultItem] = [:]
             for item in try await vaultRepository.allItems() { previous[item.id] = item }
             for item in try await vaultRepository.items(for: .trash) { previous[item.id] = item }
+            for item in try await vaultRepository.items(for: .archive) { previous[item.id] = item }
             return ReuseBase(memo: memo, previous: previous)
         } catch {
             logger.error("Previous items unavailable; decrypting all: \(error.localizedDescription, privacy: .public)")

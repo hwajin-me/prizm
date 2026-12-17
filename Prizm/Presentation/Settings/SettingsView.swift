@@ -9,7 +9,7 @@ import os.log
 @MainActor
 final class SettingsNavigation: ObservableObject {
     enum Pane: String, CaseIterable, Identifiable {
-        case general, accounts, appearance, security, customFields, sync, importExport, updates
+        case general, accounts, appearance, security, generator, customFields, sync, importExport, updates
         var id: Self { self }
 
         var title: String {
@@ -18,6 +18,7 @@ final class SettingsNavigation: ObservableObject {
             case .accounts: "Accounts"
             case .appearance: "Appearance"
             case .security: "Security"
+            case .generator: "Generator"
             case .customFields: "Custom Fields"
             case .sync: "Sync"
             case .importExport: "Import & Export"
@@ -31,6 +32,7 @@ final class SettingsNavigation: ObservableObject {
             case .accounts: "person.crop.circle"
             case .appearance: "textformat.size"
             case .security: "lock"
+            case .generator: "wand.and.stars"
             case .customFields: "list.bullet.rectangle"
             case .sync: "arrow.triangle.2.circlepath"
             case .importExport: "square.and.arrow.up"
@@ -149,11 +151,20 @@ private struct SettingsSplitView: View {
             if let settingsSync { AppearanceSettingsPane(viewModel: settingsSync) } else { SettingsUnavailableView() }
         case .security:
             Form {
-                Section("Unlock") {
+                Section {
                     if deviceHasBiometrics {
                         BiometricUnlockToggle(authRepository: authRepository, settingsSync: settingsSync)
                     } else {
                         Text("Touch ID unlock is unavailable on this Mac.").foregroundStyle(.secondary)
+                    }
+                    if let settingsSync, deviceHasBiometrics {
+                        MasterPasswordIntervalPicker(viewModel: settingsSync)
+                    }
+                } header: {
+                    Text("Unlock")
+                } footer: {
+                    if deviceHasBiometrics {
+                        Text(MasterPasswordIntervalPicker.footer)
                     }
                 }
                 if let settingsSync {
@@ -163,6 +174,8 @@ private struct SettingsSplitView: View {
                 }
                 ItemHistorySettingsSection(repository: itemHistory)
             }
+        case .generator:
+            GeneratorSettingsPane()
         case .customFields:
             if let settingsSync { CustomFieldSettingsPane(viewModel: settingsSync) } else { SettingsUnavailableView() }
         case .sync:
@@ -210,20 +223,67 @@ private struct SettingsUnavailableView: View {
     }
 }
 
-/// When the master password (or Touch ID) is required again.
+/// How long Touch ID may unlock before the master password is needed again.
+private struct MasterPasswordIntervalPicker: View {
+    @ObservedObject var viewModel: SettingsSyncViewModel
+
+    var body: some View {
+        Picker("Require master password", selection: Binding(
+            get: { viewModel.settings.reauthIntervalDays },
+            set: { value in viewModel.edit { $0.reauthIntervalDays = value } }
+        )) {
+            ForEach(AppVisibilityPolicy.reauthIntervalOptions, id: \.self) { days in
+                Text(Self.label(days)).tag(days)
+            }
+        }
+    }
+
+    static func label(_ days: Int) -> String {
+        switch days {
+        case 0: "Every unlock"
+        case AppVisibilityPolicy.reauthNever: "Never"
+        case 1: "After 1 day"
+        default: "After \(days) days"
+        }
+    }
+
+    static let footer = "Touch ID unlocks Prizm until this interval has passed since you last entered your master password; "
+        + "then the master password is needed once. Quitting and reopening Prizm doesn't reset the interval."
+}
+
+/// When the vault locks: after inactivity and on system events.
 private struct AutoLockSettingsSection: View {
     @ObservedObject var viewModel: SettingsSyncViewModel
 
     var body: some View {
+        // An organization's "Maximum vault timeout": longer choices and Never are not offered,
+        // and a stored longer choice shows (and works) as the maximum.
+        let policies = OrganizationPolicyState.shared.effective
+        let maximum = policies.maximumVaultTimeoutMinutes
         Section {
-            Picker("Require master password after", selection: Binding(
-                get: { viewModel.settings.lockTimeout },
+            // Stored as `lockTimeout`: the name predates this label. Locking does not by itself
+            // require the master password; Touch ID can unlock (see "Require master password").
+            Picker("Lock after inactivity", selection: Binding(
+                get: { PolicyEvaluator.cappedLockTimeout(viewModel.settings.lockTimeout, maximumMinutes: maximum) },
                 set: { value in viewModel.edit { $0.lockTimeout = value } }
             )) {
-                ForEach(AppVisibilityPolicy.lockTimeoutRows(current: viewModel.settings.lockTimeout), id: \.self) { seconds in
+                ForEach(PolicyEvaluator.lockTimeoutOptions(
+                    AppVisibilityPolicy.lockTimeoutRows(current: viewModel.settings.lockTimeout), maximumMinutes: maximum),
+                        id: \.self) { seconds in
                     Text(SettingsDurationFormatter.string(seconds: seconds)).tag(seconds)
                 }
             }
+            if let maximum {
+                Text(policies.attributed("Limited to \(SettingsDurationFormatter.string(seconds: Double(maximum) * 60)) or less.",
+                                         .maximumVaultTimeout))
+                    .font(Typography.utility)
+                    .foregroundStyle(.secondary)
+            }
+            Toggle("Lock when the Mac sleeps", isOn: trigger(\.lockOnSleep))
+            Toggle("Lock when the screen locks", isOn: trigger(\.lockOnScreenLock))
+            Toggle("Lock when the screen saver starts", isOn: trigger(\.lockOnScreensaver))
+            Toggle("Lock when switching users", isOn: trigger(\.lockOnUserSwitch))
+            Toggle("Lock when the window is closed", isOn: trigger(\.lockWhenWindowClosed))
         } header: {
             Text("Auto-Lock")
         } footer: {
@@ -231,11 +291,16 @@ private struct AutoLockSettingsSection: View {
         }
     }
 
+    private func trigger(_ key: WritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
+        Binding(get: { viewModel.settings[keyPath: key] },
+                set: { value in viewModel.edit { $0[keyPath: key] = value } })
+    }
+
     static let footer = """
-        After this long without keyboard or mouse activity, Prizm locks and asks for your master \
-        password, or Touch ID if it is turned on. Time is measured by the clock, so it keeps counting \
-        while Prizm runs in the background. Sleep, the screen saver, locking the screen and switching \
-        users always lock Prizm right away, also when this is set to Never.
+        After this long without keyboard or mouse activity, Prizm locks. Time is measured by the \
+        clock, so it keeps counting while Prizm runs in the background. The events turned on above \
+        lock Prizm right away, also when inactivity is set to Never. To unlock, enter your master \
+        password, or use Touch ID if it is turned on.
         """
 }
 
@@ -280,9 +345,13 @@ private struct SecretVisibilitySettingsSection: View {
 /// How long a copied secret stays on the clipboard.
 private struct ClipboardSettingsSection: View {
     @ObservedObject var viewModel: SettingsSyncViewModel
+    /// Bitwarden's "Copy TOTP automatically"; read by the app when Safari or AutoFill fills.
+    @AppStorage(AutofillCodeCopy.settingKey, store: AppDefaults.store) private var copyCodes = true
 
     var body: some View {
         Section {
+            Toggle("Copy verification codes after filling", isOn: $copyCodes)
+                .help("After Prizm fills a login that has a verification code, the current code is copied, so you can paste it on the next page.")
             Toggle("Clear copied secrets from the clipboard", isOn: Binding(
                 get: { viewModel.settings.clearClipboardAutomatically },
                 set: { enabled in viewModel.edit { $0.clearClipboardAutomatically = enabled } }
@@ -439,6 +508,7 @@ private struct GeneralSettingsTab: View {
                 )) {
                     ForEach(LoginOrder.allCases) { Text($0.title).tag($0) }
                 }
+                SafariInlineMenuToggle()
             } header: {
                 Text("AutoFill")
             } footer: {

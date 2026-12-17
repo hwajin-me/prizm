@@ -75,6 +75,14 @@ struct LoginDetailView: View {
                         ForEach(login.uris.indices, id: \.self) { index in
                             let uri = login.uris[index]
                             URIRowView(uri: uri.uri, itemId: item.id, onCopy: onCopy)
+                            // The editor sets a match rule per website; without this line the
+                            // detail pane hid why AutoFill does (or never) offers the login.
+                            if let match = uri.matchType {
+                                Text(URIMatchLabel.detail(match))
+                                    .font(Typography.utility)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, Spacing.rowHorizontal)
+                            }
                         }
                     }
                 }
@@ -161,5 +169,24 @@ struct LoginDetailView: View {
         .accessibilityLabel("Set up a passkey in AutoFill & Passwords settings")
         .font(Typography.fieldValue)
         .padding(.vertical, Spacing.formRowVertical)
+    }
+}
+
+/// How a website's AutoFill match rule reads in the detail pane. Same names as the editor's
+/// "Match" picker; nil (the default rule) shows nothing.
+nonisolated enum URIMatchLabel {
+    static func title(_ match: URIMatchType) -> String {
+        switch match {
+        case .domain: "Domain"
+        case .host: "Host"
+        case .startsWith: "Starts With"
+        case .exact: "Exact"
+        case .regularExpression: "Regular Expression"
+        case .never: "Never"
+        }
+    }
+
+    static func detail(_ match: URIMatchType) -> String {
+        match == .never ? "Match: Never (not offered by AutoFill)" : "Match: \(title(match))"
     }
 }

@@ -82,8 +82,8 @@ struct LockPillField<Field: View>: View {
     }
 
     var body: some View {
-        // One container: the pill and its arrow are sampled together, so the arrow's glass
-        // blends into the pill instead of stacking a second translucent layer on top.
+        // The pill is the floating control and carries the glass; the arrow inside it is plain
+        // (a glass button inside a glass field would stack two translucent layers).
         GlassEffectContainer(spacing: Spacing.headerGap) {
             HStack(spacing: Spacing.headerGap) {
                 field
@@ -115,15 +115,15 @@ struct LockPillField<Field: View>: View {
                 .accessibilityLabel("Please wait")
         } else {
             Button(action: submit) {
-                Image(systemName: "arrow.right")
-                    .font(Typography.fieldValue.weight(.semibold))
+                // Like the macOS login window: an arrow in a filled circle, accent once a
+                // password can be submitted, secondary (and disabled) until then.
+                Image(systemName: "arrow.right.circle.fill")
+                    .font(Typography.lockField)
+                    .foregroundStyle(canSubmit ? AnyShapeStyle(AccentStyle.text) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                     .frame(width: Spacing.lockSubmitSize, height: Spacing.lockSubmitSize)
                     .contentShape(Circle())
             }
-            // Interactive accent glass while it can submit; neutral glass (dimmed) until then.
-            .buttonBorderShape(.circle)
-            .modifier(FloatingActionStyle(prominent: canSubmit))
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .disabled(!canSubmit)
             // Return in the field submits through its onSubmit; this covers Return when the
             // arrow itself has keyboard focus.

@@ -100,7 +100,9 @@ final class AutoFillTests: XCTestCase {
         XCTAssertFalse(LoginURI(uri: "https://example.com", matchType: .never).matches(service: "https://example.com"))
     }
 
-    func testCacheMigratesOnceAndPreservesGroupSnapshot() throws {
+    /// The location only names folders; moving earlier snapshots happens in the cache under its
+    /// write lock (LegacySnapshotMigrationTests).
+    func testGroupLocationListsTheAppContainerAsLegacyWithoutMovingFiles() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let legacy = root.appendingPathComponent("legacy")
@@ -108,11 +110,12 @@ final class AutoFillTests: XCTestCase {
         try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
         try Data("ciphertext".utf8).write(to: legacy.appendingPathComponent("vault.json"))
         let location = AppGroupVaultCacheLocation(groupContainer: { group }, legacyDirectory: { legacy })
-        let destination = try location.directory.appendingPathComponent("vault.json")
-        XCTAssertEqual(try Data(contentsOf: destination), Data("ciphertext".utf8))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.appendingPathComponent("vault.json").path))
-        XCTAssertEqual(try location.directory, destination.deletingLastPathComponent())
-        XCTAssertEqual(try AppGroupVaultCacheLocation(groupContainer: { nil }, legacyDirectory: { legacy }).directory, legacy)
+        XCTAssertEqual(try location.directory, group.appendingPathComponent("EncryptedVault", isDirectory: true))
+        XCTAssertEqual(try location.legacyDirectories, [legacy])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.appendingPathComponent("vault.json").path))
+        let ungrouped = AppGroupVaultCacheLocation(groupContainer: { nil }, legacyDirectory: { legacy })
+        XCTAssertEqual(try ungrouped.directory, legacy)
+        XCTAssertEqual(try ungrouped.legacyDirectories, [])
     }
 
     func testIdentityStoreReceivesOnlyIdentifiersAndClears() async throws {

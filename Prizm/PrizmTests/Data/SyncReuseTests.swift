@@ -152,7 +152,7 @@ final class SyncReuseTests: XCTestCase {
             apiClient: api, crypto: crypto, vaultRepository: vault, vaultKeyCache: VaultKeyCache(),
             offlineCache: cache, accountIDProvider: account, serverURLProvider: server)
         return Fixture(sync: sync, vault: vault, api: api, crypto: crypto,
-                       snapshotFile: directory.appendingPathComponent("vault.json"))
+                       snapshotFile: directory.appendingPathComponent(EncryptedVaultCache.fileName(for: "profile-id")))
     }
 
     private static func item(id: String = "c1", revision: String = "2026-01-01T00:00:00Z") -> VaultItem {

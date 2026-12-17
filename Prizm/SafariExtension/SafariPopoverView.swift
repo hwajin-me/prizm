@@ -22,6 +22,10 @@ struct SafariPopoverView: View {
             if focus == .list, let selection, ids.contains(selection) { return }
             selection = model.preselected
         }
+        // The popover closes moments later: VoiceOver says it rather than leaving it on screen.
+        .onChange(of: model.announcement) { _, text in
+            if let text { AccessibilityNotification.Announcement(text).post() }
+        }
         // Each opening starts loading: re-read Settings > Appearance from the app then.
         .sharedInterfaceAppearance(reloadingOn: model.origin == nil)
     }
@@ -109,6 +113,18 @@ struct SafariPopoverView: View {
                 ForEach(SafariFillKind.documents) { Text($0.title).tag($0) }
             }
             if !model.rows.isEmpty { searchField }
+            if let checking = model.provisionalStatus {
+                // Rows remembered from the last opening: visible, but not filled until Prizm
+                // has confirmed them for this page.
+                HStack(spacing: Spacing.headerGap) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(checking).font(Typography.utility).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(checking)
+                .accessibilityAddTraits(.updatesFrequently)
+            }
             if let prompt = model.prompt { promptPanel(prompt) }
             if model.suggestsNewPassword { newPassword }
             if !model.passkeyRows.isEmpty { passkeys }

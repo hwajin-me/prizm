@@ -66,6 +66,7 @@ nonisolated enum AccessibilityID {
         static let allItems          = "sidebar.allItems"
         static let favorites         = "sidebar.favorites"
         static let trash             = "sidebar.trash"
+        static let archive           = "sidebar.archive"
         static func type(_ name: String) -> String { "sidebar.type.\(name)" }
     }
 
@@ -133,6 +134,11 @@ nonisolated enum AccessibilityID {
     }
 
     // MARK: - Trash (delete-restore-items)
+
+    enum Archive {
+        /// The banner shown in ItemDetailView when the selected item is archived.
+        static let statusBanner      = "archive.statusBanner"
+    }
 
     enum Trash {
         /// The empty-state view shown when Trash contains no items.

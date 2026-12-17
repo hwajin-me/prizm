@@ -4,6 +4,13 @@ import Foundation
 /// Receives randomness via `RandomnessProvider` injection — no Security.framework dependency.
 struct PasswordGenerator {
 
+    // MARK: - Limits
+
+    /// Password lengths the generator makes. Bitwarden's generator policy allows up to 128.
+    nonisolated static let lengthRange = 5...128
+    /// Passphrase word counts. Up to 20, so Bitwarden's largest word-count policy (20) is met.
+    nonisolated static let wordCountRange = 3...20
+
     // MARK: - Character sets
 
     private static let uppercaseChars = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -27,36 +34,43 @@ struct PasswordGenerator {
     /// Generates a random character-based password.
     /// - Throws: If the randomness provider fails.
     func generatePassword(config: PasswordGeneratorConfig, provider: RandomnessProvider) throws -> String {
-        let length = max(5, min(128, config.length))
-
-        // Build enabled character sets.
-        var sets: [[Character]] = []
-        if config.includeUppercase { sets.append(Self.uppercaseChars) }
-        if config.includeLowercase { sets.append(Self.lowercaseChars) }
-        if config.includeDigits    { sets.append(Self.digitChars) }
-        if config.includeSymbols   { sets.append(Self.symbolChars) }
+        // Build enabled character sets, each with how many of its characters are guaranteed:
+        // one, or an organization policy's minimum for digits and symbols.
+        var sets: [(chars: [Character], minimum: Int)] = []
+        if config.includeUppercase { sets.append((Self.uppercaseChars, 1)) }
+        if config.includeLowercase { sets.append((Self.lowercaseChars, 1)) }
+        if config.includeDigits    { sets.append((Self.digitChars, max(1, config.minimumDigits))) }
+        if config.includeSymbols   { sets.append((Self.symbolChars, max(1, config.minimumSymbols))) }
 
         // Guard: at least one set must be enabled.
         if sets.isEmpty {
-            sets.append(Self.lowercaseChars)
+            sets.append((Self.lowercaseChars, 1))
         }
 
         // Filter ambiguous characters if requested.
         if config.avoidAmbiguous {
-            sets = sets.map { $0.filter { !Self.ambiguousChars.contains($0) } }
+            sets = sets.map { ($0.chars.filter { !Self.ambiguousChars.contains($0) }, $0.minimum) }
             // Remove any sets that became empty after filtering.
-            sets = sets.filter { !$0.isEmpty }
+            sets = sets.filter { !$0.chars.isEmpty }
             if sets.isEmpty {
-                sets.append(Self.lowercaseChars.filter { !Self.ambiguousChars.contains($0) })
+                sets.append((Self.lowercaseChars.filter { !Self.ambiguousChars.contains($0) }, 1))
             }
         }
 
-        let pool = sets.flatMap { $0 }
+        // Long enough for every guaranteed character. Guarantees that cannot fit are refused,
+        // never silently dropped: a password missing required characters would be rejected
+        // by the site or break the organization's rule.
+        let guaranteed = sets.reduce(0) { $0 + $1.minimum }
+        guard guaranteed <= Self.lengthRange.upperBound else { throw PasswordGeneratorError.requirementsExceedLimit }
+        let length = max(Self.lengthRange.lowerBound, min(Self.lengthRange.upperBound, max(config.length, guaranteed)))
+        let pool = sets.flatMap(\.chars)
 
-        // 1. Pick one random character from each enabled set (guarantee).
+        // 1. Pick the guaranteed characters from each enabled set.
         var result: [Character] = []
         for set in sets {
-            result.append(set[try Self.uniformIndex(below: set.count, provider: provider)])
+            for _ in 0..<set.minimum {
+                result.append(set.chars[try Self.uniformIndex(below: set.chars.count, provider: provider)])
+            }
         }
 
         // 2. Fill remaining slots from the full pool.
@@ -78,7 +92,10 @@ struct PasswordGenerator {
     /// Generates a word-based passphrase from the EFF Large Wordlist.
     /// - Throws: If the randomness provider fails.
     func generatePassphrase(config: PasswordGeneratorConfig, provider: RandomnessProvider) throws -> String {
-        let wordCount = max(3, min(10, config.wordCount))
+        // More words than the generator makes is refused rather than cut down: a shorter
+        // passphrase than asked for (by a policy) must not pass as compliant.
+        guard config.wordCount <= Self.wordCountRange.upperBound else { throw PasswordGeneratorError.requirementsExceedLimit }
+        let wordCount = max(Self.wordCountRange.lowerBound, config.wordCount)
         let wordList = Self.effWordList
         guard !wordList.isEmpty else { return "" }
 
@@ -105,8 +122,19 @@ struct PasswordGenerator {
 // MARK: - Unbiased selection
 
 /// The randomness source kept returning values in the rejected range.
-enum PasswordGeneratorError: Error, Equatable {
+enum PasswordGeneratorError: Error, Equatable, LocalizedError {
     case randomnessExhausted
+    /// The required characters or words exceed what the generator makes (128 characters,
+    /// 20 words).
+    case requirementsExceedLimit
+
+    var errorDescription: String? {
+        switch self {
+        case .randomnessExhausted: "The system random number source did not respond as expected."
+        case .requirementsExceedLimit:
+            "The required characters or words are more than Prizm can generate (128 characters or 20 words)."
+        }
+    }
 }
 
 extension PasswordGenerator {

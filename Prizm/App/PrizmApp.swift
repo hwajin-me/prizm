@@ -25,7 +25,8 @@ struct PrizmApp: App {
         _container = StateObject(wrappedValue: c)
         let root = RootViewModel(container: c)
         _rootVM = StateObject(wrappedValue: root)
-        SafariAppBridge.start(root: root, vault: c.vaultStore, saves: c.safariSaves)
+        SafariAppBridge.start(root: root, vault: c.vaultStore, saves: c.safariSaves,
+                              activeAccountID: { c.accountDirectory?.activeAccountID })
         _lifetime = StateObject(wrappedValue: AppLifetimeController(container: c, root: root))
         c.credentialExchange.onImportCompleted = { [weak browser = root.vaultBrowserVM] in
             browser?.refreshItems()
@@ -69,6 +70,7 @@ struct PrizmApp: App {
                 .environment(\.oneTimeCodeQRDetector, VisionQRCodeDetector())
                 .environment(\.oneTimeCodeGenerator, container.generateTOTPCodeUseCase)
                 .environment(\.randomnessProvider, CryptographicRandomnessProvider())
+                .environment(\.usernameGeneration, container.usernameGeneration)
                 .environment(\.loginLinkOpener, LoginLinkOpener())
                 .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
         }
@@ -163,6 +165,7 @@ struct PrizmApp: App {
                          navigation: container.settingsNavigation,
                          itemHistory: container.itemHistory)
                 .environment(rootVM.accountSwitcher)
+                .environment(\.usernameGeneration, container.usernameGeneration)
                 .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
                 .prizmWindowChrome()
         }
@@ -231,16 +234,16 @@ struct PrizmApp: App {
                     // contextId is either a folderId (personal item) or collectionId (org item),
                     // determined by whether the current sidebar selection is a collection.
                     let cols = vaultBrowserVM.collections
-                    let isCollection = contextId != nil && cols.contains(where: { $0.id == contextId })
                     let vm: ItemEditViewModel
-                    if isCollection {
+                    switch NewItemPlacement.resolve(contextId: contextId, collections: cols) {
+                    case .collection(let collectionId):
                         vm = container.makeItemCreateViewModel(
-                            for: type, template: template, collectionId: contextId,
+                            for: type, template: template, collectionId: collectionId,
                             folders: vaultBrowserVM.folders, organizations: vaultBrowserVM.organizations, collections: cols
                         )
-                    } else {
+                    case .folder(let folderId):
                         vm = container.makeItemCreateViewModel(
-                            for: type, template: template, folderId: contextId,
+                            for: type, template: template, folderId: folderId,
                             folders: vaultBrowserVM.folders, organizations: vaultBrowserVM.organizations, collections: cols
                         )
                     }
@@ -292,6 +295,9 @@ protocol RootViewModelDependencies: AnyObject {
     func refreshAppleSync() async
     /// Forgets every Apple Passwords sync link (sign-out).
     func clearAppleSync() async throws
+    /// Forgets one account's Apple Passwords sync links, when it signs out while other
+    /// accounts stay. Must run before its sign-out removes the account's stored server.
+    func clearAppleSync(forAccountID id: String) async throws
     var authRepo: any AuthRepository { get }
     var vaultRepo: any VaultRepository { get }
     /// The per-cipher attachment key cache. Cleared on vault lock alongside the vault store.
@@ -321,6 +327,7 @@ extension RootViewModelDependencies {
     var accountDirectory: (any AccountDirectory)? { nil }
     func refreshAppleSync() async {}
     func clearAppleSync() async throws {}
+    func clearAppleSync(forAccountID id: String) async throws {}
     func loadInitialAccount() async -> Account? { authRepo.storedAccount() }
     func clearSessionImages() async {}
 }
@@ -334,6 +341,9 @@ extension AppContainer: RootViewModelDependencies {
     }
     func refreshAppleSync() async { await credentialExchange.appleSync?.refresh() }
     func clearAppleSync() async throws { try await appleSyncStore.clearAll() }
+    func clearAppleSync(forAccountID id: String) async throws {
+        try await appleSyncStore.clear(scope: AppleSyncScope.of(authRepository.account(for: id)))
+    }
     var authRepo: any AuthRepository { authRepository }
     var vaultRepo: any VaultRepository { vaultStore }
     var accountDirectory: (any AccountDirectory)? { authRepository }
@@ -372,6 +382,9 @@ final class RootViewModel: ObservableObject {
     @Published var unlockVM: UnlockViewModel?
     /// Signed-in accounts for the sidebar footer, unlock screen and Settings.
     let accountSwitcher = AccountSwitcherModel()
+    /// Which system events lock the vault (Settings > Security); set by AppLifetimeController.
+    /// The defaults lock on every system event, as before these were settings.
+    var lockTriggers = LockTriggers()
     let vaultBrowserVM:   VaultBrowserViewModel
 
     private let container: any RootViewModelDependencies
@@ -525,21 +538,21 @@ final class RootViewModel: ObservableObject {
             forName: NSWorkspace.willSleepNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.lockVault() } }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.lock(on: .sleep) } }
 
         // Auto-lock on screensaver start.
         screensaverObserver = DistributedNotificationCenter.default().addObserver(
             forName: .init("com.apple.screensaver.didstart"),
             object: nil,
             queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.lockVault() } }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.lock(on: .screensaver) } }
 
         // Auto-lock on screen lock (⌃⌘Q / Lock Screen menu).
         screenLockObserver = DistributedNotificationCenter.default().addObserver(
             forName: .init("com.apple.screenIsLocked"),
             object: nil,
             queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.lockVault() } }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.lock(on: .screenLock) } }
 
         // Auto-lock on fast user switching: another user's session takes the console while
         // this app keeps running in the background.
@@ -547,7 +560,16 @@ final class RootViewModel: ObservableObject {
             forName: NSWorkspace.sessionDidResignActiveNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.lockVault() } }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.lock(on: .userSwitch) } }
+    }
+
+    /// Locks for a system event unless Settings > Security turned that event off.
+    func lock(on event: SystemLockEvent) {
+        guard lockTriggers.shouldLock(on: event) else {
+            logger.info("System event did not lock: turned off in Settings")
+            return
+        }
+        lockVault()
     }
 
     /// Re-scopes the sync timestamp to the current account and records a successful sync,
@@ -673,6 +695,16 @@ final class RootViewModel: ObservableObject {
             await container.authRepo.lockVault()
             await previousUnlock?.finishInvalidation()
             var signOutError: Error?
+            // With other accounts staying, only this account's Apple Passwords links go, and
+            // they must go before the sign-out removes its stored server (the scope's input).
+            let othersRemain = (container.accountDirectory?.accounts().count ?? 0) > 1
+            if othersRemain, let signedOutID {
+                do { try await container.clearAppleSync(forAccountID: signedOutID) }
+                catch {
+                    signOutError = error
+                    logger.error("Clearing Apple Passwords sync links failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
             do {
                 try await container.authRepo.signOut()
             } catch {
@@ -681,11 +713,13 @@ final class RootViewModel: ObservableObject {
                 signOutError = error
                 logger.error("Sign-out error: \(error.localizedDescription, privacy: .public)")
             }
-            do {
-                try await container.clearAppleSync()
-            } catch {
-                signOutError = signOutError ?? error
-                logger.error("Clearing Apple Passwords sync links failed: \(error.localizedDescription, privacy: .public)")
+            if !othersRemain {
+                do {
+                    try await container.clearAppleSync()
+                } catch {
+                    signOutError = signOutError ?? error
+                    logger.error("Clearing Apple Passwords sync links failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
             // Also withdraws a scheduled reminder, as no account is left.
             await container.refreshAppleSync()
@@ -861,6 +895,12 @@ final class RootViewModel: ObservableObject {
             return
         }
         Task {
+            // Before the sign-out: the scope names the account's stored server.
+            do { try await container.clearAppleSync(forAccountID: accountID) }
+            catch {
+                logger.error("Clearing an account's Apple Passwords sync links failed: \(error.localizedDescription, privacy: .public)")
+                accountSwitcher.errorMessage = error.localizedDescription
+            }
             do { try await directory.signOut(accountID: accountID) }
             catch {
                 logger.error("Signing out an account failed: \(error.localizedDescription, privacy: .public)")
