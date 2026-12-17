@@ -162,6 +162,21 @@ final class FieldIntegrationSettingsTests: XCTestCase {
         XCTAssertNil(logo.renameProblem(.icon, to: "prizm:icon"), "back to its own default is fine")
     }
 
+    func testCaseOnlyRenamesAreAcceptedAndSaved() {
+        let base = FieldIntegrationSettings()
+        XCTAssertNil(base.renameProblem(.icon, to: "PRIZM:ICON"))
+        XCTAssertNoThrow(try base.renaming(.icon, to: "PRIZM:ICON").settings.validate(),
+                         "what the rename field accepts must also save")
+        let logo = base.renaming(.icon, to: "Logo").settings
+        let lower = logo.renaming(.icon, to: "logo").settings
+        XCTAssertNoThrow(try lower.validate())
+        XCTAssertEqual(ItemMetadata(fields: [text("Logo", "sf:star")], configuration: lower).icon, .symbol("star"),
+                       "the earlier spelling keeps working")
+        var clash = renamed(.signIn, to: "Logo")
+        clash.icon.fieldName = "logo"
+        XCTAssertThrowsError(try clash.validate(), "two features still may not share a name in any case")
+    }
+
     func testEarlierNamesKeepWorkingAndAreBounded() {
         var config = FieldIntegrationSettings().renaming(.icon, to: "Logo").settings
         config = config.renaming(.icon, to: "Badge").settings

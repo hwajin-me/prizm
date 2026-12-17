@@ -115,6 +115,7 @@ final class SendListViewModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(editor.created?.id, "new")
         XCTAssertEqual(editor.password, "")
+        XCTAssertEqual(editor.text, "", "The shared plaintext is not kept on the result screen")
         XCTAssertEqual(fake.lastDraft?.password, "pw")
         XCTAssertEqual(sut.sends.map(\.id), ["new"])
     }
@@ -134,6 +135,44 @@ final class SendListViewModelTests: XCTestCase {
         XCTAssertFalse(editor.isFinished, "The first Escape only stops the transfer")
         editor.cancel()
         XCTAssertTrue(editor.isFinished)
+        withExtendedLifetime(list) {}
+    }
+
+    func testListReadBeforeADeleteDoesNotBringTheSendBack() async throws {
+        let fake = FakeSendUseCase()
+        fake.report = SendList(sends: [send("a"), send("b")], unreadableCount: 0)
+        let sut = SendListViewModel(useCase: fake, copyToClipboard: { _ in })
+        await sut.refresh()
+        fake.delay = .milliseconds(200)
+        let staleRefresh = Task { await sut.refresh() }   // Reads the list with "a" in it.
+        try await Task.sleep(for: .milliseconds(50))
+        fake.delay = .zero
+        await sut.delete(send("a"))
+        await staleRefresh.value
+        XCTAssertEqual(sut.sends.map(\.id), ["b"], "A list read before the delete must not restore it")
+        XCTAssertFalse(sut.isLoading)
+    }
+
+    func testLockClearsUnsavedTextOfANewSend() {
+        let editor = SendEditorModel(mode: .create, actions: SendListViewModel(useCase: FakeSendUseCase(),
+                                                                               copyToClipboard: { _ in }).editorActions)
+        editor.text = "secret"
+        editor.handleVaultLock()
+        XCTAssertEqual(editor.text, "")
+        XCTAssertTrue(editor.isFinished)
+    }
+
+    func testDetailsArrivingAfterLockDoNotRestorePlaintext() async throws {
+        let fake = FakeSendUseCase()
+        fake.delay = .milliseconds(200)
+        let list = SendListViewModel(useCase: fake, copyToClipboard: { _ in })
+        let editor = SendEditorModel(mode: .edit(send("e")), actions: list.editorActions)
+        let load = Task { await editor.loadDetails() }
+        try await Task.sleep(for: .milliseconds(50))
+        editor.handleVaultLock()
+        await load.value
+        XCTAssertEqual(editor.text, "", "Late details must not refill a locked editor")
+        XCTAssertNil(editor.errorMessage)
         withExtendedLifetime(list) {}
     }
 

@@ -182,6 +182,9 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
         // switch the cache holds another account's vault, possibly with a same-ID cipher.
         try await requireSession(session)
         let currentList = (try? await vaultRepository.itemDetail(id: cipherId))?.attachments ?? []
+        // Again after the read, which suspends: a list read from one account's cache must not
+        // be written into the next account's.
+        try await requireSession(session)
         await vaultRepository.updateAttachments(currentList.filter { $0.id != newAttachment.id } + [newAttachment],
                                                 for: cipherId)
         return newAttachment
@@ -324,10 +327,17 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
 
     /// Deletes the attachment from the server and patches the in-memory vault cache.
     func delete(cipherId: String, attachmentId: String) async throws {
+        // Captured first, like uploads: the permission check suspends, and the shared API
+        // client follows whichever account is unlocked when the request is sent.
+        let session = await crypto.sessionGeneration
         try await requireEditable(cipherId)
+        try await requireSession(session)
         logger.debug("delete: cipher=\(cipherId, privacy: .public) attachment=\(attachmentId, privacy: .public)")
         try await apiClient.deleteAttachment(cipherId: cipherId, attachmentId: attachmentId)
+        // Deleted on the server; patch only the cache of the account that asked.
+        try await requireSession(session)
         let currentList = (try? await vaultRepository.itemDetail(id: cipherId))?.attachments ?? []
+        try await requireSession(session)   // The read suspends too.
         let updatedList = currentList.filter { $0.id != attachmentId }
         await vaultRepository.updateAttachments(updatedList, for: cipherId)
         logger.info("delete: removed \(attachmentId, privacy: .public) from cache")
@@ -350,7 +360,7 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
     ///   immediately before each request.
     private func requireSession(_ session: UInt64) async throws {
         guard await isCurrent(session) else {
-            logger.error("attachment upload stopped: the vault was locked or the account changed")
+            logger.error("attachment write stopped: the vault was locked or the account changed")
             throw VaultError.vaultLocked
         }
     }

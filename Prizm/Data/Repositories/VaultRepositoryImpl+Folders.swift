@@ -10,6 +10,9 @@ extension VaultRepositoryImpl {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultError.decryptionFailed("empty folder name") }
         let encName = try await encryptFolderName(trimmed)
+        // The session may have changed while encrypting or checking access: never send one
+        // account's change with the next account's credentials.
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         let raw = try await apiClient.createFolder(encryptedName: encName)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         let folder = Folder(id: raw.id, name: trimmed)
@@ -26,6 +29,7 @@ extension VaultRepositoryImpl {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultError.decryptionFailed("empty folder name") }
         let encName = try await encryptFolderName(trimmed)
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         _ = try await apiClient.updateFolder(id: id, encryptedName: encName)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         let folder = Folder(id: id, name: trimmed)
@@ -41,6 +45,7 @@ extension VaultRepositoryImpl {
     func deleteFolder(id: String) async throws {
         let generation = sessionGeneration
         try await accessState?.requireWritable()
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         try await apiClient.deleteFolder(id: id)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         folderStore.removeAll { $0.id == id }

@@ -16,6 +16,9 @@ extension VaultRepositoryImpl {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultError.decryptionFailed("empty collection name") }
         let encName = try await encryptCollectionName(trimmed, organizationId: organizationId)
+        // The session may have changed while encrypting or checking access: never send one
+        // account's change with the next account's credentials.
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         let raw = try await apiClient.createCollection(organizationId: organizationId,
                                                         encryptedName: encName)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
@@ -38,6 +41,7 @@ extension VaultRepositoryImpl {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultError.decryptionFailed("empty collection name") }
         let encName = try await encryptCollectionName(trimmed, organizationId: organizationId)
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         _ = try await apiClient.renameCollection(id: id, organizationId: organizationId,
                                                   encryptedName: encName)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
@@ -63,6 +67,7 @@ extension VaultRepositoryImpl {
         let generation = sessionGeneration
         try await accessState?.requireWritable()
         try requireCollectionDeleter(id, organizationId: organizationId)
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         try await apiClient.deleteCollection(id: id, organizationId: organizationId)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         collectionStore.removeAll { $0.id == id }

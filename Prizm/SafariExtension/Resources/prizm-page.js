@@ -229,7 +229,8 @@
         known = known || discover(root, depth, budget);
         if (known.dirty) {
             known.nodes = Array.from(root.querySelectorAll(SELECTOR)).filter(reached);
-            known.hosts = known.hosts.filter((h, i, all) => all.indexOf(h) === i && h.isConnected && h.getRootNode() === root
+            // A Set drops repeats in linear time (indexOf made pages with many components quadratic).
+            known.hosts = Array.from(new Set(known.hosts)).filter(h => h.isConnected && h.getRootNode() === root
                                              && h.shadowRoot && reached(h)).sort(inTreeOrder);
             for (const w of known.waiting) if (!w.isConnected || w.getRootNode() !== root || w.shadowRoot) known.waiting.delete(w);
             known.dirty = false;

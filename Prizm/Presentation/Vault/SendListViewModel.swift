@@ -23,6 +23,11 @@ final class SendListViewModel: ObservableObject {
     private let useCase: (any TextSendUseCase)?
     private let copyToClipboard: @MainActor (String) -> Void
     private var generation: UInt64 = 0
+    /// The newest refresh, so an older answer that arrives later never replaces a newer one.
+    private var latestRefresh: UInt64 = 0
+    /// Local changes applied to `sends`. A list read before one of them is stale: it could
+    /// bring back a Send just deleted or drop one just created.
+    private var localChanges: UInt64 = 0
     private let logger = Logger(subsystem: "com.prizm", category: "TextSend")
 
     init(useCase: (any TextSendUseCase)?,
@@ -38,16 +43,19 @@ final class SendListViewModel: ObservableObject {
     func refresh() async {
         guard let useCase else { return }
         let started = generation
+        latestRefresh &+= 1
+        let request = latestRefresh
+        let changes = localChanges
         isLoading = true
-        defer { if started == generation { isLoading = false } }
+        defer { if started == generation, request == latestRefresh { isLoading = false } }
         do {
             let report = try await useCase.listReport()
-            guard started == generation else { return }
+            guard started == generation, request == latestRefresh, changes == localChanges else { return }
             sends = report.sends
             unreadableCount = report.unreadableCount
             errorMessage = nil
         } catch {
-            guard started == generation else { return }
+            guard started == generation, request == latestRefresh else { return }
             logger.error("Loading Sends failed")
             errorMessage = "Sends could not be loaded. \(error.localizedDescription)"
         }
@@ -94,6 +102,7 @@ final class SendListViewModel: ObservableObject {
         let updated = try await useCase.update(id: send.id, draft)
         guard started == generation else { throw VaultError.vaultLocked }
         if let index = sends.firstIndex(where: { $0.id == updated.id }) { sends[index] = updated }
+        localChanges &+= 1
         return updated
     }
 
@@ -104,6 +113,7 @@ final class SendListViewModel: ObservableObject {
             try await useCase.delete(id: send.id)
             guard started == generation else { return }
             sends.removeAll { $0.id == send.id }
+            localChanges &+= 1
         } catch {
             guard started == generation else { return }
             logger.error("Deleting Send failed")
@@ -181,6 +191,7 @@ final class SendListViewModel: ObservableObject {
         guard started == generation else { throw VaultError.vaultLocked }
         sends.removeAll { $0.id == send.id }
         sends.append(send)
+        localChanges &+= 1
     }
 }
 
@@ -320,9 +331,13 @@ final class SendEditorModel {
         defer { isLoadingDetails = false }
         do {
             let loaded = try await details(send)
+            // Fix: details that arrive after a lock or a close must not put the decrypted
+            // text back into an editor whose secrets were already cleared.
+            guard !isFinished, !Task.isCancelled else { return }
             apply(loaded.send)
             text = loaded.text ?? ""
         } catch {
+            guard !isFinished, !Task.isCancelled else { return }
             errorMessage = "The Send could not be loaded. \(error.localizedDescription)"
         }
     }
@@ -556,10 +571,13 @@ final class SendEditorModel {
         removePassword = false
     }
 
+    /// Every caller ends the editor (saved, created, closed or locked), so the shared text
+    /// goes too. Fix: a new text Send kept its plaintext after creation, a close and a lock,
+    /// because `created` was assigned only after this ran.
     private func clearSecrets() {
         password = ""
         downloadPassword = ""
-        if isEditing || created != nil { text = "" }
+        text = ""
     }
 
     private func announce(_ message: String) {

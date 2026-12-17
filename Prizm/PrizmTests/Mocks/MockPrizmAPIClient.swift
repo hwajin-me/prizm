@@ -695,10 +695,14 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         _modify { yield &locked_lastDeletedAttachmentId.value }
     }
 
+    /// Runs after the server accepted an attachment delete (e.g. to switch accounts).
+    nonisolated(unsafe) var afterDeleteAttachment: (@Sendable () async -> Void)?
+
     func deleteAttachment(cipherId: String, attachmentId: String) async throws {
         deleteAttachmentCallCount += 1
         lastDeletedAttachmentId = attachmentId
         if let err = deleteAttachmentShouldThrow { throw err }
+        await afterDeleteAttachment?()
     }
 
     private nonisolated let locked_downloadBlobResult = MockLockedValue<Data>(Data())
@@ -849,7 +853,16 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         _modify { yield &locked_createFolderShouldThrow.value }
     }
 
+    private nonisolated let locked_folderWriteCallCount = MockLockedValue<Int>(0)
+    /// Create and update folder requests sent.
+    nonisolated var folderWriteCallCount: Int {
+        get { locked_folderWriteCallCount.value }
+        set { locked_folderWriteCallCount.value = newValue }
+        _modify { yield &locked_folderWriteCallCount.value }
+    }
+
     func createFolder(encryptedName: String) async throws -> RawFolder {
+        folderWriteCallCount += 1
         if let err = createFolderShouldThrow { throw err }
         return createFolderResponse ?? RawFolder(id: UUID().uuidString, name: encryptedName, revisionDate: nil)
     }
@@ -868,6 +881,7 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
     }
 
     func updateFolder(id: String, encryptedName: String) async throws -> RawFolder {
+        folderWriteCallCount += 1
         if let err = updateFolderShouldThrow { throw err }
         return updateFolderResponse ?? RawFolder(id: id, name: encryptedName, revisionDate: nil)
     }

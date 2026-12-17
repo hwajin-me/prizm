@@ -61,4 +61,80 @@ final class AttachmentSessionBindingTests: XCTestCase {
         let cached = try await vault.itemDetail(id: cipherId)
         XCTAssertEqual(cached.attachments.map(\.id), [attachment.id])
     }
+
+    // MARK: - Delete
+
+    func testDelete_switchDuringPermissionCheck_sendsNothing() async throws {
+        let crypto = self.crypto!
+        vault.duringCollections = {
+            await crypto.lockVault()
+            await crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 3, count: 32),
+                                                     macKey: Data(repeating: 4, count: 32)))
+        }
+        do {
+            try await sut.delete(cipherId: cipherId, attachmentId: "att-1")
+            XCTFail("The delete must stop after the switch")
+        } catch {
+            guard case VaultError.vaultLocked? = error as? VaultError else {
+                return XCTFail("Expected VaultError.vaultLocked, got \(error)")
+            }
+        }
+        XCTAssertEqual(api.deleteAttachmentCallCount, 0, "A's delete is not sent with B's credentials")
+    }
+
+    func testDelete_switchAfterServerDelete_leavesNewAccountCacheAlone() async throws {
+        let existing = Attachment(id: "att-1", fileName: "a.txt", encryptedKey: "", size: 1, sizeName: "1 B", url: nil,
+                                  isUploadIncomplete: false)
+        await vault.updateAttachments([existing], for: cipherId)
+        let crypto = self.crypto!
+        api.afterDeleteAttachment = {
+            await crypto.lockVault()
+            await crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 3, count: 32),
+                                                     macKey: Data(repeating: 4, count: 32)))
+        }
+        do {
+            try await sut.delete(cipherId: cipherId, attachmentId: "att-1")
+            XCTFail("The cache patch must stop after the switch")
+        } catch {
+            guard case VaultError.vaultLocked? = error as? VaultError else {
+                return XCTFail("Expected VaultError.vaultLocked, got \(error)")
+            }
+        }
+        let cached = try await vault.itemDetail(id: cipherId)
+        XCTAssertEqual(cached.attachments.map(\.id), ["att-1"], "B's cache is not patched for A's delete")
+    }
+
+    func testDelete_switchWhileReadingTheCacheAfterDelete_patchesNothing() async throws {
+        let existing = Attachment(id: "att-1", fileName: "a.txt", encryptedKey: "", size: 1, sizeName: "1 B", url: nil,
+                                  isUploadIncomplete: false)
+        await vault.updateAttachments([existing], for: cipherId)
+        let patchesBefore = vault.updateAttachmentsCallCount
+        let crypto = self.crypto!
+        vault.duringItemDetail = { call in
+            // Call 1 is the permission check; call 2 reads the list to patch after the DELETE.
+            guard call == 2 else { return }
+            await crypto.lockVault()
+            await crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 3, count: 32),
+                                                     macKey: Data(repeating: 4, count: 32)))
+        }
+        do {
+            try await sut.delete(cipherId: cipherId, attachmentId: "att-1")
+            XCTFail("The cache patch must stop after the switch")
+        } catch {
+            guard case VaultError.vaultLocked? = error as? VaultError else {
+                return XCTFail("Expected VaultError.vaultLocked, got \(error)")
+            }
+        }
+        XCTAssertEqual(vault.updateAttachmentsCallCount, patchesBefore, "no list from A's read is written as B")
+    }
+
+    func testDelete_unchangedSession_deletesAndPatchesCache() async throws {
+        let existing = Attachment(id: "att-1", fileName: "a.txt", encryptedKey: "", size: 1, sizeName: "1 B", url: nil,
+                                  isUploadIncomplete: false)
+        await vault.updateAttachments([existing], for: cipherId)
+        try await sut.delete(cipherId: cipherId, attachmentId: "att-1")
+        XCTAssertEqual(api.deleteAttachmentCallCount, 1)
+        let cached = try await vault.itemDetail(id: cipherId)
+        XCTAssertTrue(cached.attachments.isEmpty)
+    }
 }

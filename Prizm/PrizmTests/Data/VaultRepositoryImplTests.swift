@@ -474,4 +474,32 @@ final class VaultRepositoryImplTests: XCTestCase {
         let counts = try await sut.itemCounts()
         XCTAssertNil(counts[.verificationCodes])
     }
+
+    // MARK: - Session binding of folder writes
+
+    /// Locks (as an account switch does) while the folder name is being encrypted.
+    private func lockDuringEncryption() async {
+        await mockCrypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 0xDE, count: 32),
+                                                     macKey: Data(repeating: 0xAD, count: 32)))
+        let sut = self.sut!
+        mockCrypto.beforeReturningCurrentKeys = { await sut.clearVault() }
+    }
+
+    func testCreateFolder_sessionChangesWhileEncrypting_sendsNothing() async throws {
+        await lockDuringEncryption()
+        let sut = self.sut!
+        await XCTAssertThrowsErrorAsync(try await sut.createFolder(name: "Work")) { error in
+            guard case VaultError.vaultLocked = error else { return XCTFail("Expected .vaultLocked, got \(error)") }
+        }
+        XCTAssertEqual(mockAPI.folderWriteCallCount, 0, "the old account's folder is not sent with the new session")
+    }
+
+    func testRenameFolder_sessionChangesWhileEncrypting_sendsNothing() async throws {
+        await lockDuringEncryption()
+        let sut = self.sut!
+        await XCTAssertThrowsErrorAsync(try await sut.renameFolder(id: "f1", name: "Work")) { error in
+            guard case VaultError.vaultLocked = error else { return XCTFail("Expected .vaultLocked, got \(error)") }
+        }
+        XCTAssertEqual(mockAPI.folderWriteCallCount, 0)
+    }
 }

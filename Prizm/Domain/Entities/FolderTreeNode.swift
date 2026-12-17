@@ -26,7 +26,14 @@ nonisolated struct FolderTreeNode: Identifiable {
         let remaining = Array(parts.dropFirst())
         if let idx = nodes.firstIndex(where: { $0.name.caseInsensitiveCompare(first) == .orderedSame }) {
             if remaining.isEmpty {
-                nodes[idx] = FolderTreeNode(id: folder.id, name: first, folder: folder, children: nodes[idx].children)
+                if nodes[idx].isVirtual {
+                    // Promote the placeholder to the real folder, keeping its children.
+                    nodes[idx] = FolderTreeNode(id: folder.id, name: first, folder: folder, children: nodes[idx].children)
+                } else {
+                    // Bitwarden allows duplicate folder names. Fix: the second one replaced the
+                    // first, which then vanished from the sidebar; keep both, as collections do.
+                    nodes.append(FolderTreeNode(id: folder.id, name: first, folder: folder, children: []))
+                }
             } else {
                 insertNode(into: &nodes[idx].children, parts: remaining, folder: folder)
             }

@@ -177,7 +177,10 @@ nonisolated struct FieldIntegrationSettings: Codable, Equatable, Sendable {
     /// Every owned name is well formed and belongs to exactly one feature, so no field is
     /// ever read by two features (a synced payload that breaks this is refused).
     func validate() throws {
-        var seen = Set<String>()
+        // Lowercased name -> its feature. One feature may own several spellings of a name
+        // (a case-only rename keeps the old spelling readable); two features may not share one.
+        // Fix: a case-only rename passed `renameProblem` but was refused here on save.
+        var owners: [String: Feature] = [:]
         for feature in Feature.allCases {
             guard self[feature].previousNames.count <= Self.maximumPreviousNames,
                   Self.nameProblem(self[feature].fieldName) == nil,
@@ -185,7 +188,9 @@ nonisolated struct FieldIntegrationSettings: Codable, Equatable, Sendable {
                 throw SettingsValidationError.invalidFieldName
             }
             for name in ownedNames(feature) {
-                guard seen.insert(name.lowercased()).inserted else { throw SettingsValidationError.invalidFieldName }
+                let key = name.lowercased()
+                if let owner = owners[key], owner != feature { throw SettingsValidationError.invalidFieldName }
+                owners[key] = feature
             }
         }
     }

@@ -89,7 +89,13 @@ final class MockVaultRepository: VaultRepository {
 
     func organizations() async throws -> [Organization] { populatedOrganizations }
 
-    func collections() async throws -> [OrgCollection] { populatedCollections }
+    /// Runs inside `collections()` (e.g. to switch accounts during a permission check).
+    nonisolated(unsafe) var duringCollections: (@Sendable () async -> Void)?
+
+    func collections() async throws -> [OrgCollection] {
+        await duringCollections?()
+        return populatedCollections
+    }
 
     func items(for collection: String) async throws -> [VaultItem] {
         populatedItems.filter { $0.collectionIds.contains(collection) }
@@ -141,8 +147,12 @@ final class MockVaultRepository: VaultRepository {
     /// Thrown by `itemDetail` instead of a lookup, when set.
     var itemDetailError: Error?
 
+    /// Runs inside `itemDetail(id:)` with the 1-based call number (e.g. to switch accounts).
+    nonisolated(unsafe) var duringItemDetail: (@Sendable (Int) async -> Void)?
+
     func itemDetail(id: String) async throws -> VaultItem {
         itemDetailCallCount += 1
+        await duringItemDetail?(itemDetailCallCount)
         if let itemDetailError { throw itemDetailError }
         guard let item = populatedItems.first(where: { $0.id == id }) else {
             throw VaultError.itemNotFound(id)
