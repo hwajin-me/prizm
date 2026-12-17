@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Archive and export only; uploading is an explicit owner action.
+# Archive and export for App Store Connect. Nothing is uploaded unless UPLOAD=1.
+#   UPLOAD=1   upload to App Store Connect as a TestFlight Internal Only build: only the
+#              team's own testers can install it, and it needs no beta review (it can never
+#              be submitted to the App Store; build again without the flag for that).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "✗ $*" >&2; exit 1; }
@@ -14,6 +17,8 @@ esac
 output="$(pwd)/dist/appstore/$platform"
 mkdir -p "$output"
 archive="$output/VaultPass.xcarchive"
+destination_kind=export; internal_only=false
+if [[ "${UPLOAD:-0}" == 1 ]]; then destination_kind=upload; internal_only=true; fi
 options=$(mktemp -t vaultpass-export)
 trap 'rm -f "$options"' EXIT
 # Signing identifiers stay in the ignored local export options only.
@@ -22,20 +27,23 @@ cat > "$options" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>method</key><string>app-store-connect</string>
-<key>destination</key><string>export</string>
+<key>destination</key><string>$destination_kind</string>
+<key>testFlightInternalTestingOnly</key><$internal_only/>
 <key>signingStyle</key><string>automatic</string>
 </dict></plist>
 PLIST
 args=(-project "$project" -scheme "$scheme" -configuration Release -destination "$destination" -archivePath "$archive" -allowProvisioningUpdates)
 if [[ "$platform" == macos ]]; then args+=(-xcconfig VaultPass/AppStore.xcconfig); fi
 xcodebuild "${args[@]}" "DEVELOPMENT_TEAM=$TEAM_ID" CODE_SIGN_STYLE=Automatic archive
-xcodebuild -exportArchive -archivePath "$archive" -exportPath "$output" -exportOptionsPlist "$options" -allowProvisioningUpdates "DEVELOPMENT_TEAM=$TEAM_ID"
+# Checked before anything leaves the Mac.
 if [[ "$platform" == macos ]]; then
   app="$archive/Products/Applications/VaultPass.app"
   [[ -d "$app" ]] || fail "Archived app missing"
   symbols=$(mktemp -t vaultpass-symbols)
   trap 'rm -f "$options" "$symbols"' EXIT
   xcrun nm "$app/Contents/MacOS/VaultPass" > "$symbols" || fail "Cannot inspect app symbols"
+  # Strings too: a stripped binary keeps Swift type metadata names but no symbol table.
+  strings -a "$app/Contents/MacOS/VaultPass" >> "$symbols"
   if grep -q GitHubSoftwareUpdateService "$symbols"; then fail "Direct-download updater present in App Store archive"; fi
   count=0
   while IFS= read -r -d '' bundle; do
@@ -44,4 +52,9 @@ if [[ "$platform" == macos ]]; then
   done < <(find "$app" -type d \( -name '*.app' -o -name '*.appex' -o -name '*.bundle' -o -name '*.framework' \) -print0)
   [[ "$count" -ge 3 ]] || fail "Expected app, Safari and AutoFill bundles"
 fi
-printf 'Exported to %s\nNext: upload the exported package with Transporter, or xcrun altool --upload-app using an App Store Connect API key. Nothing has been uploaded.\n' "$output"
+xcodebuild -exportArchive -archivePath "$archive" -exportPath "$output" -exportOptionsPlist "$options" -allowProvisioningUpdates "DEVELOPMENT_TEAM=$TEAM_ID"
+if [[ "$destination_kind" == upload ]]; then
+  printf 'Uploaded to App Store Connect as a TestFlight Internal Only build.\nIt appears in TestFlight after processing; answer export compliance there if asked.\n'
+else
+  printf 'Exported to %s\nNext: run again with UPLOAD=1, or upload with Transporter. Nothing has been uploaded.\n' "$output"
+fi
