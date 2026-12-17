@@ -18,8 +18,8 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "F5EA84F6CAB3DFBC312F1423"
                BuildableName = "VaultPass.app"
-               BlueprintName = "VaultPass"
-               ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+               BlueprintName = "VaultPass-iOS"
+               ReferencedContainer = "container:VaultPass.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -32,8 +32,8 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "E5796003546C3C025DE6E2FE"
                BuildableName = "VaultPassTests.xctest"
-               BlueprintName = "VaultPassTests"
-               ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+               BlueprintName = "VaultPassTests-iOS"
+               ReferencedContainer = "container:VaultPass.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -46,8 +46,8 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "9EE12F09C00049B632EEE759"
                BuildableName = "VaultPassUITests.xctest"
-               BlueprintName = "VaultPassUITests"
-               ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+               BlueprintName = "VaultPassUITests-iOS"
+               ReferencedContainer = "container:VaultPass.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -63,8 +63,8 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "F5EA84F6CAB3DFBC312F1423"
             BuildableName = "VaultPass.app"
-            BlueprintName = "VaultPass"
-            ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+            BlueprintName = "VaultPass-iOS"
+            ReferencedContainer = "container:VaultPass.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -75,8 +75,8 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "E5796003546C3C025DE6E2FE"
                BuildableName = "VaultPassTests.xctest"
-               BlueprintName = "VaultPassTests"
-               ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+               BlueprintName = "VaultPassTests-iOS"
+               ReferencedContainer = "container:VaultPass.xcodeproj">
             </BuildableReference>
          </TestableReference>
          <TestableReference
@@ -86,8 +86,8 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "9EE12F09C00049B632EEE759"
                BuildableName = "VaultPassUITests.xctest"
-               BlueprintName = "VaultPassUITests"
-               ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+               BlueprintName = "VaultPassUITests-iOS"
+               ReferencedContainer = "container:VaultPass.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -110,8 +110,8 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "F5EA84F6CAB3DFBC312F1423"
             BuildableName = "VaultPass.app"
-            BlueprintName = "VaultPass"
-            ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+            BlueprintName = "VaultPass-iOS"
+            ReferencedContainer = "container:VaultPass.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -129,8 +129,8 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "F5EA84F6CAB3DFBC312F1423"
             BuildableName = "VaultPass.app"
-            BlueprintName = "VaultPass"
-            ReferencedContainer = "container:VaultPassiOS.xcodeproj">
+            BlueprintName = "VaultPass-iOS"
+            ReferencedContainer = "container:VaultPass.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

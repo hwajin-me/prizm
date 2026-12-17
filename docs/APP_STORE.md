@@ -14,7 +14,7 @@ Owner checklist for macOS and iOS/iPadOS:
 
 Run `Scripts/appstore-archive.sh macos` or `Scripts/appstore-archive.sh ios`. This archives Release with automatic signing, the team from `Scripts/team-id.sh`, and provisioning updates. The Mac command uses `VaultPass/AppStore.xcconfig` to set `APP_STORE`. Exports use method `app-store-connect`, destination `export`, and go into ignored `dist/appstore/<platform>/`. Post-export Mac checks inspect the archived binary for the updater symbol and manifests in every app/extension/resource bundle.
 
-The script never uploads. Validate the signed package, version/build numbers, entitlements and embedded extensions, then upload through Transporter or `xcrun altool --upload-app` with an App Store Connect API key. Build and test on supported devices before submission. Confirm the App Store build has no update-check UI. Regenerate the iOS project only with `VaultPassiOS/generate.sh`.
+The script never uploads. Validate the signed package, version/build numbers, entitlements and embedded extensions, then upload through Transporter or `xcrun altool --upload-app` with an App Store Connect API key. Build and test on supported devices before submission. Confirm the App Store build has no update-check UI. Manage iOS signing and release settings directly in the `-iOS` targets of `VaultPass/VaultPass.xcodeproj` using Xcode.
 
 ## Review notes template
 

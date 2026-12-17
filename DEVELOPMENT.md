@@ -42,12 +42,12 @@ Both projects use the tracked `VaultPass/Signing.xcconfig`, which optionally inc
 
 Push the shared configuration and project changes to the branch you want to build.
 In Xcode, open the project and choose Product → Xcode Cloud → Create Workflow.
-Configure each product separately.
+Configure each scheme separately.
 
 | Project | Shared scheme | First action |
 | --- | --- | --- |
 | `VaultPass/VaultPass.xcodeproj` | `VaultPass` | Build for macOS |
-| `VaultPassiOS/VaultPassiOS.xcodeproj` | `VaultPass-iOS` | Build for iOS Simulator |
+| `VaultPass/VaultPass.xcodeproj` | `VaultPass-iOS` | Build for iOS Simulator |
 
 Select the Apple Developer team and matching app record, authorize repository
 access when prompted, and start a manual build on the pushed branch. Keep
@@ -56,10 +56,15 @@ See [Apple’s workflow guide](https://developer.apple.com/documentation/xcode/c
 
 ## Building
 
-Open the project in Xcode:
+One project holds both platforms. Choose the `VaultPass` scheme for macOS
+(Apple silicon only) or `VaultPass-iOS` for iOS; the iOS targets end in `-iOS`.
+
+Manage the project directly in Xcode. The checked-in project file is the
+source of truth for targets, build settings and file membership. Keep signing
+overrides in the local configuration file.
 
 ```bash
-open "VaultPass/VaultPass.xcodeproj"
+open VaultPass/VaultPass.xcodeproj
 ```
 
 Then press `⌘R` to build and run. No additional steps needed.
@@ -75,20 +80,21 @@ xcodebuild -project "VaultPass/VaultPass.xcodeproj" \
 
 ## iOS app
 
-The iPhone and iPad app lives in `VaultPassiOS/` with a project of its own. It compiles the Mac app's
+The iPhone and iPad app lives in `VaultPassiOS/` and is built by the `-iOS` targets of the same project. It compiles the Mac app's
 `Domain/`, `Data/`, view models and most detail and editor views from `VaultPass/`; only navigation,
 touch components, app lifetime and the dependency container are separate.
 
 ```bash
-open VaultPassiOS/VaultPassiOS.xcodeproj     # scheme "VaultPass-iOS"
+open VaultPass/VaultPass.xcodeproj     # scheme "VaultPass-iOS"
 
-xcodebuild test -project VaultPassiOS/VaultPassiOS.xcodeproj -scheme VaultPass-iOS \
+xcodebuild test -project VaultPass/VaultPass.xcodeproj -scheme VaultPass-iOS \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
 ```
 
-- The project is generated from `VaultPassiOS/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen)
-  (`VaultPassiOS/generate.sh`, which also keeps the Team ID out of the project). Change the YAML, not the project. Files in `Domain/` and `Data/` are
-  picked up by folder; a shared file in `Presentation/` or `App/` must be listed there.
+- Edit `VaultPass/VaultPass.xcodeproj` directly. For new shared Swift files,
+  add a reference to the original file without copying it. In the File inspector,
+  check Target Membership for the iOS app and any extension or test target that
+  needs the file. Keep Mac-only services such as the GitHub updater out of iOS.
 - Shared views use small `#if os(macOS)` branches. Where a Mac component needs a different touch
   design, `VaultPassiOS/Components` has one with the same name (`FieldRowView`, `RowActionButton`).
 - It uses the same `LocalConfig.xcconfig`, App Group and iCloud key-value store as the Mac app.

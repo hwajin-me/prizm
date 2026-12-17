@@ -33,7 +33,7 @@ VaultPass/
 ├── VaultPassTests/     # Unit + integration tests (XCTest)
 └── Tests/UITests/      # UI journey tests (XCUITest)
 
-VaultPassiOS/               # iOS app: own project (project.yml; regenerate with VaultPassiOS/generate.sh), shares VaultPass/ sources
+VaultPassiOS/               # iOS app: targets *-iOS in VaultPass.xcodeproj, shares VaultPass/ sources
 ├── App/ Views/ Components/ Data/   # container, lifetime, screens, touch components
 └── Tests/ UITests/     # iOS-only tests; also runs VaultPass/VaultPassTests Domain + Data
 

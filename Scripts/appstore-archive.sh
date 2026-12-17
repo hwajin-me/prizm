@@ -5,12 +5,15 @@
 #              be submitted to the App Store; build again without the flag for that).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Xcode's IPA export runs /usr/bin/rsync, which starts its peer as plain `rsync` from PATH.
+# Homebrew's rsync rejects Apple's options there and the export ends with "Copy failed".
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 fail() { echo "✗ $*" >&2; exit 1; }
 [[ $# == 1 ]] || fail "Usage: $0 macos|ios"
 platform="$1"
 case "$platform" in
   macos) project=VaultPass/VaultPass.xcodeproj; scheme=VaultPass; destination='generic/platform=macOS' ;;
-  ios) project=VaultPassiOS/VaultPassiOS.xcodeproj; scheme=VaultPass-iOS; destination='generic/platform=iOS' ;;
+  ios) project=VaultPass/VaultPass.xcodeproj; scheme=VaultPass-iOS; destination='generic/platform=iOS' ;;
   *) fail "Expected macos or ios" ;;
 esac
 . Scripts/team-id.sh

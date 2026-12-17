@@ -98,7 +98,7 @@ git clone https://github.com/hwajin-me/vaultpass.git
 cd vaultpass
 cp VaultPass/LocalConfig.xcconfig.template VaultPass/LocalConfig.xcconfig
 # Fill in your Apple Team ID in LocalConfig.xcconfig, then:
-open "VaultPass/VaultPass.xcodeproj"
+open VaultPass/VaultPass.xcodeproj
 ```
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for full setup instructions, including how to get a free Team ID.
