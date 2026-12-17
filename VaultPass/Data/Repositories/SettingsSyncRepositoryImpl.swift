@@ -8,6 +8,7 @@ protocol SettingsKeyValueStore: AnyObject {
     func data(forKey key: String) -> Data?
     func set(_ data: Data, forKey key: String)
     func synchronize() -> Bool
+    func keys(withPrefix prefix: String) -> [String]
 }
 
 @MainActor
@@ -29,6 +30,9 @@ final class UbiquitousSettingsStore: SettingsKeyValueStore {
     func data(forKey key: String) -> Data? { store.data(forKey: key) }
     func set(_ data: Data, forKey key: String) { store.set(data, forKey: key) }
     func synchronize() -> Bool { store.synchronize() }
+    func keys(withPrefix prefix: String) -> [String] {
+        store.dictionaryRepresentation.keys.filter { $0.hasPrefix(prefix) }
+    }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }
 
@@ -73,6 +77,7 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
     private(set) var securityNotice: String?
     private var unknownValues: [String: NSObject] = [:]
     private var futureSchema = false
+    private var lastRemoteSettings: Data?
     private var publishTask: Task<Void, Never>?
     var biometricSupported: () -> Bool = { LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) }
 
@@ -133,12 +138,19 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
         do {
             let clamped = defaults.object(forKey: "pwgen.length") != nil && defaults.integer(forKey: "pwgen.length") != next.pwgenLength
             try update(next)
-            if clamped { fail(.passwordLengthClamped) }
+            if clamped {
+                // update() skips persistence if the validated value already matches the model.
+                if defaults.integer(forKey: "pwgen.length") != next.pwgenLength {
+                    defaults.set(next.pwgenLength, forKey: "pwgen.length")
+                }
+                fail(.passwordLengthClamped)
+            }
         } catch { fail(.invalidRemoteSettings) }
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
+        lastRemoteSettings = nil
         defaults.set(enabled, forKey: Self.enabledKey)
         error = nil
         if enabled { synchronize() }
@@ -168,7 +180,12 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
     }
 
     private func receiveExternalChange() {
-        guard isEnabled, let data = store.data(forKey: Self.cloudKey) else { return }
+        guard isEnabled, let data = store.data(forKey: Self.cloudKey) else {
+            lastRemoteSettings = nil
+            return
+        }
+        guard data != lastRemoteSettings else { return }
+        lastRemoteSettings = nil
         do {
             let remote = try JSONDecoder().decode(SettingsSyncEnvelope.self, from: data)
             futureSchema = remote.settings.schemaVersion > AppSettings().schemaVersion
@@ -224,6 +241,7 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
             try merged.validate()
             envelope = SettingsSyncEnvelope(settings: merged, modifiedAt: max(remote.modifiedAt, envelope.modifiedAt), writer: max(remote.writer, envelope.writer), keyDates: dates, keyWriters: writers)
             try persistLocal()
+            lastRemoteSettings = data
             error = nil
             onRemoteChange?()
             let hasNewerKey = dates.contains { key, date in
@@ -290,7 +308,9 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
             var values = raw["settings"] as! [String: Any]
             for (key, value) in unknownValues where values[key] == nil { values[key] = value }
             raw["settings"] = values
-            store.set(try JSONSerialization.data(withJSONObject: raw), forKey: Self.cloudKey)
+            let encoded = try JSONSerialization.data(withJSONObject: raw)
+            store.set(encoded, forKey: Self.cloudKey)
+            lastRemoteSettings = encoded
         } catch { fail(.invalidRemoteSettings) }
     }
 

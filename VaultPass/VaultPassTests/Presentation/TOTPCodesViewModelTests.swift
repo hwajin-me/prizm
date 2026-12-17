@@ -1,3 +1,4 @@
+import SwiftUI
 import Combine
 import XCTest
 @testable import VaultPass
@@ -215,5 +216,24 @@ final class TOTPCodesViewModelTests: XCTestCase {
         XCTAssertEqual(tracker.states.count, 100)
         XCTAssertLessThan(elapsed, .milliseconds(50), "One pass took \(elapsed)")
         tracker.stop()
+    }
+}
+
+@MainActor
+final class CodeRowLayoutTests: XCTestCase {
+    func testLoadingAndReadyRowsHaveEqualHeight() {
+        func height(_ view: some View) -> CGFloat {
+            NSHostingView(rootView: view.frame(width: 320)).fittingSize.height
+        }
+        for size in [DynamicTypeSize.large, .accessibility2] {
+            let loading = height(CodeRowSkeleton().dynamicTypeSize(size))
+            XCTAssertGreaterThan(loading, 0)
+            for digits in ["123456", "12345678"] {
+                let code = TOTPCode(digits: digits, period: 30, secondsRemaining: 15)
+                let row = TOTPCodeRowView(itemId: "fixture", name: "Test", state: .code(code),
+                                          currentCopyValue: { nil }, onCopy: { _ in })
+                XCTAssertEqual(loading, height(row.dynamicTypeSize(size)), accuracy: 0.5)
+            }
+        }
     }
 }

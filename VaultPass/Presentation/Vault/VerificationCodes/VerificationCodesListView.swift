@@ -165,7 +165,7 @@ struct VerificationCodesListView: View {
                                     copiesOnTap: false, showsCountdown: true,
                                     currentCopyValue: { await codes.currentCopyValue(for: row.id) }, onCopy: onCopy)
                 } else {
-                    ProgressView().controlSize(.small).accessibilityLabel("Loading code")
+                    CodeRowSkeleton()
                 }
             }
             .frame(width: codeColumnWidth, alignment: .trailing)
@@ -178,21 +178,7 @@ struct VerificationCodesListView: View {
     /// laid out like `TOTPCodeRowView`. It sizes the trailing column, so 8-digit codes never wrap
     /// or meet the ring, at every interface size and in bold for the last seconds.
     private var codeColumnTemplate: some View {
-        HStack(spacing: Spacing.itemRowGap) {
-            Color.clear.frame(width: ControlMetrics.rowAction, height: 1)
-            HStack(spacing: Spacing.itemRowGap) {
-                Text(verbatim: "0000 0000")
-                    // Same font as the codes it measures (TOTPCodeRowView list digits).
-                    .font(Typography.fieldValue.monospacedDigit())
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                    .fixedSize()
-                Color.clear.frame(width: ControlMetrics.countdownRing, height: 1)
-            }
-        }
-        .padding(.leading, Spacing.headerGap + Spacing.itemRowGap)
-        .hidden()
-        .accessibilityHidden(true)
+        CodeRowSkeleton().fixedSize().hidden().accessibilityHidden(true)
     }
 
     private func nameStack(_ row: ItemListRow) -> some View {

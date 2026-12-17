@@ -17,6 +17,15 @@ final class SettingsSyncViewModel: ObservableObject {
     var writeActiveServer: ((AppSettings) async throws -> Void)?
     private var localUpdate = false
     private let repository: any SettingsSyncRepository
+    let history: (any ActivityHistoryRepository)?
+    @Published private(set) var historyEnabled: Bool
+    @Published private(set) var historyError: String?
+    @Published private(set) var historyReady = false
+
+    func setHistoryEnabled(_ value: Bool) {
+        history?.setEnabled(value)
+        historyEnabled = history?.enabled ?? false
+    }
     var onSettingsChanged: ((NonSecretSettings) -> Void)?
 
     /// Inspect this executable, without reading account or Keychain contents.
@@ -48,11 +57,16 @@ final class SettingsSyncViewModel: ObservableObject {
         }
     }
 
-    init(repository: any SettingsSyncRepository, defaults: UserDefaults = AppDefaults.store) {
+    init(repository: any SettingsSyncRepository, defaults: UserDefaults = AppDefaults.store,
+         history: (any ActivityHistoryRepository)? = nil) {
+        self.history = history
+        historyEnabled = history?.enabled ?? false
         self.repository = repository
         settings = repository.settings
         isEnabled = repository.isEnabled
         applyInterfaceAppearance()
+        history?.onReady = { [weak self] ready in self?.historyReady = ready }
+        history?.onError = { [weak self] error in self?.historyError = error }
         repository.onChange = { [weak self] in self?.refresh() }
         repository.onRemoteChange = { [weak self] in self?.refresh(remote: true) }
     }
@@ -123,7 +137,9 @@ final class SettingsSyncViewModel: ObservableObject {
         update(next)
     }
 
-    func update(_ settings: NonSecretSettings) {
+    func update(_ settings: NonSecretSettings) { _ = persist(settings) }
+
+    private func persist(_ settings: NonSecretSettings) -> Bool {
         localUpdate = true
         defer { localUpdate = false }
         do {
@@ -132,13 +148,16 @@ final class SettingsSyncViewModel: ObservableObject {
             try repository.update(published)
             self.settings = settings
             refresh()
+            return true
         } catch {
             errorMessage = error.localizedDescription
             AccessibilityNotification.Announcement(error.localizedDescription).post()
+            return false
         }
     }
 
-    func save(_ draft: AppSettings) async {
+    @discardableResult
+    func save(_ draft: AppSettings) async -> Bool {
         var next = draft
         do {
             if canApplyServer() {
@@ -147,10 +166,11 @@ final class SettingsSyncViewModel: ObservableObject {
             } else {
                 copyServer(from: settings, to: &next)
             }
-            update(next)
+            return persist(next)
         } catch {
             errorMessage = error.localizedDescription
             AccessibilityNotification.Announcement(error.localizedDescription).post()
+            return false
         }
     }
 
@@ -196,20 +216,28 @@ struct SettingsSyncSection: View {
     /// on Return or with the Save button; every other control applies immediately.
     @State private var serverDraft = NonSecretSettings()
     @State private var serverEdited = false
+    @State private var savingServer = false
+    @State private var confirmHistoryClear = false
 
     private func text(_ path: WritableKeyPath<NonSecretSettings, String>) -> Binding<String> {
         Binding(get: { serverDraft[keyPath: path] }, set: { serverDraft[keyPath: path] = $0; serverEdited = true })
     }
 
     private func saveServer() {
-        guard serverEdited else { return }
+        guard serverEdited, !savingServer else { return }
         var draft = viewModel.settings
         let paths: [WritableKeyPath<NonSecretSettings, String>] = [\.serverURL, \.accountEmail, \.apiURL, \.identityURL, \.iconsURL]
         for path in paths {
             draft[keyPath: path] = serverDraft[keyPath: path].trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        serverEdited = false
-        Task { await viewModel.save(draft) }
+        savingServer = true
+        Task {
+            defer { savingServer = false }
+            if await viewModel.save(draft) {
+                serverDraft = viewModel.settings
+                serverEdited = false
+            }
+        }
     }
 
     var body: some View {
@@ -219,9 +247,10 @@ struct SettingsSyncSection: View {
             ))
             .accessibilityValue(viewModel.isEnabled ? "On" : "Off")
             .disabled(!viewModel.syncAvailable)
-            Text(viewModel.syncAvailable ? (viewModel.isEnabled ? "Settings sync is on." : "Settings sync is off.") : "iCloud settings sync is unavailable in this build.")
-                .foregroundStyle(.secondary)
-            Text("App preferences, server addresses, account email and appearance are synced. Passwords, keys, tokens and vault items never leave this device through settings sync.")
+            if !viewModel.syncAvailable {
+                Text("iCloud sync is unavailable in this build.").foregroundStyle(.secondary)
+            }
+            Text("Includes appearance, server addresses and account email. Passwords, keys, tokens and vault items are excluded.")
                 .font(Typography.utility)
             if let notice = viewModel.securityNotice {
                 InlineNotice(message: notice, isError: false)
@@ -242,10 +271,11 @@ struct SettingsSyncSection: View {
                         TextField("Identity URL override", text: text(\.identityURL))
                         TextField("Icons URL override", text: text(\.iconsURL))
                     }
+                    .disabled(savingServer)
                     .onSubmit(saveServer)
-                    Button("Save Server Settings", action: saveServer)
+                    Button(savingServer ? "Saving…" : "Save Server Settings", action: saveServer)
                         .modifier(FloatingActionStyle(prominent: true))
-                        .disabled(!serverEdited)
+                        .disabled(!serverEdited || savingServer)
                 } else {
                     LabeledContent("Server", value: viewModel.settings.serverURL.isEmpty ? "Default" : viewModel.settings.serverURL)
                     LabeledContent("Account", value: viewModel.settings.accountEmail)
@@ -262,6 +292,31 @@ struct SettingsSyncSection: View {
         .onAppear { serverDraft = viewModel.settings; serverEdited = false }
         // Keep the draft current (another Mac, sign-in) unless the user is editing it.
         .onChange(of: viewModel.settings) { _, settings in if !serverEdited { serverDraft = settings } }
+        if let history = viewModel.history {
+            Section("Activity History") {
+                Toggle("Sync encrypted activity history", isOn: Binding(
+                    get: { viewModel.historyEnabled }, set: { viewModel.setHistoryEnabled($0) }
+                ))
+                .disabled(!viewModel.syncAvailable && !viewModel.historyEnabled)
+                Text("Sync recent searches, views and uses across devices for this vault. Searches in hidden fields are excluded.")
+                    .font(Typography.utility)
+                if viewModel.historyEnabled {
+                    Text("Turning this off keeps your existing history in iCloud.")
+                        .font(Typography.utility)
+                    if !viewModel.historyReady && viewModel.historyError == nil {
+                        Text("Unlock your vault to manage synced history.").font(Typography.utility)
+                    }
+                    Button("Clear Synced Activity History…", role: .destructive) { confirmHistoryClear = true }
+                        .disabled(!viewModel.historyReady)
+                        .confirmationDialog("Clear searches and recently viewed and used items for this vault on all synced devices?",
+                                            isPresented: $confirmHistoryClear, titleVisibility: .visible) {
+                            Button("Clear History", role: .destructive) { history.clear(HistoryList.allCases) }
+                            Button("Cancel", role: .cancel) {}
+                        }
+                }
+                if let error = viewModel.historyError { InlineNotice(message: error, isError: true) }
+            }
+        }
     }
 }
 

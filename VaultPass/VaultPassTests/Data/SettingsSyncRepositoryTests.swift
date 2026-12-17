@@ -11,6 +11,7 @@ final class SettingsSyncRepositoryTests: XCTestCase {
         func data(forKey key: String) -> Data? { values[key] }
         func set(_ data: Data, forKey key: String) { values[key] = data; writtenKeys.append(key) }
         func synchronize() -> Bool { available }
+        func keys(withPrefix prefix: String) -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
     }
 
     func testStricterLocalTimeoutDoesNotRepublishEqualMetadata() throws {
@@ -250,4 +251,195 @@ final class SettingsSyncRepositoryTests: XCTestCase {
         XCTAssertEqual(repo.error?.localizedDescription, SettingsSyncError.passwordLengthClamped.localizedDescription)
     }
 
+
+    func testAlreadyClampedGeneratorRepairsDefaults() throws {
+        let defaults = InMemoryDefaults()
+        let repo = SettingsSyncRepositoryImpl(store: Store(), defaults: defaults)
+        var next = repo.settings
+        next.pwgenLength = 128
+        try repo.update(next)
+        defaults.set(129, forKey: "pwgen.length")
+        let reopened = SettingsSyncRepositoryImpl(store: Store(), defaults: defaults)
+        XCTAssertEqual(reopened.settings.pwgenLength, 128)
+        XCTAssertEqual(defaults.integer(forKey: "pwgen.length"), 128)
+    }
+
+    private func history(_ store: Store, _ defaults: UserDefaults = InMemoryDefaults()) async -> CloudHistoryRepository {
+        let crypto = VaultPassCryptoServiceImpl()
+        await crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 4, count: 32),
+                                                 macKey: Data(repeating: 5, count: 32)))
+        return CloudHistoryRepository(store: store, defaults: defaults, crypto: crypto)
+    }
+
+    private var historyAccount: Account {
+        Account(userId: "sample-account", email: "", name: nil,
+                serverEnvironment: ServerEnvironment(base: URL(string: "https://example.test")!))
+    }
+
+    func testHistoryOptInLockAndAccountSeparation() async throws {
+        let store = Store(), defaults = InMemoryDefaults()
+        let repo = await history(store, defaults)
+        repo.open(historyAccount)
+        repo.record("offline", in: .search)
+        XCTAssertTrue(store.values.isEmpty)
+        repo.setEnabled(true)
+        await repo.waitUntilReady()
+        repo.record("query-sample", in: .search)
+        repo.record("viewed-sample", in: .viewed)
+        repo.record("used-sample", in: .used)
+        XCTAssertEqual(store.values.count, 1)
+        let key = try XCTUnwrap(store.values.keys.first)
+        XCTAssertFalse(key.contains("sample-account"))
+        for value in ["query-sample", "viewed-sample", "used-sample"] {
+            XCTAssertNil(store.values[key]?.range(of: Data(value.utf8)))
+        }
+        repo.close()
+        XCTAssertTrue(repo.snapshot.search.isEmpty)
+        let other = await history(store, defaults)
+        other.open(Account(userId: "sample-account", email: "", name: nil,
+                           serverEnvironment: ServerEnvironment(base: URL(string: "https://other.test")!)))
+        await other.waitUntilReady()
+        XCTAssertTrue(other.snapshot.search.isEmpty)
+        other.open(historyAccount)
+        await other.waitUntilReady()
+        XCTAssertEqual(other.snapshot.search, ["query-sample"])
+        XCTAssertEqual(other.snapshot.viewed, ["viewed-sample"])
+        XCTAssertEqual(other.snapshot.used, ["used-sample"])
+        other.setEnabled(false)
+        let writes = store.writtenKeys.count
+        other.record("disabled", in: .search)
+        XCTAssertEqual(store.writtenKeys.count, writes)
+    }
+
+    func testHistoryMergesIndependentDevicesAndClearsWithoutResurrection() async {
+        let a = Store(), b = Store()
+        let first = await history(a), second = await history(b)
+        for client in [first, second] {
+            client.setEnabled(true)
+            client.open(historyAccount)
+            await client.waitUntilReady()
+        }
+        first.record("one", in: .search)
+        second.record("two", in: .search)
+        second.record("item", in: .viewed)
+        a.values.merge(b.values) { _, new in new }
+        a.onExternalChange?()
+        XCTAssertEqual(Set(first.snapshot.search), ["one", "two"])
+        first.remove("TWO", from: .search)
+        b.values.merge(a.values) { _, new in new }
+        b.onExternalChange?()
+        XCTAssertEqual(second.snapshot.search, ["one"])
+        second.clear([.search, .viewed])
+        a.values.merge(b.values) { _, new in new }
+        a.onExternalChange?()
+        XCTAssertTrue(first.snapshot.search.isEmpty)
+        XCTAssertTrue(first.snapshot.viewed.isEmpty)
+        for i in 0...14 { first.record("term-\(i)", in: .search) }
+        XCTAssertEqual(first.snapshot.search.count, 10)
+        XCTAssertEqual(first.snapshot.search.first, "term-14")
+        first.open(historyAccount)
+        first.close()
+        await first.waitUntilReady()
+        XCTAssertTrue(first.snapshot.search.isEmpty)
+    }
+
+    func testCorruptHistoryDoesNotReplaceLocalCopyOrGetOverwritten() async throws {
+        let store = Store()
+        let repo = await history(store)
+        var error: String?
+        repo.onError = { error = $0 }
+        repo.setEnabled(true)
+        repo.open(historyAccount)
+        await repo.waitUntilReady()
+        repo.record("term", in: .search)
+        let key = try XCTUnwrap(store.writtenKeys.first)
+        let original = store.values[key]
+        store.values[key] = Data([0, 1])
+        store.onExternalChange?()
+        XCTAssertNotNil(error)
+        XCTAssertEqual(repo.snapshot.search, ["term"])
+        repo.record("another", in: .search)
+        XCTAssertEqual(store.values[key], Data([0, 1]))
+        store.values[key] = original
+        store.onExternalChange?()
+        XCTAssertNil(error)
+        XCTAssertEqual(repo.snapshot.search, ["term"])
+    }
+
+    func testHistoryAndSettingsUseIndependentSwitchesAndNotifications() async throws {
+        let store = Store(), defaults = InMemoryDefaults()
+        let settings = SettingsSyncRepositoryImpl(store: store, defaults: defaults)
+        let repo = await history(store, defaults)
+        let model = SettingsSyncViewModel(repository: settings, defaults: defaults, history: repo)
+        model.setHistoryEnabled(true)
+        repo.open(historyAccount)
+        await repo.waitUntilReady()
+        XCTAssertTrue(model.historyReady)
+        XCTAssertFalse(model.isEnabled)
+        repo.record("example", in: .search)
+        XCTAssertNil(store.values[SettingsSyncRepositoryImpl.cloudKey])
+        model.setEnabled(true)
+        var remote = settings.settings
+        remote.appearance = .dark
+        let envelope = SettingsSyncEnvelope(settings: remote, modifiedAt: Date().addingTimeInterval(10), writer: "other")
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(envelope)
+        store.onExternalChange?()
+        XCTAssertEqual(settings.settings.appearance, .dark)
+        XCTAssertEqual(repo.snapshot.search, ["example"])
+        model.setHistoryEnabled(false)
+        XCTAssertFalse(model.historyReady)
+        XCTAssertTrue(model.isEnabled)
+    }
+
+    func testUnrelatedCloudNotificationDoesNotRepeatSettingsOrHistoryRefresh() async throws {
+        let store = Store(), defaults = InMemoryDefaults()
+        let settings = SettingsSyncRepositoryImpl(store: store, defaults: defaults)
+        settings.setEnabled(true)
+        let remote = SettingsSyncEnvelope(settings: settings.settings, modifiedAt: Date().addingTimeInterval(10), writer: "other")
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(remote)
+        store.onExternalChange?()
+        let repo = await history(store, defaults)
+        repo.setEnabled(true)
+        repo.open(historyAccount)
+        await repo.waitUntilReady()
+        var updates = 0, snapshots = 0
+        settings.onRemoteChange = { updates += 1 }
+        repo.onSnapshot = { _ in snapshots += 1 }
+        for _ in 0..<10 { store.onExternalChange?() }
+        XCTAssertEqual(updates, 0)
+        XCTAssertEqual(snapshots, 0)
+    }
+
+    func testHistoryEventsDuringUnlockPublishOneSnapshot() async {
+        let store = Store()
+        let repo = await history(store)
+        repo.setEnabled(true)
+        repo.open(historyAccount)
+        for i in 0..<20 { repo.record("query-\(i)", in: .search) }
+        repo.record("selected", in: .viewed)
+        await repo.waitUntilReady()
+        XCTAssertEqual(store.writtenKeys.count, 1)
+        XCTAssertEqual(repo.snapshot.search.count, 10)
+        XCTAssertEqual(repo.snapshot.viewed, ["selected"])
+    }
+
+    func testServerSaveRetriesUnchangedDraftAfterFailure() async {
+        let repository = SettingsSyncRepositoryImpl(store: Store(), defaults: InMemoryDefaults())
+        let vm = SettingsSyncViewModel(repository: repository, defaults: InMemoryDefaults())
+        vm.canApplyServer = { true }
+        var attempts = 0
+        vm.writeActiveServer = { _ in
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileWriteUnknown) }
+        }
+        var draft = vm.settings
+        draft.serverURL = "https://vault.example"
+        let first = await vm.save(draft)
+        XCTAssertFalse(first)
+        XCTAssertNotNil(vm.errorMessage)
+        let second = await vm.save(draft)
+        XCTAssertTrue(second)
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertEqual(repository.settings.serverURL, draft.serverURL)
+    }
 }

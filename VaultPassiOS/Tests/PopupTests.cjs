@@ -8,7 +8,7 @@ const resources = path.join(__dirname, '../SafariExtension/Resources');
 const html = fs.readFileSync(path.join(resources, 'popup.html'), 'utf8');
 const script = fs.readFileSync(path.join(resources, 'popup.js'), 'utf8');
 
-async function popup() {
+async function popup(fixtures) {
     const node = () => ({
         value: '', dataset: {}, children: [], setAttribute() {}, focus() { this.focused = true; },
         append(child) { this.children.push(child); },
@@ -16,7 +16,7 @@ async function popup() {
         addEventListener(event, action) { this[event] = action; }
     });
     const ui = Object.fromEntries([...html.matchAll(/id="(.*?)"/g)].map(m => [m[1], node()]));
-    const items = Array.from({length: 51}, (_, i) => ({name: 'Example ' + i, matched: true}));
+    const items = fixtures ?? Array.from({length: 51}, (_, i) => ({name: 'Example ' + i, matched: true}));
     const document = {body: node(), getElementById: id => ui[id], querySelectorAll: () => [], createElement: node};
     const browser = {
         i18n: {getMessage: key => key},
@@ -51,4 +51,44 @@ test('locking clears the old filter before reopening', async () => {
     assert.equal(ui.search.value, '');
     await ui.unlock.click();
     assert.equal(ui.items.children.length, 50);
+});
+
+test('a search miss offers a different hint from a site with no logins', async () => {
+    const ui = await popup();
+    ui.search.value = 'not-found';
+    ui.search.input();
+    assert.equal(ui.status.textContent, 'noSearchResults');
+    ui.search.value = '';
+    ui.search.input();
+    assert.equal(ui.status.textContent, '');
+});
+
+test('more results keep existing rows mounted', async () => {
+    const ui = await popup();
+    const first = ui.items.children[0];
+    ui.more.click();
+    assert.equal(ui.items.children[0], first);
+});
+
+test('paging a 10,000-login search only visits the next page', async () => {
+    let reads = 0;
+    const items = Array.from({length: 10000}, (_, i) => ({
+        name: 'Example ' + i, matched: true,
+        get username() { reads++; return 'fixture'; }
+    }));
+    const ui = await popup(items);
+    ui.search.value = 'example';
+    ui.search.input();
+    reads = 0;
+    ui.more.click();
+    assert.equal(ui.items.children.length, 100);
+    assert.ok(reads <= 50, 'at most one username read per new row');
+    assert.equal(ui.items.children[99].children[1].textContent, 'fixture');
+});
+
+test('searching for undefined does not match an absent username', async () => {
+    const ui = await popup([{name: 'Example', matched: true}]);
+    ui.search.value = 'undefined';
+    ui.search.input();
+    assert.equal(ui.items.children.length, 0);
 });

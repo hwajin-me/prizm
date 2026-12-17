@@ -14,6 +14,7 @@ extension VaultBrowserViewModel {
 
     func recordUse(_ id: String) {
         recentItemIDs = RecentItems.recording(id, in: recentItemIDs)
+        history?.record(id, in: .used)
     }
 
     func forgetRecentItems() { recentItemIDs = [] }

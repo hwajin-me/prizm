@@ -21,6 +21,10 @@ Email forwarding providers are contacted only when you configure and use them. R
 
 Optional settings synchronization uses Apple's iCloud key-value storage for non-secret preferences only. It does not synchronize vault secrets, authentication tokens or biometric keys through that settings store.
 
+Activity history sync is a separate option, off by default on each device. When enabled, VaultPass encrypts recent search terms and the identifiers of recently viewed and used items with a key derived from your unlocked vault key before storing them in Apple's iCloud key-value storage. Each vault has separate history. Searches made with password and hidden-field matching enabled are excluded. Other search terms can still contain personal information. Locking clears the decrypted history from memory.
+
+To remove history from the synced lists, use Clear Synced Activity History in iCloud Settings while the vault is unlocked. Devices receive deletions when they sync. Turning sync off on one device stops future updates on that device and does not delete previous iCloud records. Encrypted records from offline devices may remain in iCloud.
+
 On macOS, the direct-download build checks a GitHub-hosted release feed (including its release CDN) and can download updates from GitHub. These requests disclose normal connection metadata and may use a conditional request identifier. The App Store build excludes this updater. The iOS app does not use it.
 
 ## On your device

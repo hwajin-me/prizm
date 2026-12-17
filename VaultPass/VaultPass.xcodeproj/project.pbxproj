@@ -99,6 +99,7 @@
 		2F7944BCD2A54621B22665CF /* SafariAppClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F3587E2D6DD4ECB822D28AC /* SafariAppClient.swift */; };
 		2FAD9BA9C73AECF93E4448FF /* PhoneNumber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26BC006B6790D4C6DEE00D4E /* PhoneNumber.swift */; };
 		2FE89CEF7A414AB2E48D1FDE /* SettingsSyncRepositoryImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92D7FFEF3317F7083152A2C7 /* SettingsSyncRepositoryImpl.swift */; };
+		CE55A1D0394A494D9F8B40C5 /* CloudHistoryRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32C4689440B645168B7920EC /* CloudHistoryRepository.swift */; };
 		D1937F0A43998854C939824F /* PasskeyAliasStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E790B2705A8E4061D680A2E /* PasskeyAliasStore.swift */; };
 		3025343DFDDB4ACE97F1EC2A /* MoveItemToFolderUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3AF8078B4F847EBACB42331 /* MoveItemToFolderUseCase.swift */; };
 		3033741C4D784A78A43EF309 /* CryptoKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1307284FEED04829B5C4B587 /* CryptoKeys.swift */; };
@@ -832,6 +833,7 @@
 		61978BC025955AF669ADDCB5 /* SecurityCheckDismissals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D52E01E0A38F29007853C5F /* SecurityCheckDismissals.swift */; };
 		61B601A2D40BDCE2C6D9D25E /* OrganizationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03E7935EE192A82AA627A0B5 /* OrganizationPolicy.swift */; };
 		622D1FDECF3165742E05F94F /* SettingsSyncRepositoryImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92D7FFEF3317F7083152A2C7 /* SettingsSyncRepositoryImpl.swift */; };
+		ACD2806DBC1740809D371103 /* CloudHistoryRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32C4689440B645168B7920EC /* CloudHistoryRepository.swift */; };
 		62BC17A95347F6304BC71EBD /* RootViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D151DBC0C1603632A3B48E9 /* RootViewModel.swift */; };
 		62CEE757EB7C578CA243CADE /* VaultKeyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1003000000000000000003 /* VaultKeyService.swift */; };
 		631B747BAAEE1313844F10DA /* VaultBrowserViewModel+List.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5E13983D5EBD6F4D226D741 /* VaultBrowserViewModel+List.swift */; };
@@ -1539,6 +1541,7 @@
 		903A318E040A40A19BEEF881 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text; path = Info.plist; sourceTree = "<group>"; };
 		90A0B1C2D3E4F02829304050 /* CardEditForm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditForm.swift; sourceTree = "<group>"; };
 		92D7FFEF3317F7083152A2C7 /* SettingsSyncRepositoryImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSyncRepositoryImpl.swift; sourceTree = "<group>"; };
+		32C4689440B645168B7920EC /* CloudHistoryRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudHistoryRepository.swift; sourceTree = "<group>"; };
 		4E790B2705A8E4061D680A2E /* PasskeyAliasStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAliasStore.swift; sourceTree = "<group>"; };
 		30DFD10D0542BD34F196942E /* VaultFileUseCasesImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultFileUseCasesImpl.swift; sourceTree = "<group>"; };
 		930C44D7E5547CC0226C4BE7 /* OnePasswordImportUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnePasswordImportUseCaseImpl.swift; sourceTree = "<group>"; };
@@ -2325,6 +2328,7 @@
 				30DFD10D0542BD34F196942E /* VaultFileUseCasesImpl.swift */,
 				E4F5A6B7C8D94893E5F6A7B8 /* SyncTimestampRepositoryImpl.swift */,
 				92D7FFEF3317F7083152A2C7 /* SettingsSyncRepositoryImpl.swift */,
+				32C4689440B645168B7920EC /* CloudHistoryRepository.swift */,
 				4E790B2705A8E4061D680A2E /* PasskeyAliasStore.swift */,
 				4C87C3E8FE40B9567743FA00 /* MetadataIconLoader.swift */,
 				AA1009000000000000000009 /* AttachmentRepositoryImpl.swift */,
@@ -3721,6 +3725,7 @@
 				7455DB8AEB1B9FB572E6E6FA /* PendingPasskeyChangeQueue.swift in Sources */,
 				F5A6B7C8D9E04893F6A7B8C9 /* SyncTimestampRepositoryImpl.swift in Sources */,
 				2FE89CEF7A414AB2E48D1FDE /* SettingsSyncRepositoryImpl.swift in Sources */,
+				CE55A1D0394A494D9F8B40C5 /* CloudHistoryRepository.swift in Sources */,
 				D1937F0A43998854C939824F /* PasskeyAliasStore.swift in Sources */,
 				58DBDD916F6B1F40A8347937 /* MetadataIconLoader.swift in Sources */,
 				DB95790F466448D78246B723 /* VaultRepositoryImpl.swift in Sources */,
@@ -4323,6 +4328,7 @@
 				7C909A8E90C921EDDF79F71E /* SettingsScreen.swift in Sources */,
 				19EA9AC9D7A6F97C5145424B /* SettingsSyncRepository.swift in Sources */,
 				622D1FDECF3165742E05F94F /* SettingsSyncRepositoryImpl.swift in Sources */,
+				ACD2806DBC1740809D371103 /* CloudHistoryRepository.swift in Sources */,
 				CC2051A2424BA6CCEC6A876D /* PasskeyAliasStore.swift in Sources */,
 				77901D1DC23BCD1B13DBD9FA /* SettingsSyncViewModel.swift in Sources */,
 				6C39B9C5736F0351CAB375EB /* SharingSheets.swift in Sources */,
@@ -4822,7 +4828,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0.1;
@@ -4839,7 +4845,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -4861,7 +4867,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -4913,7 +4919,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -4979,7 +4985,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -5011,7 +5017,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = VaultPass/VaultPass.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -5070,7 +5076,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = VaultPass/VaultPass.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -5124,7 +5130,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0.1;

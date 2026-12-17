@@ -1,0 +1,262 @@
+import CryptoKit
+import Foundation
+
+/// Each installation writes one encrypted value per vault. Independent keys let the KVS
+/// reconcile offline writes from different devices without discarding either device's changes.
+@MainActor
+final class CloudHistoryRepository: ActivityHistoryRepository {
+    private struct Entry: Codable, Equatable {
+        let time: Int64
+        let value: String? // nil marks a removal, retaining only its digest inside the sealed payload.
+    }
+
+    private struct Bucket: Codable, Equatable {
+        var cleared: Int64 = 0
+        var entries: [String: Entry] = [:]
+
+        var ordered: [(key: String, value: Entry)] {
+            entries.sorted { a, b in
+                a.value.time == b.value.time ? a.key < b.key : a.value.time > b.value.time
+            }
+        }
+
+        func id(_ value: String, list: HistoryList) -> String {
+            let normalized = list == .search ? value.folding(options: .caseInsensitive, locale: nil) : value
+            return Data(SHA256.hash(data: Data(normalized.utf8))).base64EncodedString()
+        }
+
+        mutating func merge(_ other: Bucket) {
+            cleared = max(cleared, other.cleared)
+            entries.merge(other.entries) { a, b in
+                if a.time != b.time { return a.time > b.time ? a : b }
+                if a.value == nil || b.value == nil { return a.value == nil ? a : b }
+                return (a.value ?? "") > (b.value ?? "") ? a : b
+            }
+            entries = entries.filter { $0.value.time > cleared }
+        }
+
+        mutating func trim() {
+            // Retain only the newest ten values. A cutoff also prevents stale replicas
+            // from bringing back evicted rows after a later deletion.
+            let live = ordered.filter { $0.value.value != nil }
+            if live.count > 10 {
+                cleared = max(cleared, live[10].value.time)
+                entries = entries.filter { $0.value.time > cleared }
+            }
+            let removed = ordered.filter { $0.value.value == nil }
+            if removed.count > 32 {
+                cleared = max(cleared, removed[32].value.time)
+                entries = entries.filter { $0.value.time > cleared }
+            }
+        }
+    }
+
+    private struct Ledger: Codable, Equatable {
+        var buckets: [HistoryList: Bucket] = [:]
+        var latest: Int64 {
+            buckets.values.map { max($0.cleared, $0.entries.values.map(\.time).max() ?? 0) }.max() ?? 0
+        }
+        func values(_ list: HistoryList) -> [String] {
+            buckets[list]?.ordered.compactMap { $0.value.value } ?? []
+        }
+        mutating func merge(_ other: Ledger) {
+            for (list, bucket) in other.buckets { buckets[list, default: Bucket()].merge(bucket) }
+        }
+    }
+
+    private static let enabledKey = "vaultpass.syncEncryptedHistory.v1"
+    private static let writerKey = "vaultpass.historyWriter.v1"
+    private let store: any SettingsKeyValueStore
+    private let defaults: UserDefaults
+    private let crypto: any VaultPassCryptoService
+    private var scope: Data?
+    private var key: SymmetricKey?
+    private var prefix = ""
+    private var ledger = Ledger()
+    // KVS notifications include unrelated preferences. Compare ciphertext before decrypting.
+    private var received: [String: Data]?
+    private var ready = false {
+        didSet { if oldValue != ready { onReady?(ready) } }
+    }
+    private var opening: Task<Void, Never>?
+    private var pending: [(HistoryList, String?, Bool)] = []
+    private(set) var enabled: Bool
+    var onReady: ((Bool) -> Void)?
+    var onSnapshot: ((HistorySnapshot) -> Void)?
+    var onError: ((String?) -> Void)?
+    var snapshot: HistorySnapshot {
+        HistorySnapshot(search: ledger.values(.search), viewed: ledger.values(.viewed), used: ledger.values(.used))
+    }
+
+    init(store: any SettingsKeyValueStore, defaults: UserDefaults, crypto: any VaultPassCryptoService) {
+        self.store = store
+        self.defaults = defaults
+        self.crypto = crypto
+        enabled = defaults.bool(forKey: Self.enabledKey)
+        let settingsChanged = store.onExternalChange
+        store.onExternalChange = { [weak self] in
+            settingsChanged?()
+            self?.receive()
+        }
+    }
+
+    func setEnabled(_ value: Bool) {
+        guard enabled != value else { return }
+        enabled = value
+        defaults.set(value, forKey: Self.enabledKey)
+        reset()
+        if enabled { start() }
+    }
+
+    func open(_ account: Account) {
+        reset()
+        let server = account.serverEnvironment.apiURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        scope = Data(("VaultPass.history.v1\u{0}" + server + "\u{0}" + account.userId).utf8)
+        if enabled { start() }
+    }
+
+    private func start() {
+        guard let scope else { return }
+        opening = Task { [weak self, crypto] in
+            do {
+                let generation = await crypto.sessionGeneration
+                let keys = try await crypto.currentKeys()
+                guard generation == (await crypto.sessionGeneration) else { throw VaultPassCryptoServiceError.vaultLocked }
+                guard !Task.isCancelled, let self else { return }
+                let master = SymmetricKey(data: keys.toData())
+                key = HKDF<SHA256>.deriveKey(inputKeyMaterial: master, info: scope, outputByteCount: 32)
+                let tag = HMAC<SHA256>.authenticationCode(for: scope, using: master)
+                prefix = "vaultpass.history.v1." + Data(tag).base64EncodedString() + "."
+                let available = store.synchronize()
+                opening = nil
+                receive()
+                let changes = pending
+                pending = []
+                if ready, !changes.isEmpty {
+                    for (list, value, removing) in changes { apply(list, value, removing: removing) }
+                    publish()
+                    onSnapshot?(snapshot)
+                }
+                if !available { onError?("iCloud history sync is unavailable. Changes may be delayed.") }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                opening = nil
+                pending = []
+                onError?("History sync could not start. Unlock the vault again to retry.")
+            }
+        }
+    }
+
+    func waitUntilReady() async { await opening?.value }
+
+    private func reset() {
+        opening?.cancel()
+        opening = nil
+        ready = false
+        key = nil
+        received = nil
+        prefix = ""
+        pending = []
+        ledger = Ledger()
+        onError?(nil)
+    }
+
+    func close() {
+        scope = nil
+        reset()
+    }
+
+    func record(_ value: String, in list: HistoryList) { change(list, value, removing: false) }
+    func remove(_ value: String, from list: HistoryList) { change(list, value, removing: true) }
+    func clear(_ lists: [HistoryList]) {
+        guard enabled, scope != nil else { return }
+        if opening != nil {
+            for list in lists { pending.append((list, nil, true)) }
+            return
+        }
+        guard ready else { return }
+        let time = nextTime
+        for list in lists { ledger.buckets[list] = Bucket(cleared: time) }
+        publish()
+        onSnapshot?(snapshot)
+    }
+
+    private var nextTime: Int64 {
+        max(Int64(Date().timeIntervalSince1970 * 1_000_000), ledger.latest + 1)
+    }
+
+    private func change(_ list: HistoryList, _ value: String?, removing: Bool) {
+        guard enabled, scope != nil, (value?.utf8.count ?? 0) <= 1024 else { return }
+        if opening != nil {
+            pending.append((list, value, removing))
+            return
+        }
+        guard ready else { return }
+        apply(list, value, removing: removing)
+        publish()
+    }
+
+    private func apply(_ list: HistoryList, _ value: String?, removing: Bool) {
+        let now = nextTime
+        var bucket = ledger.buckets[list] ?? Bucket()
+        if let value {
+            bucket.entries[bucket.id(value, list: list)] = Entry(time: now, value: removing ? nil : value)
+        } else {
+            bucket = Bucket(cleared: now)
+        }
+        bucket.trim()
+        ledger.buckets[list] = bucket
+    }
+
+    private var writer: String {
+        if let id = defaults.string(forKey: Self.writerKey) { return id }
+        let id = UUID().uuidString
+        defaults.set(id, forKey: Self.writerKey)
+        return id
+    }
+
+    private func publish() {
+        guard let key else { return }
+        do {
+            let name = prefix + writer
+            let payload = try JSONEncoder().encode(ledger)
+            let box = try AES.GCM.seal(payload, using: key, authenticating: Data(name.utf8))
+            guard let data = box.combined, data.count <= 65536 else { throw CocoaError(.fileWriteOutOfSpace) }
+            store.set(data, forKey: name)
+            received?[name] = data
+        } catch {
+            onError?("History could not be saved to iCloud.")
+        }
+    }
+
+    private func receive() {
+        guard enabled, let key else { return }
+        var merged = Ledger()
+        do {
+            var payloads: [String: Data] = [:]
+            for name in store.keys(withPrefix: prefix) {
+                guard let data = store.data(forKey: name), data.count <= 65536 else { throw CocoaError(.fileReadCorruptFile) }
+                payloads[name] = data
+            }
+            guard payloads != received else { return }
+            for (name, data) in payloads {
+                let box = try AES.GCM.SealedBox(combined: data)
+                let bytes = try AES.GCM.open(box, using: key, authenticating: Data(name.utf8))
+                let incoming = try JSONDecoder().decode(Ledger.self, from: bytes)
+                guard incoming.latest < Int64.max / 2 else { throw CocoaError(.fileReadCorruptFile) }
+                merged.merge(incoming)
+            }
+            for list in HistoryList.allCases { merged.buckets[list]?.trim() }
+            received = payloads
+            ledger = merged
+            ready = true
+            onSnapshot?(snapshot)
+            onError?(nil)
+        } catch {
+            // Preserve the last readable snapshot and never replace a damaged cloud record.
+            received = nil
+            ready = false
+            onError?("An encrypted history update could not be read. History sync is paused.")
+        }
+    }
+}

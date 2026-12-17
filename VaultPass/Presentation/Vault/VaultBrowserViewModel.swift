@@ -177,6 +177,7 @@ final class VaultBrowserViewModel: ObservableObject {
             if oldValue?.id != itemSelection?.id { verifiedItemID = nil; cancelVerification() }
             if let item = itemSelection, !item.isDeleted, oldValue?.id != item.id {
                 viewedIDs = RecentItems.recording(item.id, in: viewedIDs)
+                history?.record(item.id, in: .viewed)
                 if list.indexByID[item.id] != nil { rememberSearch() }
             }
             // Keep the list's ID selection in step; a multi-selection sets this to nil itself.
@@ -229,8 +230,14 @@ final class VaultBrowserViewModel: ObservableObject {
         case let (nil, stored): return stored
         }
     }
-    @Published var searchQuery:   String = "" {
-        didSet { refreshItems(debounce: true) }
+    // Changing the switch must not turn the same concealed query into a history entry.
+    private var excludedFromHistory = false
+    @Published var searchQuery: String = "" {
+        didSet {
+            if searchQuery.isEmpty { excludedFromHistory = false }
+            else if includeConcealedInSearch { excludedFromHistory = true }
+            refreshItems(debounce: true)
+        }
     }
 
     /// When true, search queries are scoped to `.allItems` regardless of sidebar selection.
@@ -268,7 +275,10 @@ final class VaultBrowserViewModel: ObservableObject {
     /// Search may also match passwords, hidden fields and other concealed values. Off by
     /// default and after every lock; matches then report only "Matched in a hidden field".
     @Published var includeConcealedInSearch = false {
-        didSet { if oldValue != includeConcealedInSearch, !isResettingSearch { refreshItems() } }
+        didSet {
+            if includeConcealedInSearch && !searchQuery.isEmpty { excludedFromHistory = true }
+            if oldValue != includeConcealedInSearch, !isResettingSearch { refreshItems() }
+        }
     }
     var isResettingSearch = false
     /// Sort and filter for the item list; the view mirrors them from AppStorage.
@@ -582,7 +592,6 @@ final class VaultBrowserViewModel: ObservableObject {
             MainActor.assumeIsolated {
                 self?.clearSyncDiagnostics()
                 self?.clear()
-                self?.forgetRecentItems()
             }
         }
         fieldIntegrationsObserver = NotificationCenter.default.addObserver(
@@ -647,22 +656,43 @@ final class VaultBrowserViewModel: ObservableObject {
     let removalUndo = RemovalUndoModel()
 
     // VaultBrowserViewModel+List.swift
-    /// Most recent first. IDs only, in memory, emptied when the vault locks or the user signs
-    /// out (both post `.vaultDidLock`), so nothing about the vault outlives the session.
-    // Session only. Resolve IDs against live metadata instead of retaining item snapshots.
+    /// Resolve IDs against live metadata. The decrypted lists never outlive the session.
+    private(set) var history: (any ActivityHistoryRepository)?
+    func bindHistory(_ repository: (any ActivityHistoryRepository)?) {
+        history = repository
+        repository?.onSnapshot = { [weak self] snapshot in
+            guard let self else { return }
+            if searchHistory != snapshot.search { searchHistory = snapshot.search }
+            if viewedIDs != snapshot.viewed { viewedIDs = snapshot.viewed }
+            if recentItemIDs != snapshot.used { recentItemIDs = snapshot.used }
+        }
+    }
+
     @Published var viewedIDs: [String] = []
     @Published var searchHistory: [String] = []
     var recentlyViewed: [VaultItem] { RecentItems.resolve(viewedIDs, in: metadataByID) }
 
     func rememberSearch() {
-        guard !includeConcealedInSearch else { return }
+        guard !includeConcealedInSearch, !excludedFromHistory else { return }
         let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty, term.count <= 256 else { return }
         let others = searchHistory.filter { $0.caseInsensitiveCompare(term) != .orderedSame }
         searchHistory = Array(([term] + others).prefix(RecentItems.limit))
+        history?.record(term, in: .search)
+    }
+
+    func removeSearch(_ term: String) {
+        searchHistory.removeAll { $0 == term }
+        history?.remove(term, from: .search)
+    }
+
+    func removeViewed(_ id: String) {
+        viewedIDs.removeAll { $0 == id }
+        history?.remove(id, from: .viewed)
     }
 
     func clearSearchHistory() {
+        history?.clear([.search, .viewed])
         searchHistory = []
         viewedIDs = []
     }
@@ -676,7 +706,8 @@ final class VaultBrowserViewModel: ObservableObject {
     var searchTask: Task<Void, Never>?
     var searchGeneration = 0
     /// The newest search that has ended. Behind `searchGeneration` while one is running.
-    var finishedSearchGeneration = 0
+    // Equal result sets skip list publication. Views still need to know the new query finished.
+    @Published var finishedSearchGeneration = 0
     var lockGeneration = 0
 
     // VaultBrowserViewModel+Sync.swift

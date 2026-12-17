@@ -332,6 +332,7 @@ final class RootViewModel: ObservableObject {
         // Re-scope before recording: on first login the AppContainer was initialised without
         // a known email; this corrects the UserDefaults key before handleSyncCompleted writes to it.
         if let account = container.authRepo.storedAccount() {
+            vaultBrowserVM.history?.open(account)
             let deps = container.makeSyncTimestampDependencies(for: account)
             vaultBrowserVM.updateSyncTimestamp(repository: deps.repository, useCase: deps.useCase)
         } else {

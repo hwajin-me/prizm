@@ -29,6 +29,9 @@
   "locked": {
     "message": "Unlock to use your vault."
   },
+  "noSearchResults": {
+    "message": "No matching logins. Try another name or username."
+  },
   "empty": {
     "message": "No matching login or field on this page."
   },

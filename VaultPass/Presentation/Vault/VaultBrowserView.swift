@@ -103,7 +103,7 @@ struct VaultBrowserView: View {
         } else if viewModel.list.pane == nil {
             // Nothing loaded yet; "No Items" would be wrong, and a blank pane looks broken.
             Group {
-                if viewModel.isListLoadingDelayed { ProgressView("Loading Items…").controlSize(.small) }
+                if viewModel.isListLoadingDelayed { VaultListSkeleton(showsCodes: viewModel.sidebarSelection == .verificationCodes) }
                 else { Color.clear }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

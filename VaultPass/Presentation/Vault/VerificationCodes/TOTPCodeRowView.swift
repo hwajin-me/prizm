@@ -251,3 +251,77 @@ nonisolated struct CodeWarningSchedule: TimelineSchedule {
         return Date(timeIntervalSince1970: now < warning && warning > start ? warning : start + period)
     }
 }
+
+/// Reserve the real action, digit and ring footprints without starting a timer or exposing a code.
+struct CodeRowSkeleton: View {
+    var body: some View {
+        HStack(spacing: Spacing.itemRowGap) {
+            RowActionButton(symbol: "doc.on.doc", label: "") {}
+                .hidden()
+                .overlay { Image(systemName: "doc.on.doc").redacted(reason: .placeholder) }
+            Text(verbatim: "0000 0000")
+                .font(Typography.fieldValue.monospacedDigit())
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .redacted(reason: .placeholder)
+            Circle().strokeBorder(lineWidth: 3)
+                .frame(width: ControlMetrics.countdownRing, height: ControlMetrics.countdownRing)
+        }
+        .padding(.leading, Spacing.headerGap + Spacing.itemRowGap)
+        .foregroundStyle(.tertiary)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading code")
+    }
+}
+
+struct VaultListSkeleton: View {
+    let showsCodes: Bool
+
+    var body: some View {
+        List(0..<10, id: \.self) { index in
+            #if os(iOS)
+            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                identity(index).frame(minHeight: MobileMetrics.touchTarget)
+                if showsCodes { CodeRowSkeleton() }
+            }
+            #else
+            HStack(spacing: Spacing.itemRowGap) {
+                identity(index)
+                if showsCodes { CodeRowSkeleton().fixedSize() }
+            }
+            .frame(minHeight: ControlMetrics.listRowMinHeight)
+            #endif
+        }
+        #if os(iOS)
+        .listStyle(.plain)
+        #else
+        .listStyle(.inset)
+        #endif
+        .scrollDisabled(true)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading Items…")
+    }
+
+    private func identity(_ index: Int) -> some View {
+        #if os(iOS)
+        let size = MobileMetrics.listIcon
+        let gap = MobileMetrics.rowGap
+        #else
+        let size = ControlMetrics.listRowMinHeight * 0.7
+        let gap = Spacing.itemRowGap
+        #endif
+        return HStack(spacing: gap) {
+            RoundedRectangle(cornerRadius: size / 4).fill(.quaternary).frame(width: size, height: size)
+            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                Text(verbatim: index.isMultiple(of: 2) ? "Account name" : "Login").font(Typography.listTitle)
+                Text(verbatim: "account@example.com").font(Typography.listSubtitle)
+            }
+            .lineLimit(1)
+            .redacted(reason: .placeholder)
+            Spacer(minLength: 0)
+        }
+    }
+}

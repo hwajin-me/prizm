@@ -42,6 +42,52 @@ final class VaultBrowserViewModelGlobalSearchTests: XCTestCase {
         )
     }
 
+    func testHiddenFieldQueryRemainsExcludedWhenSwitchIsTurnedOff() {
+        sut.includeConcealedInSearch = true
+        sut.searchQuery = "concealed-example"
+        sut.includeConcealedInSearch = false
+        sut.rememberSearch()
+        XCTAssertTrue(sut.searchHistory.isEmpty)
+        sut.searchQuery = ""
+        sut.searchQuery = "public"
+        sut.rememberSearch()
+        XCTAssertEqual(sut.searchHistory, ["public"])
+    }
+
+    func testHistoryThroughViewModelLockUnlockAndRemoval() async {
+        let store = InMemorySettingsStore()
+        let crypto = VaultPassCryptoServiceImpl()
+        await crypto.unlockWith(keys: CryptoKeys(encryptionKey: Data(repeating: 1, count: 32),
+                                                macKey: Data(repeating: 2, count: 32)))
+        let history = CloudHistoryRepository(store: store, defaults: InMemoryDefaults(), crypto: crypto)
+        let account = Account(userId: "sample", email: "", name: nil,
+                              serverEnvironment: ServerEnvironment(base: URL(string: "https://example.test")!))
+        sut.bindHistory(history)
+        history.setEnabled(true)
+        history.open(account)
+        sut.searchQuery = "query"
+        sut.rememberSearch()
+        sut.itemSelection = sampleLogin
+        sut.recordUse(sampleCard.id)
+        await history.waitUntilReady()
+        sut.clear()
+        XCTAssertTrue(sut.viewedIDs.isEmpty && sut.searchHistory.isEmpty && sut.recentItemIDs.isEmpty)
+        history.open(account)
+        await history.waitUntilReady()
+        XCTAssertEqual(sut.viewedIDs, [sampleLogin.id])
+        XCTAssertEqual(sut.recentItemIDs, [sampleCard.id])
+        XCTAssertEqual(sut.searchHistory, ["query"])
+        sut.removeSearch("query")
+        sut.removeViewed(sampleLogin.id)
+        sut.clear()
+        history.open(account)
+        await history.waitUntilReady()
+        XCTAssertTrue(sut.viewedIDs.isEmpty && sut.searchHistory.isEmpty)
+        XCTAssertEqual(sut.recentItemIDs, [sampleCard.id])
+        history.clear(HistoryList.allCases)
+        XCTAssertTrue(sut.recentItemIDs.isEmpty)
+    }
+
     func testClearDropsUnlockedStateAndCancelsPendingSearch() async {
         sut.itemSelection = sampleLogin
         sut.metadataItems = [sampleLogin, sampleCard]

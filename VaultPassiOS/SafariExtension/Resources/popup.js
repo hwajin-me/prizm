@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const text = key => browser.i18n.getMessage(key) || key;
 let rows = [];
+let matches = [];
 const pageSize = 50;
 let limit = pageSize;
 let working = false;
@@ -44,23 +45,29 @@ const element = (tag, className, value) => {
     return node;
 };
 /** Logins for this site first; the rest appear only while searching and cannot be filled here. */
-function render() {
+function render(appendPage = false) {
     if (document.body.dataset.state !== 'unlocked') {
         $('search').value = '';
         limit = pageSize;
     }
     const query = $('search').value.trim().toLocaleLowerCase();
-    const matches = rows.filter(row => query
-        ? `${row.name} ${row.username}`.toLocaleLowerCase().includes(query) : row.matched);
-    const shown = matches.slice(0, limit);
+    const list = $('items');
+    // Only the More button may reuse results. Input, lock and native replies replace them.
+    if (!appendPage) {
+        matches = rows.filter(row => query
+            ? `${row.name} ${row.username ?? ''}`.toLocaleLowerCase().includes(query) : row.matched);
+        list.replaceChildren();
+    }
     $('more').hidden = matches.length <= limit;
-    $('items').replaceChildren(...shown.map(row => {
+    for (const row of matches.slice(list.children.length, limit)) {
         const item = element('li');
+        list.append(item);
         item.append(element('p', 'name', row.name));
-        if (row.username) item.append(element('p', 'detail', row.username));
+        const username = row.username;
+        if (username) item.append(element('p', 'detail', username));
         if (row.refused || !row.matched) {
             item.append(element('p', 'detail', text(row.refused || 'otherSite')));
-            return item;
+            continue;
         }
         const actions = element('div', 'actions');
         for (const action of ['fill', 'code']) {
@@ -70,9 +77,10 @@ function render() {
             actions.append(button);
         }
         item.append(actions);
-        return item;
-    }));
-    if (document.body.dataset.state === 'unlocked' && !shown.length) status('empty');
+    }
+    if (document.body.dataset.state === 'unlocked' && !matches.length) {
+        status(query ? 'noSearchResults' : 'empty');
+    }
 }
 /** Filling keeps the list on screen; only a listing or a lost session changes what is shown. */
 function show(reply) {
@@ -161,7 +169,7 @@ $('search').addEventListener('input', () => { limit = pageSize; status(''); rend
 $('more').addEventListener('click', () => {
     const firstNew = limit;
     limit += pageSize;
-    render();
+    render(true);
     const next = $('items').children[firstNew];
     if (next) { next.tabIndex = -1; next.focus(); }
 });

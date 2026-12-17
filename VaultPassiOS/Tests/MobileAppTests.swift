@@ -1,3 +1,4 @@
+import SwiftUI
 import UserNotifications
 import XCTest
 @testable import VaultPass
@@ -188,5 +189,24 @@ final class PushRegistrationTests: XCTestCase {
         XCTAssertFalse(PushPolicy.shouldRegister(enabled: true, status: .notDetermined))
         XCTAssertTrue(PushPolicy.shouldRegister(enabled: true, status: .authorized))
         XCTAssertTrue(PushPolicy.shouldRegister(enabled: true, status: .provisional))
+    }
+}
+
+@MainActor
+final class CodeRowLayoutTests: XCTestCase {
+    func testLoadingAndReadyRowsHaveEqualHeight() {
+        func height(_ view: some View) -> CGFloat {
+            UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 320, height: 500)).height
+        }
+        for size in [DynamicTypeSize.large, .accessibility2] {
+            let loading = height(CodeRowSkeleton().dynamicTypeSize(size))
+            XCTAssertGreaterThan(loading, 0)
+            for digits in ["123456", "12345678"] {
+                let code = TOTPCode(digits: digits, period: 30, secondsRemaining: 15)
+                let row = TOTPCodeRowView(itemId: "fixture", name: "Test", state: .code(code),
+                                          currentCopyValue: { nil }, onCopy: { _ in })
+                XCTAssertEqual(loading, height(row.dynamicTypeSize(size)), accuracy: 0.5)
+            }
+        }
     }
 }

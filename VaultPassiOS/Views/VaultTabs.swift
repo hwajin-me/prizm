@@ -152,7 +152,7 @@ private struct VaultStack<Content: View>: View {
         NavigationStack(path: coordinator.path(tab)) {
             content.navigationDestination(for: VaultRoute.self) { route in
                 switch route {
-                case .list(let selection): ItemListScreen(vault: vault, selection: selection)
+                case .list(let selection): ItemListScreen(vault: vault, selection: selection, tab: tab)
                 case .item(let id): ItemDetailScreen(vault: vault, itemID: id)
                 case .securityCheck: SecurityCheckScreen(vault: vault)
                 case .sends: SendsScreen(vault: vault, list: vault.sendList)

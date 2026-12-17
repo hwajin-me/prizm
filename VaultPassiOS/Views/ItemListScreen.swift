@@ -11,7 +11,7 @@ struct ItemsScreen: View {
     }
 
     var body: some View {
-        ItemListScreen(vault: vault, selection: selection)
+        ItemListScreen(vault: vault, selection: selection, tab: .items)
             .toolbarTitleMenu {
                 Picker("Category", selection: $selection) {
                     ForEach(choices.filter { $0 == .allItems || vault.showsInSidebar($0) }, id: \.self) { Text($0.displayName).tag($0) }
@@ -26,6 +26,7 @@ struct ItemsScreen: View {
 struct ItemListScreen: View {
     @ObservedObject var vault: VaultBrowserViewModel
     let selection: SidebarSelection
+    let tab: VaultCoordinator.Tab
     @Environment(VaultCoordinator.self) private var coordinator
     @State private var editMode = EditMode.inactive
     @State private var selected: Set<String> = []
@@ -43,7 +44,7 @@ struct ItemListScreen: View {
     }
 
     var body: some View {
-        content
+        VStack(spacing: 0) { content }
             .accessibilityIdentifier(selection == .passkeys
                 ? (vault.list.items.isEmpty ? AccessibilityID.Passkeys.emptyState : AccessibilityID.Passkeys.list)
                 : "itemList.list")
@@ -62,6 +63,8 @@ struct ItemListScreen: View {
 
     /// The view model holds one list at a time; the screen that is showing claims it.
     private func activate() {
+        // A filter can replace a hidden tab’s empty state with its list while Search is active.
+        guard coordinator.tab == tab else { return }
         if vault.isGlobalSearch { vault.deactivateGlobalSearch(restoreSelection: false) }
         if vault.itemSelection != nil { vault.itemSelection = nil }
         if vault.sidebarSelection != selection { vault.sidebarSelection = selection }
@@ -71,12 +74,12 @@ struct ItemListScreen: View {
     @ViewBuilder private var content: some View {
         if vault.list.pane != selection {
             Group {
-                if vault.isListLoadingDelayed { ProgressView("Loading Items…") }
+                if vault.isListLoadingDelayed { VaultListSkeleton(showsCodes: selection == .verificationCodes) }
                 else { Color.clear }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if vault.list.pane == .verificationCodes {
             CodesList(vault: vault, codes: coordinator.container.makeTOTPCodesViewModel)
-        } else if vault.list.items.isEmpty {
+        } else if vault.list.sections.isEmpty && !vault.list.isPartial {
             empty
         } else {
             List(selection: $selected) {
@@ -212,7 +215,7 @@ private struct ListOptionsMenu: View {
     }
 }
 
-private struct ClearFilterButton: View {
+struct ClearFilterButton: View {
     @AppStorage(ItemListFilter.defaultsKey, store: AppDefaults.store) private var filter = ItemListFilter.all
     var body: some View { Button("Show All Items") { filter = .all } }
 }
@@ -372,7 +375,7 @@ private struct CodesList: View {
                             currentCopyValue: { await codes.currentCopyValue(for: row.id) },
                             onCopy: { vault.copy($0, label: VaultMenuAction.code.copiedLabel, itemID: row.id) })
         } else {
-            ProgressView().accessibilityLabel("Loading code")
+            CodeRowSkeleton()
         }
     }
 }

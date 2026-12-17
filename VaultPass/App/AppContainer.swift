@@ -184,12 +184,13 @@ final class AppContainer: ObservableObject {
         self.isIsolated = isolated
         let settings = SettingsSyncRepositoryImpl(store: stores.settings, defaults: stores.defaults)
         self.settingsSyncRepository = settings
-        self.settingsSyncViewModel = SettingsSyncViewModel(repository: settings)
+        let crypto = VaultPassCryptoServiceImpl()
+        self.settingsSyncViewModel = SettingsSyncViewModel(repository: settings,
+            history: CloudHistoryRepository(store: stores.settings, defaults: stores.defaults, crypto: crypto))
         #if !APP_STORE
         self.softwareUpdate = Self.makeSoftwareUpdate(session: stores.network)
         #endif
         let api           = VaultPassAPIClientImpl(session: stores.network ?? .shared, scratch: stores.scratch)
-        let crypto        = VaultPassCryptoServiceImpl()
         let keychain      = stores.keychain
         let biometricKeychain = stores.biometricKeychain
         let forwarderTokens = ForwarderTokenStoreImpl(keychain: keychain)
@@ -554,6 +555,7 @@ final class AppContainer: ObservableObject {
         Task { [apiClient] in
             await apiClient.setSessionExpiredHandler { [weak model] in model?.onSessionRevoked?() }
         }
+        model.bindHistory(settingsSyncViewModel.history)
         model.aliasSettingsSubscription = settingsSyncViewModel.$settings.dropFirst().sink { [weak model] _ in
             model?.objectWillChange.send()
         }

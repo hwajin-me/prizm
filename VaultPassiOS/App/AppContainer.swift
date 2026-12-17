@@ -102,11 +102,11 @@ final class AppContainer: ObservableObject {
         let stores = Self.makeStores(isolated: isolated)
         isIsolated = isolated
 
-        settingsSyncViewModel = SettingsSyncViewModel(
-            repository: SettingsSyncRepositoryImpl(store: stores.settings, defaults: stores.defaults))
-
         let api = VaultPassAPIClientImpl(session: stores.network ?? .shared, scratch: stores.scratch)
         let crypto = VaultPassCryptoServiceImpl()
+        let settings = SettingsSyncRepositoryImpl(store: stores.settings, defaults: stores.defaults)
+        settingsSyncViewModel = SettingsSyncViewModel(repository: settings,
+            history: CloudHistoryRepository(store: stores.settings, defaults: stores.defaults, crypto: crypto))
         let keychain = stores.keychain
         let keyCache = VaultKeyCache()
         let orgKeys = OrgKeyCache()
@@ -346,6 +346,7 @@ extension AppContainer: RootViewModelDependencies {
         Task { [apiClient] in
             await apiClient.setSessionExpiredHandler { [weak model] in model?.onSessionRevoked?() }
         }
+        model.bindHistory(settingsSyncViewModel.history)
         model.aliasSettingsSubscription = settingsSyncViewModel.$settings.dropFirst().sink { [weak model] _ in
             model?.objectWillChange.send()
         }

@@ -6,8 +6,11 @@ struct SearchScreen: View {
     @Environment(VaultCoordinator.self) private var coordinator
     @State private var query = ""
 
-    private var isEmptyQuery: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
-    private var isLoaded: Bool { vault.isGlobalSearch && vault.searchQuery == query }
+    private var isEmptyQuery: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var isLoaded: Bool {
+        vault.isGlobalSearch && vault.searchQuery == query &&
+            vault.finishedSearchGeneration == vault.searchGeneration && vault.listTask == nil
+    }
 
     var body: some View {
         List {
@@ -19,7 +22,7 @@ struct SearchScreen: View {
                                 Label(term, systemImage: "clock.arrow.circlepath").lineLimit(2)
                             }
                             .swipeActions {
-                                Button("Delete", role: .destructive) { vault.searchHistory.removeAll { $0 == term } }
+                                Button("Delete", role: .destructive) { vault.removeSearch(term) }
                             }
                         }
                     }
@@ -30,7 +33,7 @@ struct SearchScreen: View {
                         ForEach(viewed) { item in
                             ItemLink(vault: vault, item: item)
                                 .swipeActions {
-                                    Button("Remove", role: .destructive) { vault.viewedIDs.removeAll { $0 == item.id } }
+                                    Button("Remove", role: .destructive) { vault.removeViewed(item.id) }
                                 }
                         }
                     }
@@ -40,7 +43,25 @@ struct SearchScreen: View {
                 Section {
                     ForEach(SearchOperators.helpLines, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
                 } header: { Text("Search Tips") }
-            } else if isLoaded {
+            } else if !isLoaded {
+                ProgressView("Searching…")
+            } else {
+                if vault.list.sections.isEmpty {
+                    Section {
+                        if vault.list.items.isEmpty {
+                            Label("No Results", systemImage: "magnifyingglass")
+                                .font(.headline)
+                            Text("Try a different name, username, or website.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Label("No Matching Items", systemImage: "line.3.horizontal.decrease")
+                                .font(.headline)
+                            Text("The filter “\(vault.listOptions.filter.title)” hides all results.")
+                                .foregroundStyle(.secondary)
+                            ClearFilterButton()
+                        }
+                    }
+                }
                 ForEach(vault.list.sections) { section in
                     Section(section.letter) { ForEach(section.rows) { row in
                         NavigationLink(value: VaultRoute.item(row.id)) { ItemRow(row: row, loader: coordinator.container.faviconLoader) }
@@ -52,7 +73,6 @@ struct SearchScreen: View {
             }
         }
         .listStyle(.insetGrouped)
-        .overlay { if !isEmptyQuery, isLoaded, vault.list.items.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("Search")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
         .onSubmit(of: .search) { vault.rememberSearch() }
