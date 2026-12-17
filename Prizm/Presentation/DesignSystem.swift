@@ -40,6 +40,8 @@ enum Typography {
 
     /// Secondary subtitle in the list pane (username, last 4 digits, etc.).
     static var listSubtitle: Font { InterfaceAppearance.font(.subheadline, points: 11) }
+    /// The letter that starts each alphabetical group of the item list.
+    static var listSectionLetter: Font { listSubtitle.bold() }
 
     /// Status banner text (e.g. "This item is in Trash.") — slightly larger than utility/caption.
     static var bannerText: Font { InterfaceAppearance.font(.callout, points: 12) }
@@ -99,6 +101,8 @@ enum Spacing {
     static var pageTop: CGFloat { InterfaceAppearance.points(20) }
     /// Bottom padding below the item title before the first section card.
     static var pageHeaderBottom: CGFloat { InterfaceAppearance.points(8) }
+    /// Height of the fade at the top of the item list, where rows scroll under the toolbar.
+    static var listTopFade: CGFloat { InterfaceAppearance.points(20) }
     /// Vertical padding above a section card (between cards or from the top).
     static var cardTop: CGFloat { InterfaceAppearance.points(8) }
     /// Vertical padding below a section card. Equal to `cardTop`, so two cards read as one page
@@ -209,6 +213,9 @@ nonisolated enum SecretDisplay {
 
 /// Dimensions shared by native form accessories; controls otherwise size to system metrics.
 enum ControlMetrics {
+    /// Width kept clear of the item list's top fade so the overlay scroller stays fully visible.
+    /// Not scaled: the system draws the scroller at a fixed size.
+    static let overlayScrollerWidth: CGFloat = 16
     /// Main window minimum: sidebar, list and a readable detail pane side by side.
     static var mainWindowMinWidth: CGFloat { InterfaceAppearance.points(900) }
     static var mainWindowMinHeight: CGFloat { InterfaceAppearance.points(560) }

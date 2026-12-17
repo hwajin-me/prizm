@@ -457,7 +457,7 @@ struct VaultBrowserView: View {
                             .disabled(sendRefusal != nil)
                             .vaultMutationControl()
                     }
-                    .sharedBackgroundVisibility(.hidden)
+                    .sharedBackgroundVisibility(.visible)
                 }
                 // The Verification Codes list shows name, code, countdown, and COPY on one line,
                 // so it needs a wider column than the regular item list.

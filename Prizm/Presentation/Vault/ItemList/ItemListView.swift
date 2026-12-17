@@ -168,7 +168,7 @@ struct ItemListView: View {
                 .modifier(VaultActionHover())
                 .help("Sort and Filter")
             }
-            .sharedBackgroundVisibility(.hidden)
+            .sharedBackgroundVisibility(.visible)
         }
         .alert(pendingTrash.count == 1 ? "Move to Trash?" : "Move \(pendingTrash.count) Items to Trash?",
                isPresented: Binding(get: { !pendingTrash.isEmpty }, set: { if !$0 { pendingTrash = [] } })) {
@@ -188,6 +188,14 @@ struct ItemListView: View {
             // Sorted, filtered and grouped by the view model; this only lays the rows out.
             ForEach(sections) { section in
                 Section {
+                    // Scroll the letter with its rows so a pinned material never covers them.
+                    Text(section.letter)
+                        .font(Typography.listSectionLetter)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Section \(section.letter)")
+                        .accessibilityAddTraits(.isHeader)
+                        .selectionDisabled()
+                        .listRowSeparator(.hidden)
                     ForEach(section.rows) { row in
                         ItemRowView(row: row, faviconLoader: faviconLoader, searchQuery: searchQuery)
                             .tag(row.id)
@@ -201,19 +209,27 @@ struct ItemListView: View {
                             .listRowSeparator(.hidden)
                             .accessibilityIdentifier(AccessibilityID.ItemList.row(row.id))
                     }
-                } header: {
-                    Text(section.letter)
-                        .accessibilityLabel("Section \(section.letter)")
-                        .accessibilityAddTraits(.isHeader)
                 }
                 .listSectionSeparator(.hidden)
             }
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
-        .contentMargins(.top, Spacing.small, for: .scrollContent)
+        .contentMargins(.top, Spacing.listTopFade, for: .scrollContent)
+        .contentMargins(.top, Spacing.none, for: .scrollIndicators)
         .environment(\.defaultMinListRowHeight, ControlMetrics.listRowMinHeight)
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .mask {
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Spacing.listTopFade)
+                    Color.black
+                }
+                // Keep the native trailing scroller visible through the fade.
+                Color.black.frame(width: ControlMetrics.overlayScrollerWidth)
+            }
+        }
         .focused(focus)
         .contextMenu(forSelectionType: String.self) { ids in
             contextMenu(for: ids)
