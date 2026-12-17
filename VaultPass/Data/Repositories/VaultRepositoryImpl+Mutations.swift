@@ -406,6 +406,7 @@ extension VaultRepositoryImpl {
     func moveItemsToFolder(itemIds: [String], folderId: String?) async throws {
         let generation = sessionGeneration
         try await accessState?.requireWritable()
+        guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         try await apiClient.moveCiphersToFolder(ids: itemIds, folderId: folderId)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         let moved = Set(itemIds)

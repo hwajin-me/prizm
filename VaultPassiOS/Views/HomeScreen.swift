@@ -332,7 +332,7 @@ struct AccountMenu: View {
         Menu {
             if let active = accounts.active { Section(active.emailAndServer) {} }
             ForEach(accounts.others) { other in
-                Button { accounts.onSwitch(other.id) } label: { Text(other.displayName); Text(other.serverHost) }
+                Button { accounts.onSwitch(other.id) } label: { Text(other.displayName); Text(other.serverDisplayName) }
                     .accessibilityLabel(other.switchActionLabel)
             }
             Button("Add Account…", systemImage: "person.badge.plus") { accounts.onAdd() }

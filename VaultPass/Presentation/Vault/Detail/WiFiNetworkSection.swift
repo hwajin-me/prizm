@@ -19,7 +19,7 @@ struct WiFiNetworkSection: View {
     @Environment(\.secretGate) private var gate
 
     var body: some View {
-        NativeDetailSection("Wi-Fi") {
+        ItemDetailSection("Wi-Fi") {
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 Text("Scan with a phone camera to join “\(network.ssid)”.")
                     .font(Typography.fieldLabel)

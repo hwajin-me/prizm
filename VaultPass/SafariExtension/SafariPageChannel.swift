@@ -192,6 +192,7 @@ nonisolated final class SafariReplyGate: Sendable {
 
     private struct State {
         var expected: [String: Int] = [:]
+        var order: [String] = []
         var windowStart: ContinuousClock.Instant?
         var count = 0
     }
@@ -204,13 +205,22 @@ nonisolated final class SafariReplyGate: Sendable {
     func expect(_ id: String, allowance: Int = SafariReplyGate.allowance) {
         state.withLock { state in
             // Requests end by reply, timeout or navigation; the cap only guards against a leak.
-            if state.expected.count >= 256 { state.expected.removeAll() }
+            if state.expected[id] == nil {
+                if state.expected.count >= 256 {
+                    let oldest = state.order.removeFirst()
+                    state.expected.removeValue(forKey: oldest)
+                }
+                state.order.append(id)
+            }
             state.expected[id] = allowance
         }
     }
 
     func forget(_ id: String) {
-        _ = state.withLock { $0.expected.removeValue(forKey: id) }
+        state.withLock { state in
+            state.expected.removeValue(forKey: id)
+            state.order.removeAll { $0 == id }
+        }
     }
 
     func admit(_ id: String, now: ContinuousClock.Instant = .now) -> Bool {

@@ -121,6 +121,7 @@ extension VaultBrowserViewModel {
         guard allowMutation() else { return }
         do {
             try await deleteUseCase.execute(id: id)
+            vaultContentRevision &+= 1
             logger.info("Item soft-deleted: \(id, privacy: .public)")
             offerTrashUndo([id])
             if itemSelection?.id == id {
@@ -148,6 +149,7 @@ extension VaultBrowserViewModel {
         guard allowMutation() else { return }
         do {
             try await restoreUseCase.execute(id: id)
+            vaultContentRevision &+= 1
             logger.info("Item restored: \(id, privacy: .public)")
             if itemSelection?.id == id { itemSelection = nil }
             refreshItems()
@@ -167,6 +169,7 @@ extension VaultBrowserViewModel {
         guard allowMutation() else { return }
         do {
             try await permanentDeleteUseCase.execute(id: id)
+            vaultContentRevision &+= 1
             logger.info("Item permanently deleted: \(id, privacy: .public)")
             if itemSelection?.id == id { itemSelection = nil }
             refreshItems()

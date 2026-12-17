@@ -33,6 +33,7 @@ struct ItemDetailScreen: View {
             openRequestedEditor()
         }
         .onDisappear {
+            returnFiles()
             isOnScreen = false
             // Leaving the item ends its master password verification.
             if vault.itemSelection?.id == itemID { vault.itemSelection = nil }

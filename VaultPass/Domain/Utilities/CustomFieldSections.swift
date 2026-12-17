@@ -121,7 +121,7 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
     static func urlValues(in fields: [CustomField]) -> [String] {
         // Most items have no metadata; skip building a draft for every list row.
         guard storageIndex(in: fields) != nil else { return [] }
-        return CustomFieldSectionDraft(fields.map(DraftCustomField.init)).entries
+        return CustomFieldSectionDraft(fields.enumerated().map { DraftCustomField($0.element, sourceIndex: $0.offset) }).entries
             .filter { $0.field.kind == .url && $0.field.type == .text }.compactMap(\.field.value)
     }
 
@@ -139,6 +139,7 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
         var names: [String] = []
         /// For each field position, the index into `names` of its section, or nil (ungrouped).
         var member: [Int?] = []
+        var usedFallback = false
         var storage: Int?
         /// Why the stored value could not be read; every field is then ungrouped.
         var problem: ReadProblem?
@@ -149,9 +150,31 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
         }
     }
 
-    static func layout(_ fields: [CustomField]) -> Layout {
+    /// Imported 1Password paths retain their original storage names for round trips.
+    static func displayLabel(_ name: String) -> String {
+        guard let separator = name.range(of: " · ", options: .backwards) else { return name }
+        return String(name[separator.upperBound...])
+    }
+
+    static func layout(_ fields: [CustomField], displayFallback: Bool = true) -> Layout {
         var layout = Layout(member: Array(repeating: nil, count: fields.count))
-        guard let storage = storageIndex(in: fields) else { return layout }
+        guard let storage = storageIndex(in: fields) else {
+            guard displayFallback else { return layout }
+            layout.usedFallback = true
+            let prefixes = fields.compactMap { field -> String? in
+                guard let separator = field.name.range(of: " · ", options: .backwards) else { return nil }
+                return String(field.name[..<separator.lowerBound])
+            }
+            let counts = Dictionary(grouping: prefixes, by: { $0 }).mapValues(\.count)
+            for (index, field) in fields.enumerated() {
+                guard let separator = field.name.range(of: " · ", options: .backwards) else { continue }
+                let section = String(field.name[..<separator.lowerBound])
+                guard !section.isEmpty, counts[section, default: 0] >= 2 else { continue }
+                if !layout.names.contains(section) { layout.names.append(section) }
+                layout.member[index] = layout.names.firstIndex(of: section)
+            }
+            return layout
+        }
         layout.storage = storage
         let sections: CustomFieldSections
         do throws(ReadProblem) {
@@ -205,12 +228,13 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
     private(set) var sections: [String]
     private(set) var entries: [Entry]
     let problem: CustomFieldSections.ReadProblem?
-    private var storage: Int? { entries.firstIndex(where: \.isStorage) }
+    private var usedFallback = false
+        var storage: Int? { entries.firstIndex(where: \.isStorage) }
     /// The user changed sections; only then is an unreadable stored value replaced.
     private var sectionsEdited = false
 
     init(_ fields: [DraftCustomField]) {
-        let layout = CustomFieldSections.layout(fields.map(\.customField))
+        let layout = CustomFieldSections.layout(fields.map(\.customField), displayFallback: false)
         sections = layout.names
         entries = fields.enumerated().map {
             Entry(field: $0.element, section: layout.member[$0.offset], isStorage: $0.offset == layout.storage)

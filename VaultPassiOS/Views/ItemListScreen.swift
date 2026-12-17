@@ -31,7 +31,6 @@ struct ItemListScreen: View {
     @State private var selected: Set<String> = []
     @State private var mergePresented = false
 
-    private var isLoaded: Bool { vault.list.pane == selection && !vault.isGlobalSearch }
     private var isTrash: Bool { selection == .trash }
 
     private var title: String {
@@ -56,7 +55,9 @@ struct ItemListScreen: View {
             .environment(\.editMode, $editMode)
             .onAppear(perform: activate)
             .onChange(of: selection) { stopSelecting(); activate() }
-            .onChange(of: selected.isEmpty ? [] : vault.list.items.map(\.id)) { _, ids in selected.formIntersection(ids) }
+            .onReceive(vault.$list) { snapshot in
+                if !snapshot.isPartial && !selected.isEmpty { selected = selected.filter { snapshot.indexByID[$0] != nil } }
+            }
     }
 
     /// The view model holds one list at a time; the screen that is showing claims it.
@@ -68,9 +69,12 @@ struct ItemListScreen: View {
     }
 
     @ViewBuilder private var content: some View {
-        if !isLoaded {
-            ProgressView("Loading Items…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if selection == .verificationCodes {
+        if vault.list.pane != selection {
+            Group {
+                if vault.isListLoadingDelayed { ProgressView("Loading Items…") }
+                else { Color.clear }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if vault.list.pane == .verificationCodes {
             CodesList(vault: vault, codes: coordinator.container.makeTOTPCodesViewModel)
         } else if vault.list.items.isEmpty {
             empty
@@ -83,6 +87,8 @@ struct ItemListScreen: View {
                     Section {
                         ForEach(section.rows) { row in
                             NavigationLink(value: VaultRoute.item(row.id)) { ItemRow(row: row, loader: coordinator.container.faviconLoader) }
+                                .listRowInsets(EdgeInsets(top: Spacing.cardTop, leading: Spacing.pageMargin,
+                                                          bottom: Spacing.cardBottom, trailing: Spacing.pageMargin))
                                 .modifier(ItemRowActions(vault: vault, row: row))
                                 .tag(row.id)
                         }
@@ -90,6 +96,7 @@ struct ItemListScreen: View {
                 }
             }
             .listStyle(.plain)
+            .disabled(vault.list.pane != selection || vault.isGlobalSearch)
             .refreshable { await vault.syncNow() }
         }
     }
@@ -222,7 +229,7 @@ struct ItemRow: View {
             VaultItemIcon(row: row, faviconLoader: loader, size: MobileMetrics.listIcon)
                 .clipShape(.rect(cornerRadius: MobileMetrics.listIcon / 4, style: .continuous))
             VStack(alignment: .leading, spacing: MobileMetrics.labelGap) {
-                Text(row.name.isEmpty ? "Untitled" : row.name).lineLimit(1)
+                Text(row.name.isEmpty ? "Untitled" : row.name).font(Typography.listTitle).lineLimit(1)
                 if let detail = row.matchSummary ?? row.subtitle, !detail.isEmpty {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }

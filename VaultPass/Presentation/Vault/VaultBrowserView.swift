@@ -102,9 +102,11 @@ struct VaultBrowserView: View {
             }
         } else if viewModel.list.pane == nil {
             // Nothing loaded yet; "No Items" would be wrong, and a blank pane looks broken.
-            ProgressView("Loading Items…")
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if viewModel.isListLoadingDelayed { ProgressView("Loading Items…").controlSize(.small) }
+                else { Color.clear }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if viewModel.list.pane == .trash {
             TrashView(
                 items:             viewModel.displayedItems,

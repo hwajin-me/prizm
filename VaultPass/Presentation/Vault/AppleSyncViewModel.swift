@@ -65,6 +65,7 @@ final class AppleSyncViewModel: ObservableObject {
     private var afterVerification: Pending?
     private var repromptVerified = false
     private var persistedWaiting = false
+    private var runToken = UUID()
     private var operation: Task<Void, Never>?
     private var attemptID = UUID()
     /// The account this run belongs to, captured when it starts; nil between runs.
@@ -743,6 +744,7 @@ final class AppleSyncViewModel: ObservableObject {
     }
 
     private func stopRun() {
+        runToken = UUID()
         operation?.cancel()
         operation = nil
         busy = false
@@ -788,10 +790,17 @@ final class AppleSyncViewModel: ObservableObject {
     // MARK: Plumbing
 
     private func run(_ body: @escaping @MainActor () async throws -> Void) {
+        let token = UUID()
+        runToken = token
+        operation?.cancel()
         busy = true
         errorMessage = nil
         operation = Task {
-            do { try await body() } catch { show(error) }
+            do { try await body() } catch {
+                guard runToken == token, !Task.isCancelled else { return }
+                show(error)
+            }
+            guard runToken == token else { return }
             busy = false
         }
     }

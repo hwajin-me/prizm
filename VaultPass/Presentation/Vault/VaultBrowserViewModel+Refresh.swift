@@ -21,7 +21,12 @@ extension VaultBrowserViewModel {
     /// Called by the lock path before releasing the unlocked browser.
     func clear() {
         // Rows hold decrypted items; nothing outlives a lock.
+        editSheetOpen = false
         rowCache.removeAll()
+        paneCache.reset()
+        loadingIndicatorTask?.cancel()
+        loadingIndicatorTask = nil
+        isListLoadingDelayed = false
         cancelSync()
         verifiedItemID = nil
         cancelVerification()
@@ -68,6 +73,7 @@ extension VaultBrowserViewModel {
     }
 
     func refreshItems(debounce: Bool = false) {
+        let contentRevision = vaultContentRevision
         searchTask?.cancel()
         searchGeneration += 1
         let generation = searchGeneration
@@ -87,6 +93,20 @@ extension VaultBrowserViewModel {
         // Global results always use the regular list, also when started from Trash or Codes.
         let pane: SidebarSelection = isGlobalSearch ? .allItems : sidebarSelection
         let isRanked = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        // Keep the current source build alive until search supplies its replacement.
+        paneCache.configure(collections: collections, organizations: organizations, revision: FieldIntegrations.revision)
+        if listSource.pane != pane, !isGlobalSearch && !isRanked,
+           let cached = paneCache.snapshot(for: pane, options: pane == .verificationCodes ? ItemListOptions() : listOptions, revision: vaultContentRevision) {
+            list = cached
+        }
+        loadingIndicatorTask?.cancel()
+        isListLoadingDelayed = false
+        loadingIndicatorTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, generation == self.searchGeneration, self.list.pane != pane else { return }
+            self.isListLoadingDelayed = true
+        }
+
         searchTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -105,7 +125,9 @@ extension VaultBrowserViewModel {
                 let itemsChanged = await Self.itemsDiffer(listSource.items, results.items)
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 finishedSearchGeneration = generation
-                if itemsChanged || listSource.matches != results.matches || listSource.isRanked != isRanked
+                let revisionChanged = listSourceRevision != contentRevision
+                listSourceRevision = contentRevision
+                if revisionChanged || itemsChanged || listSource.matches != results.matches || listSource.isRanked != isRanked
                     || listSource.pane != pane {
                     listSource = ItemListInput.Source(items: results.items, matches: results.matches,
                                                       isRanked: isRanked, pane: pane)
@@ -121,6 +143,7 @@ extension VaultBrowserViewModel {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 logger.error("Failed to load vault items: \(error.localizedDescription, privacy: .public)")
                 finishedSearchGeneration = generation
+                listSourceRevision = contentRevision
                 listSource = ItemListInput.Source(isRanked: isRanked, pane: pane)
                 rebuildListSections()
             }
@@ -178,6 +201,9 @@ extension VaultBrowserViewModel {
     /// Saves, deletes and syncs call this in bursts; one refresh runs at a time and loads once
     /// more afterwards if asked meanwhile.
     func refreshCounts() {
+        // Mutation callers arrive here before the asynchronous metadata comparison finishes.
+        // Withdraw old panes immediately; only changed metadata advances the revision.
+        paneCache.removeAll()
         metadataRefreshPending = true
         guard metadataRefresh == nil else { return }
         let generation = lockGeneration

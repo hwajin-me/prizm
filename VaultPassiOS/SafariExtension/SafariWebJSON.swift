@@ -34,6 +34,7 @@ nonisolated enum SafariJSON: Equatable, Sendable {
         switch value {
         case is NSNull: self = .null
         case let number as NSNumber:
+            guard number.doubleValue.isFinite, abs(number.doubleValue) <= 9_007_199_254_740_991 else { return nil }
             self = CFGetTypeID(number) == CFBooleanGetTypeID() ? .bool(number.boolValue) : .number(number.doubleValue)
         case let text as String:
             budget.characters -= text.utf16.count

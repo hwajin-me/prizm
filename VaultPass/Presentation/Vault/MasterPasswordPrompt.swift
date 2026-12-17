@@ -15,21 +15,28 @@ struct MasterPasswordPrompt: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+        VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
             Label(text ?? "\(count) selected \(count == 1 ? "item asks" : "items ask") for your master password before it is shared.",
                   systemImage: "lock")
                 .font(Typography.fieldLabel)
-            HStack {
-                SecureField("Master password", text: $password)
-                    .focused($focused)
-                    .onSubmit(submit)
-                    .disabled(busy)
-                    .frame(maxWidth: Spacing.pickerWidth)
-                Button(actionTitle, action: submit).disabled(busy || password.isEmpty)
+            SecureField("Master password", text: $password)
+                .focused($focused)
+                .onSubmit(submit)
+                .disabled(busy)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Master password")
+            HStack(spacing: Spacing.rowHorizontal) {
+                Button(actionTitle, action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || password.isEmpty)
                 Button("Cancel") { password = ""; cancel() }
+                    .buttonStyle(.bordered)
             }
             if let error { InlineNotice(message: error, isError: true) }
         }
+        .controlSize(.large)
+        .padding(Spacing.pageMargin)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Spacing.authCardCornerRadius))
         .onAppear { focused = true }
         .onDisappear { password = "" }
     }

@@ -249,7 +249,29 @@ final class SecurityCheckViewModel: ObservableObject {
         let items = try await dependencies.items()
         let collections = try await dependencies.collections()
         try Task.checkCancellation()
-        return try SecurityCheckAnalyzer.analyze(items, collections: collections, now: now)
+        let report = try SecurityCheckAnalyzer.analyze(items, collections: collections, now: now)
+        let names = Dictionary(items.map { ($0.id, Self.displayName(for: $0)) }, uniquingKeysWith: { first, _ in first })
+        return SecurityReport(issues: report.issues,
+                              items: report.items.mapValues { item in
+                                  SecurityItemSummary(id: item.id, name: names[item.id] ?? "Untitled",
+                                                      type: item.type, revisionDate: item.revisionDate)
+                              }, passwordCount: report.passwordCount, generatedAt: report.generatedAt)
+    }
+
+    /// Only non-secret display metadata is retained with findings.
+    nonisolated static func displayName(for item: VaultItem) -> String {
+        let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        if case .login(let login) = item.content {
+            let username = login.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !username.isEmpty { return username }
+            for entry in login.uris {
+                let uri = entry.uri.trimmingCharacters(in: .whitespacesAndNewlines)
+                let url = URL(string: uri.contains("://") ? uri : "https://" + uri)
+                if let host = url?.host, !host.isEmpty { return host }
+            }
+        }
+        return "Untitled"
     }
 
     // MARK: Breach check

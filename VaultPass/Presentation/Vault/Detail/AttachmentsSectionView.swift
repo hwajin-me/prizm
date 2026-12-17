@@ -36,14 +36,22 @@ struct AttachmentsSectionView: View {
     /// When nil (e.g. in task-5 callers before ViewModels are wired), row actions no-op.
     var makeRowViewModel: ((Attachment) -> AttachmentRowViewModel)? = nil
 
-    private var visibleAttachments: [Attachment] { attachments.filter { !$0.isItemIcon } }
+    var metadataIcon: ItemMetadata.Icon? = nil
+    var isEditing = false
+
+    static func visibleAttachments(_ attachments: [Attachment], isEditing: Bool, metadataIcon: ItemMetadata.Icon? = nil) -> [Attachment] {
+        guard !isEditing else { return attachments }
+        return attachments.filter { !ItemIconAttachment.isUsedAsIcon($0, metadata: metadataIcon, attachments: attachments) }
+    }
+
+    private var visibleAttachments: [Attachment] { Self.visibleAttachments(attachments, isEditing: isEditing, metadataIcon: metadataIcon) }
 
     @State private var isDragTargeted = false
     /// Why some dropped files were not added; nil when the last drop was read in full.
     @State private var dropProblem: String?
 
     var body: some View {
-        NativeDetailSection("Attachments") {
+        ItemDetailSection("Attachments") {
             Group {
                 // No "No attachments" row: the Add button alone says it.
                 attachmentRows
@@ -69,6 +77,11 @@ struct AttachmentsSectionView: View {
                 AttachmentRowViewWithViewModel(attachment: attachment, factory: factory)
             } else {
                 AttachmentRowView(attachment: attachment)
+            }
+            if isEditing && ItemIconAttachment.isUsedAsIcon(attachment, metadata: metadataIcon, attachments: attachments) {
+                Text("Used as icon")
+                    .font(Typography.utility)
+                    .foregroundStyle(.secondary)
             }
         }
     }

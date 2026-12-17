@@ -88,7 +88,7 @@ final class SafariSaveLoginViewModel: Identifiable {
             guard await isCurrent() else {
                 // Locked or switched accounts meanwhile: nothing may be saved into another session.
                 error = "VaultPass locked or changed accounts. Nothing was saved."
-                return discard()
+                return finish()
             }
             guard await isWritable() else { throw VaultAccessError.readOnly }
             if needsMasterPassword {

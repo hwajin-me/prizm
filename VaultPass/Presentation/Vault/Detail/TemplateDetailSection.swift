@@ -10,7 +10,7 @@ struct TemplateDetailSection: View {
 
     var body: some View {
         if !template.fields.isEmpty {
-        NativeDetailSection(template.titleHint.map { "\(template.title) · \($0)" } ?? template.title) {
+        ItemDetailSection(template.titleHint.map { "\(template.title) · \($0)" } ?? template.title) {
             if let expiry = DocumentExpiry.status(template: template, fields: fields) {
                 DocumentExpiryRow(expiry: expiry)
             }

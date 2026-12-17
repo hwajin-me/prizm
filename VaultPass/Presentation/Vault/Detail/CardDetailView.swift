@@ -15,7 +15,7 @@ struct CardDetailView: View {
     var body: some View {
         Group {
 
-                NativeDetailSection("Card Details") {
+                ItemDetailSection("Card Details") {
                     if let name = card.cardholderName {
                         FieldRowView(label: "Cardholder Name", value: name, itemId: item.id, onCopy: onCopy)
                     }
@@ -43,7 +43,7 @@ struct CardDetailView: View {
                 }
 
                 if let notes = card.notes, !notes.isEmpty {
-                    NativeDetailSection("Notes") {
+                    ItemDetailSection("Notes") {
                         FieldRowView(label: "Notes", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }

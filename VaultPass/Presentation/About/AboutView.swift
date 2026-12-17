@@ -13,106 +13,46 @@ struct AboutView: View {
     @State private var viewModel = AboutViewModel.forCurrentApp()
 
     var body: some View {
-        VStack(spacing: Spacing.none) {
-            // App icon + name + version
-            headerSection
-
-            Divider()
-                .padding(.vertical, Spacing.footerPadding)
-
-            // Tagline
-            Text(viewModel.tagline)
-                .font(Typography.screenBody)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, Spacing.authCardGap)
-
-            Spacer().frame(height: Spacing.pageMargin)
-
-            // GitHub link
-            Link(destination: viewModel.gitHubURL) {
-                Label("View on GitHub", systemImage: "arrow.up.right.square")
-                    .font(Typography.fieldLabel)
+        Form {
+            Section {
+                VStack(spacing: Spacing.headerGap) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: Spacing.unlockIconSize, height: Spacing.unlockIconSize)
+                        .accessibilityHidden(true)
+                    Text(viewModel.appName)
+                        .font(Typography.screenHeading)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(viewModel.tagline)
+                        .font(Typography.screenBody)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, Spacing.pageMargin)
+                LabeledContent("Version", value: viewModel.version)
             }
-            .accentLinkButton()
-
-            Spacer().frame(height: Spacing.authCardGap)
-
-            Link(destination: viewModel.privacyPolicyURL) {
-                Label("Privacy Policy", systemImage: "hand.raised")
-                    .font(Typography.fieldLabel)
+            Section("Resources") {
+                Link(destination: viewModel.gitHubURL) {
+                    Label("View on GitHub", systemImage: "arrow.up.right.square")
+                }
+                Link(destination: viewModel.privacyPolicyURL) {
+                    Label("Privacy Policy", systemImage: "hand.raised")
+                }
+                .accessibilityLabel("Privacy Policy")
             }
-            .accentLinkButton()
-            .accessibilityLabel("Privacy Policy")
-
-            Spacer().frame(height: Spacing.authCardGap)
-
-            // Built with
-            builtWithSection
-
-            Spacer().frame(height: Spacing.footerPadding)
-
-            // Acknowledgements
-            acknowledgementsSection
-
-            Spacer().frame(height: Spacing.authCardGap)
-        }
-        .frame(width: Spacing.authContentWidth)
-        .padding(.top, Spacing.authCardPadding)
-        .padding(.bottom, Spacing.authCardGap)
-    }
-
-    // MARK: - Sections
-
-    private var headerSection: some View {
-        VStack(spacing: Spacing.headerGap) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: Spacing.unlockIconSize, height: Spacing.unlockIconSize)
-
-            Text(viewModel.appName)
-                .font(Typography.screenHeading)
-
-            Text("Version \(viewModel.version)")
-                .font(Typography.fieldLabel)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var builtWithSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.readOnlyField) {
-            Text("Built with")
-                .font(Typography.utility.bold())
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Spacing.authCardGap)
-
-            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
-                Text("Swift 6.2 + SwiftUI")
+            Section {
+                LabeledContent("Built with", value: "Swift 6.2 + SwiftUI")
+            } footer: {
                 Text("Open source — all crypto is publicly auditable")
-                    .foregroundStyle(.secondary)
             }
-            .font(Typography.utility)
-            .padding(.horizontal, Spacing.authCardGap)
-        }
-    }
-
-    private var acknowledgementsSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.readOnlyField) {
-            Text("Acknowledgements")
-                .font(Typography.utility.bold())
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Spacing.authCardGap)
-
-            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+            Section("Acknowledgements") {
                 ForEach(viewModel.acknowledgements, id: \.self) { entry in
-                    Text(entry)
+                    Text(entry).font(Typography.fieldLabel)
                 }
             }
-            .font(Typography.utility)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, Spacing.authCardGap)
         }
+        .formStyle(.grouped)
+        .frame(width: Spacing.authWindowWidth, height: ControlMetrics.editorMinHeight)
     }
 }

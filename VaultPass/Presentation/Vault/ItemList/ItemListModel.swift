@@ -383,6 +383,7 @@ nonisolated struct ItemListInput: Sendable {
 /// items of one list with the rows of another.
 nonisolated struct ItemListSnapshot: Sendable {
     private(set) var source = ItemListInput.Source()
+    var isPartial = false
     private(set) var sections: [ItemListSection] = []
     /// Rows by ID, so menus, bulk actions and codes look rows up in O(1).
     private(set) var rowsByID: [String: ItemListRow] = [:]
@@ -716,5 +717,84 @@ nonisolated enum SignInProviders {
             }
         }
         return nil
+    }
+}
+
+/// Small, session-only pane cache. Its epoch prevents a cancelled build repopulating it after lock.
+nonisolated struct ItemListPaneCache {
+    private(set) var generation = 0
+    private var recency: [SidebarSelection] = []
+    private var entries: [SidebarSelection: (ItemListOptions, ItemListSnapshot, Int)] = [:]
+    private var collections: [OrgCollection] = []
+    private var organizations: [Organization] = []
+    private var configurationRevision = -1
+
+    mutating func configure(collections: [OrgCollection], organizations: [Organization], revision: Int) {
+        if self.collections != collections || self.organizations != organizations || configurationRevision != revision {
+            removeAll()
+            self.collections = collections
+            self.organizations = organizations
+            configurationRevision = revision
+        }
+    }
+
+    mutating func snapshot(for pane: SidebarSelection, options: ItemListOptions, revision: Int = 0) -> ItemListSnapshot? {
+        guard let entry = entries[pane], entry.0 == options, entry.2 == revision else { return nil }
+        recency.removeAll { $0 == pane }
+        recency.append(pane)
+        return entry.1
+    }
+
+    mutating func store(_ snapshot: ItemListSnapshot, options: ItemListOptions, generation: Int, revision: Int = 0) {
+        guard generation == self.generation, let pane = snapshot.pane else { return }
+        if entries.count >= 8, entries[pane] == nil, let oldest = recency.first {
+            entries.removeValue(forKey: oldest)
+            recency.removeFirst()
+        }
+        recency.removeAll { $0 == pane }
+        recency.append(pane)
+        entries[pane] = (options, snapshot, revision)
+    }
+
+    mutating func reset() {
+        removeAll()
+        collections.removeAll()
+        organizations.removeAll()
+        configurationRevision = -1
+    }
+
+    mutating func removeAll() {
+        generation &+= 1
+        entries.removeAll()
+        recency.removeAll()
+    }
+}
+
+nonisolated extension ItemListInput {
+    /// Repository name order and search ranking already put the first visible items first.
+    /// Date and reverse sorts need the complete set before choosing a prefix.
+    @concurrent func buildFirstBatch(cache: ItemListRowCache.Session) async -> ItemListSnapshot? {
+        guard !Task.isCancelled, let input = firstBatch() else { return nil }
+        var snapshot = ItemListSnapshot(input, cache: cache)
+        snapshot.isPartial = true
+        return Task.isCancelled ? nil : snapshot
+    }
+
+    func firstBatch(limit: Int = 80) -> ItemListInput? {
+        guard source.items.count > limit, source.isRanked || (options.sort == .name && !options.descending) else { return nil }
+        var batch = self
+        let kept = source.items.filter { options.filter.includes($0) }
+        if source.isRanked {
+            batch.source.items = Array(kept.prefix(limit))
+        } else {
+            let groups = Dictionary(grouping: kept) { ItemListBuilder.letter(for: $0.name) }
+            let letters = groups.keys.sorted { lhs, rhs in
+                if lhs == "#" { return false }
+                if rhs == "#" { return true }
+                return lhs < rhs
+            }
+            batch.source.items = Array(letters.lazy.flatMap { groups[$0] ?? [] }.prefix(limit))
+        }
+        return batch
     }
 }

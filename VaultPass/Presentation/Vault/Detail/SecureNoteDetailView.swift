@@ -18,8 +18,12 @@ struct SecureNoteDetailView: View {
                 if let template = item.template {
                     TemplateDetailSection(template: template, fields: secureNote.customFields, itemID: item.id, onCopy: onCopy)
                 }
+                if item.template != .router,
+                   let network = WiFiNetwork(customFields: secureNote.customFields, itemName: item.name, isSecureNote: true) {
+                    WiFiNetworkSection(network: network, itemID: item.id)
+                }
                 if let notes = secureNote.notes, !notes.isEmpty {
-                    NativeDetailSection("Note") {
+                    ItemDetailSection("Note") {
                         FieldRowView(label: "Note", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }

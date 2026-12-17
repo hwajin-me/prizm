@@ -106,16 +106,18 @@ struct LoginView: View {
                     LockErrorLine(message: viewModel.errorMessage, identifier: AccessibilityID.Login.errorMessage)
                 }
             }
-            .frame(width: Spacing.lockFieldWidth)
+            .frame(width: Spacing.authContentWidth)
             .disabled(viewModel.flowState == .loading)
 
             VStack(spacing: Spacing.pageHeaderBottom) {
                 // MARK: Sign In button — FR-007
                 Button(action: signIn) {
                     AuthPrimaryLabel(title: "Sign In", loading: viewModel.flowState == .loading)
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(LockPrimaryButtonStyle())
-                .frame(width: Spacing.lockFieldWidth)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(width: Spacing.authContentWidth)
                 .disabled(isSignInDisabled)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier(AccessibilityID.Login.signInButton)

@@ -21,6 +21,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private lazy var model = CredentialPickerModel(vault: vault)
     private var mode = Mode.password
     private var combinedRequest = false
+    private var requestToken = UUID()
     private var completing = false
     private var completed = false
     private var passkeyParameters: ASPasskeyCredentialRequestParameters?
@@ -43,6 +44,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func begin(_ mode: Mode, services: [String], record: String? = nil,
                        parameters: ASPasskeyCredentialRequestParameters? = nil, request: ASPasskeyCredentialRequest? = nil,
                        combined: Bool = false) {
+        requestToken = UUID()
+        completing = false
         self.mode = mode
         completed = false
         combinedRequest = combined
@@ -99,15 +102,19 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     private func finishCode(record: String?) async {
         guard !completing, !completed else { return }
+        let token = requestToken
         completing = true
-        defer { completing = false }
-        guard let code = await model.oneTimeCode(record: record, services: model.services) else {
+        defer { if token == requestToken { completing = false } }
+        let code = await model.oneTimeCode(record: record, services: model.services)
+        guard token == requestToken, !completed else { return }
+        guard let code else {
             if model.unlocked { model.error = "No usable one-time code for this login. Check its authenticator key in VaultPass." }
             return
         }
         guard !completed else { return }
         completed = true
         _ = await extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+        guard token == requestToken else { return }
         model.clear()
     }
 
@@ -147,7 +154,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func fill(_ item: VaultItem) {
+        let token = requestToken
         Task { @MainActor in
+            guard token == requestToken, !completed else { return }
             switch mode {
             case .oneTimeCode:
                 await finishCode(record: item.id)
@@ -156,7 +165,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             case .passkeyAssertion where model.matchesPasskey(item):
                 await finishPasskey(record: item.id)
             case .password, .passkeyAssertion:
-                guard let credential = await model.credential(record: item.id, services: model.services) else { return }
+                guard let credential = await model.credential(record: item.id, services: model.services),
+                      token == requestToken, !completed else { return }
                 // Read before finishing: completing the request locks this process's vault, and
                 // the app's session ID must be the one in force when the values were handed over.
                 #if os(macOS)
@@ -179,6 +189,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 #endif
             }
             // Only the item ID and the time are shared, for "recently used" ordering.
+            guard token == requestToken else { return }
             if completed { LoginUsage.record(itemID: item.id) }
         }
     }
@@ -212,8 +223,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// picker; requests without UI never reach this point (see the no-UI entry points).
     private func finishPasskey(record: String?) async {
         guard !completing, !completed else { return }
+        let token = requestToken
         completing = true
-        defer { completing = false }
+        defer { if token == requestToken { completing = false } }
         let identity = passkeyRequest?.credentialIdentity as? ASPasskeyCredentialIdentity
         guard let rp = passkeyParameters?.relyingPartyIdentifier ?? identity?.relyingPartyIdentifier,
               let hash = passkeyParameters?.clientDataHash ?? passkeyRequest?.clientDataHash else { return cancel(.failed) }
@@ -231,7 +243,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         do {
             let result = try await vault.passkey(record: record, rpId: rp, hash: hash, allowed: allowed,
                                                  registration: registration, userVerified: verified)
-            guard !completed else { return }
+            guard token == requestToken, !completed else { return }
             completed = true
             switch result {
             case .registration(let made):
@@ -242,8 +254,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     relyingParty: rp, signature: assertion.signature, clientDataHash: hash,
                     authenticatorData: assertion.authenticatorData, credentialID: id))
             }
+            guard token == requestToken else { return }
             model.clear()
         } catch {
+            guard token == requestToken, !completed else { return }
             logger.error("Passkey request failed: \(String(describing: type(of: error)), privacy: .public)")
             if error as? PasskeyError == .excludedCredential {
                 // WebAuthn §6.3.2 step 3: an excluded credential already lives here.
@@ -280,14 +294,21 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             host.removeFromParent()
         }
         let registering = mode == .passkeyRegistration
+        let token = requestToken
         let controller = PickerHost(rootView: CredentialPickerView(model: model, create: registering ? { [weak self] in
-            Task { @MainActor in await self?.finishPasskey(record: nil) }
+            Task { @MainActor in
+                guard let self, self.requestToken == token else { return }
+                await self.finishPasskey(record: nil)
+            }
         } : nil, fill: { [weak self] item in
-            self?.fill(item)
+            guard let self, self.requestToken == token else { return }
+            self.fill(item)
         }, unlocked: { [weak self] in
-            self?.completeAfterUnlock()
+            guard let self, self.requestToken == token else { return }
+            self.completeAfterUnlock()
         }, cancel: { [weak self] in
-            self?.cancel(.userCanceled)
+            guard let self, self.requestToken == token else { return }
+            self.cancel(.userCanceled)
         }))
         addChild(controller)
         controller.view.frame = view.bounds
@@ -306,8 +327,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func finish(_ credential: ASPasswordCredential) {
         guard !completed else { return }
         completed = true
+        let token = requestToken
         extensionContext.completeRequest(withSelectedCredential: credential) { [weak self] _ in
-            Task { @MainActor in self?.model.clear() }
+            Task { @MainActor in
+                guard let self, self.requestToken == token else { return }
+                self.model.clear()
+            }
         }
     }
 }

@@ -19,7 +19,7 @@ struct SSHKeyDetailView: View {
     var body: some View {
         Group {
 
-                NativeDetailSection("Key") {
+                ItemDetailSection("Key") {
                     // Public key — visible
                     if let publicKey = sshKey.publicKey {
                         FieldRowView(
@@ -57,7 +57,7 @@ struct SSHKeyDetailView: View {
                 }
 
                 if let notes = sshKey.notes, !notes.isEmpty {
-                    NativeDetailSection("Notes") {
+                    ItemDetailSection("Notes") {
                         FieldRowView(label: "Notes", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }

@@ -107,7 +107,6 @@ struct SecurityCheckView: View {
                 if case .failed(let message) = model.phase {
                     InlineNotice(message: message, isError: true)
                 }
-                breachPanel
             }
 
             if model.sections.isEmpty {
@@ -126,6 +125,39 @@ struct SecurityCheckView: View {
                 }
             }
 
+            if model.breachPhase != .unavailable {
+                Section {
+                    breachPanel
+                } footer: {
+                    Text("Optional: sends only five-character password hash prefixes to Have I Been Pwned. Passwords and full hashes stay on this device. Items requiring your master password are skipped.")
+                }
+            }
+
+            #if os(iOS)
+            Section("Recommendations") {
+                ForEach(SecurityIssueKind.allCases, id: \.self) { kind in
+                    let rows = visibleRows(model.sections.first(where: { $0.kind == kind })?.rows ?? [])
+                    NavigationLink {
+                        SecurityCategoryView(model: model, kind: kind, filterIDs: filterIDs, openItem: openItem)
+                    } label: {
+                        HStack(spacing: Spacing.itemRowGap) {
+                            Image(systemName: kind.symbol)
+                                .foregroundStyle(kind.isInformational ? Color.blue : Color.orange)
+                                .frame(width: ControlMetrics.iconRegular, height: ControlMetrics.iconRegular)
+                                .background(.quaternary, in: .rect(cornerRadius: Spacing.headerGap))
+                                .accessibilityHidden(true)
+                            Text(kind.title).font(Typography.listTitle)
+                            Spacer()
+                            Text(rows.count, format: .number)
+                                .font(Typography.listSubtitle.monospacedDigit())
+                                .padding(.horizontal, Spacing.badgeHorizontal)
+                                .padding(.vertical, Spacing.badgeVertical)
+                                .background(.quaternary, in: .capsule)
+                        }
+                    }
+                }
+            }
+            #else
             ForEach(model.sections) { section in
                 let rows = visibleRows(section.rows)
                 if !rows.isEmpty {
@@ -146,6 +178,8 @@ struct SecurityCheckView: View {
                 }
             }
 
+            #endif
+
             ignoredSection
 
             Section {
@@ -155,7 +189,11 @@ struct SecurityCheckView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #else
         .listStyle(.inset)
+        #endif
         .environment(\.defaultMinListRowHeight, ControlMetrics.listRowMinHeight)
         .accessibilityIdentifier(SecurityCheckID.list)
     }
@@ -170,19 +208,16 @@ struct SecurityCheckView: View {
 
     private var summaryView: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            Text("Security Check")
-                .font(Typography.sectionHeader.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
             if let summary = model.summary {
+                Image(systemName: summary.attentionCount == 0 ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                    .font(Typography.largeType)
+                    .foregroundStyle(summary.attentionCount == 0 ? Color.green : Color.orange)
+                    .accessibilityHidden(true)
                 Text(headline(summary))
-                    .font(Typography.fieldValue)
-                ForEach(model.sections) { section in
-                    Label(countLine(section), systemImage: section.kind.symbol)
-                        .font(Typography.fieldLabel)
-                        .foregroundStyle(section.kind.isInformational ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
-                }
+                    .font(Typography.sectionHeader.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
                 HStack(spacing: Spacing.headerGap) {
-                    Text("Checked \(summary.generatedAt.formatted(date: .omitted, time: .shortened))")
+                    Text("Last checked \(summary.generatedAt.formatted(date: .abbreviated, time: .shortened))")
                         .font(Typography.utility)
                         .foregroundStyle(.secondary)
                     if model.phase == .analyzing {
@@ -191,7 +226,7 @@ struct SecurityCheckView: View {
                     Spacer(minLength: Spacing.headerGap)
                     // Neutral glass: re-running is a secondary action, the findings are the content.
                     Button("Check Again") { model.refresh() }
-                        .modifier(FloatingActionStyle())
+                        .buttonStyle(.borderless)
                         .controlSize(.small)
                         .disabled(model.phase == .analyzing)
                 }
@@ -208,10 +243,6 @@ struct SecurityCheckView: View {
         case 1: "1 item needs attention."
         default: "\(summary.attentionCount) items need attention."
         }
-    }
-
-    private func countLine(_ section: SecurityCheckViewModel.Section) -> String {
-        "\(section.kind.title): \(section.rows.count)"
     }
 
     // MARK: - Breach check
@@ -270,16 +301,10 @@ struct SecurityCheckView: View {
 
     private func breachIntro(buttonTitle: String) -> some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            Label("Breached passwords", systemImage: SecurityIssueKind.breached.symbol)
-                .font(Typography.fieldLabelProminent)
-            Text("Optional. VaultPass sends the first 5 characters of each password’s SHA-1 hash to the Have I Been Pwned service (api.pwnedpasswords.com) and compares the answers on \(DeviceWording.thisDevice). Your passwords and full hashes never leave \(DeviceWording.thisDevice). Items that ask for your master password are skipped.")
-                .font(Typography.utility)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            // Neutral, not prominent: the breach check sends hash prefixes to an outside
-            // service, so the view must not nudge toward it.
-            Button(buttonTitle) { model.startBreachCheck() }
-                .modifier(FloatingActionStyle())
+            Button { model.startBreachCheck() } label: {
+                Label(buttonTitle, systemImage: SecurityIssueKind.breached.symbol)
+            }
+                .buttonStyle(.borderless)
                 .accessibilityLabel(buttonTitle == "Try Again" ? "Try the breach check again" : buttonTitle)
                 .accessibilityIdentifier(SecurityCheckID.breachButton)
         }
@@ -326,16 +351,7 @@ struct SecurityCheckView: View {
                     .lineLimit(2)
             }
             Spacer(minLength: Spacing.headerGap)
-            Menu {
-                rowActions(row)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Actions")
-            .accessibilityLabel("Actions for \(row.name)")
+
         }
         .padding(.vertical, Spacing.small)
         .contentShape(.rect)
@@ -408,3 +424,60 @@ private struct DeferredRow<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View { content() }
 }
+
+#if os(iOS)
+/// Observe the model inside the destination so ignoring and locking update an open category.
+private struct SecurityCategoryView: View {
+    @ObservedObject var model: SecurityCheckViewModel
+    let kind: SecurityIssueKind
+    let filterIDs: Set<String>?
+    let openItem: (String) -> Void
+
+    private var rows: [SecurityCheckViewModel.Row] {
+        (model.sections.first(where: { $0.kind == kind })?.rows ?? [])
+            .filter { filterIDs?.contains($0.itemID) ?? true }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(rows) { row in
+                    Button { openItem(row.itemID) } label: {
+                        HStack(spacing: Spacing.itemRowGap) {
+                            Image(systemName: row.type.sfSymbol)
+                                .frame(width: ControlMetrics.iconRegular, height: ControlMetrics.iconRegular)
+                                .foregroundStyle(.secondary)
+                                .background(.quaternary, in: .rect(cornerRadius: Spacing.headerGap))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
+                                Text(row.name).font(Typography.listTitle).lineLimit(1)
+                                Text(row.detail).font(Typography.listSubtitle).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityHint("Opens the item")
+                    .swipeActions {
+                        Button("Ignore", systemImage: "eye.slash") { model.ignore(row.issue) }.tint(.orange)
+                    }
+                    .contextMenu {
+                        Button("Open Item") { openItem(row.itemID) }
+                        Button("Ignore for Security Check") { model.ignore(row.issue) }
+                    }
+                }
+            } footer: { Text(kind.explanation) }
+        }
+        .overlay {
+            if rows.isEmpty {
+                ContentUnavailableView(model.phase == .locked ? "Vault Locked" : "No Findings",
+                                       systemImage: model.phase == .locked ? "lock" : "checkmark.shield")
+            }
+        }
+        .navigationTitle(kind.title)
+        .toolbar {
+            Button("Ignore All") { model.ignore(kind) }.disabled(rows.isEmpty)
+        }
+    }
+}
+#endif

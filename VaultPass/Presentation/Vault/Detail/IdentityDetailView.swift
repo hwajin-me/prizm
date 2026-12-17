@@ -52,7 +52,7 @@ struct IdentityDetailView: View {
                                           revision: item.revisionDate)
                 }
                 if hasPersonalInfo {
-                    NativeDetailSection("Name") {
+                    ItemDetailSection("Name") {
                         fieldRows([
                             ("Title",       identity.title),
                             ("First Name",  identity.firstName),
@@ -64,7 +64,7 @@ struct IdentityDetailView: View {
                 }
 
                 if hasIDNumbers {
-                    NativeDetailSection("Identification") {
+                    ItemDetailSection("Identification") {
                         fieldRows([
                             ("SSN",             identity.ssn),
                             ("Passport Number", identity.passportNumber),
@@ -74,7 +74,7 @@ struct IdentityDetailView: View {
                 }
 
                 if hasContact {
-                    NativeDetailSection("Contact") {
+                    ItemDetailSection("Contact") {
                         fieldRows([
                             ("Email",    identity.email),
                             ("Phone",    identity.phone),
@@ -84,7 +84,7 @@ struct IdentityDetailView: View {
                 }
 
                 if hasAddress {
-                    NativeDetailSection("Address") {
+                    ItemDetailSection("Address") {
                         FieldRowView(label: "Formatted Address", value: identity.formattedAddress, itemId: item.id, isMultiLine: true, url: mapsURL, onCopy: onCopy)
                         // Looked up only once this section is on screen (privacy note in AddressMapView).
                         AddressMapView(address: identity.postalAddress.mapsQuery(),
@@ -105,7 +105,7 @@ struct IdentityDetailView: View {
                 }
 
                 if let notes = identity.notes, !notes.isEmpty {
-                    NativeDetailSection("Notes") {
+                    ItemDetailSection("Notes") {
                         FieldRowView(label: "Notes", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }

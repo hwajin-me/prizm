@@ -10,6 +10,7 @@ struct SettingsScreen: View {
     @ObservedObject var settings: SettingsSyncViewModel
     @ObservedObject var vault: VaultBrowserViewModel
     @Environment(AccountSwitcherModel.self) private var accounts
+    @State private var editingAccount: AccountSummary?
     @State private var signingOut: AccountSummary?
 
     var body: some View {
@@ -29,8 +30,12 @@ struct SettingsScreen: View {
                     }
                     .swipeActions { Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") { signingOut = account }.tint(.red) }
                     .contextMenu {
+                        Button("Edit Names…", systemImage: "pencil") { editingAccount = account }
                         Button("Sign Out…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { signingOut = account }
                     }
+                }
+                ForEach(accounts.accounts) { account in
+                    Button("Edit Names for \(account.displayName)…") { editingAccount = account }
                 }
                 Button("Add Account…", systemImage: "person.badge.plus") { accounts.onAdd() }
             } header: { Text("Accounts") } footer: {
@@ -39,22 +44,23 @@ struct SettingsScreen: View {
             Section {
                 link("Security", "lock", .blue) { SecuritySettings(container: container, settings: settings) }
                 link("AutoFill", "keyboard", .green) { AutoFillSettings(settings: settings) }
+                link("Appearance", "paintbrush", .purple) { AppearanceSettings(settings: settings) }
+                link("Generator", "wand.and.stars", .indigo) { GeneratorSettingsPane() }
+                link("Custom Fields", "list.bullet.rectangle", .brown) { CustomFieldSettingsPane(viewModel: settings) }
+                link("Sync and iCloud", "arrow.triangle.2.circlepath.icloud", .teal) { SyncSettings(settings: settings, vault: vault) }
+            } header: { Text("Preferences") }
+            Section {
                 Label {
                     Text("Enable VaultPass in Settings → Apps → Safari → Extensions, then open VaultPass from Safari’s page menu.")
                         .font(.body)
                 } icon: { Image(systemName: "puzzlepiece.extension") }
-                Text("iOS does not let VaultPass check whether its Safari extension is enabled. In Settings, open Apps → Safari → Extensions → VaultPass and allow it on the websites you choose.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
                 Button("Open Settings", systemImage: "gear") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
                 }
-                link("Appearance", "paintbrush", .purple) { AppearanceSettings(settings: settings) }
-                link("Generator", "wand.and.stars", .indigo) { GeneratorSettingsPane() }
-                link("Custom Fields", "list.bullet.rectangle", .brown) { CustomFieldSettingsPane(viewModel: settings) }
-                link("Sync and iCloud", "arrow.triangle.2.circlepath.icloud", .teal) { SyncSettings(settings: settings, vault: vault) }
+            } header: { Text("Safari Extension") } footer: {
+                Text("iOS does not let VaultPass check whether its Safari extension is enabled. Allow VaultPass on the websites you choose in Safari’s extension settings.")
             }
             Section {
                 Button("Lock Now", systemImage: "lock") { accounts.onLock() }
@@ -62,9 +68,13 @@ struct SettingsScreen: View {
                     Button("Sign Out…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { signingOut = active }
                 }
             }
-            Section { AboutRows() }
+            Section("About") { AboutRows() }
         }
+        .formStyle(.grouped)
         .navigationTitle("Settings")
+        .sheet(item: $editingAccount) { account in
+            AccountNamesEditor(account: account, model: accounts)
+        }
         .modifier(SignOutConfirmation(account: $signingOut, signOut: accounts.onSignOut))
         .accountErrorAlert(accounts)
     }

@@ -4,9 +4,8 @@ import Foundation
 /// custom icon is set in the item's metadata. This lets icons travel with items shared
 /// from other Bitwarden clients, which cannot set VaultPass's icon field.
 ///
-/// The attachment stays an ordinary, visible attachment (with a "Used as icon" badge):
-/// the user named and uploaded it, so hiding it would make it impossible to download or
-/// delete. Only `vaultpass-icon.png`, which VaultPass uploads itself, is hidden (`isItemIcon`).
+/// Named icon attachments remain ordinary attachments for transport, search and editing.
+/// The detail attachment section hides the selected icon in display mode.
 nonisolated enum ItemIconAttachment {
     /// Preferred first when an item has several icon files.
     static let extensions = ["png", "webp", "svg", "jpg", "jpeg", "heic", "gif", "ico"]
@@ -41,7 +40,7 @@ nonisolated enum ItemIconAttachment {
 
     /// For the Attachments list badge.
     static func isUsedAsIcon(_ attachment: Attachment, metadata: ItemMetadata.Icon?, attachments: [Attachment]) -> Bool {
-        metadata == nil && candidate(in: attachments)?.id == attachment.id
+        icon(metadata: metadata, attachments: attachments) == .attachment(attachment.id)
     }
 
     /// Bitwarden's EncArrayBuffer adds a 49-byte header and up to 16 bytes of padding.

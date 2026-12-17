@@ -33,14 +33,22 @@ nonisolated struct WiFiNetwork: Equatable, Sendable {
 
     /// Custom fields named like an SSID and a Wi-Fi password ("SSID", "Wi-Fi Password",
     /// "WLAN key", …), on any item. Both must be present and non-empty.
-    init?(customFields fields: [CustomField]) {
+    init?(customFields fields: [CustomField], itemName: String? = nil, isSecureNote: Bool = false) {
         func value(_ matches: (String) -> Bool) -> String? {
             fields.first { field in
                 field.type != .linked && field.type != .boolean && matches(Self.normalized(field.name))
                     && !(field.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }?.value
         }
-        guard let ssid = value(Self.isSSIDName), let password = value(Self.isPasswordName) else { return nil }
+        let clearlyWiFi = fields.contains { Self.normalized($0.name) == "apple sync wifi" }
+        let wifiPassword = value { name in
+            Self.isPasswordName(name) && ["wifi", "wlan", "wpa", "psk"].contains(where: name.contains)
+        }
+        let fallback = (isSecureNote || clearlyWiFi) && wifiPassword != nil ? itemName : nil
+        let explicitSSID = value(Self.isSSIDName)
+        guard let ssid = explicitSSID ?? fallback, !ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              // A router item often also stores its admin password: the Wi-Fi one wins when both exist.
+              let password = explicitSSID == nil ? wifiPassword : (wifiPassword ?? value(Self.isPasswordName)) else { return nil }
         let hiddenValue = fields.first { Self.normalized($0.name).contains("hidden") }.flatMap(\.value)?.lowercased()
         self.init(ssid: ssid, password: password,
                   security: value { $0.contains("security") || $0.contains("encryption") } ?? "WPA2",

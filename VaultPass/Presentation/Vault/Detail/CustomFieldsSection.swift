@@ -75,8 +75,9 @@ struct CustomFieldsSection: View {
         let positions = shownPositions ?? Self.visibleIndices(fields)
         // Parsed once per redraw, not once per row.
         let entries = CustomFieldSectionDraft(fields.map(DraftCustomField.init)).entries
+        let layout = CustomFieldSections.layout(fields)
         ForEach(positions, id: \.self) { index in
-            customFieldRow(fields[index], draftField: entries[index].field)
+            customFieldRow(fields[index], draftField: entries[index].field, isSectionMember: layout.usedFallback && layout.member[index] != nil)
         }
     }
 
@@ -86,7 +87,8 @@ struct CustomFieldsSection: View {
     }
 
     @ViewBuilder
-    private func customFieldRow(_ field: CustomField, draftField: DraftCustomField) -> some View {
+    private func customFieldRow(_ field: CustomField, draftField: DraftCustomField, isSectionMember: Bool) -> some View {
+        let label = isSectionMember ? CustomFieldSections.displayLabel(field.name) : field.name
         let normalized = field.type == .text ? LegacyCustomFieldNormalizer.normalize(field.value ?? "") : LegacyCustomFieldNormalizer.Result(value: field.value ?? "", kind: nil)
         let kind = draftField.kind ?? normalized.kind ?? CustomFieldKind.fallback(field.type)
         let country = draftField.country ?? identityCountry
@@ -98,7 +100,7 @@ struct CustomFieldsSection: View {
         switch field.type {
         case .text:
             FieldRowView(
-                label:  field.name,
+                label:  label,
                 value:  kind.formatted(raw, country: country),
                 itemId: itemId,
                 isMultiLine: kind == .multiline || kind == .address,
@@ -108,7 +110,7 @@ struct CustomFieldsSection: View {
 
         case .hidden:
             FieldRowView(
-                label:    kind.cardBrand(raw).map { field.name + " (" + $0 + ")" } ?? field.name,
+                label:    kind.cardBrand(raw).map { label + " (" + $0 + ")" } ?? label,
                 value:    kind.formatted(raw, country: country),
                 itemId:   itemId,
                 isMasked: true,
@@ -119,8 +121,8 @@ struct CustomFieldsSection: View {
             // Read-only: a value with a symbol, not a control that does nothing when clicked.
             // Label above the value, as `FieldRowView` lays out every other row.
             HStack {
-                VStack(alignment: .leading, spacing: Spacing.compact) {
-                    Text(field.name)
+                VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) {
+                    Text(label)
                         .font(Typography.fieldLabel)
                         .secondaryText()
                     Label(field.value == "true" ? "Yes" : "No",
@@ -136,22 +138,22 @@ struct CustomFieldsSection: View {
             if let content, let linked = field.linkedId {
                 // FieldRowView applies the secret gate: a concealed target is masked, hidden
                 // by a "hide passwords" collection and locked behind re-prompt.
-                FieldRowView(label: field.name, value: LinkedFieldValue.value(linked, in: content), itemId: itemId,
+                FieldRowView(label: label, value: LinkedFieldValue.value(linked, in: content), itemId: itemId,
                              isMasked: LinkedFieldValue.isConcealed(linked), onCopy: onCopy)
                     .help("Linked to \(linked.displayName)")
                     .accessibilityHint("Linked to \(linked.displayName)")
             } else {
-                linkedPlaceholder(field)
+                linkedPlaceholder(field, label: label)
             }
         }
     }
 
     }
 
-    private func linkedPlaceholder(_ field: CustomField) -> some View {
+    private func linkedPlaceholder(_ field: CustomField, label: String) -> some View {
         HStack {
-            VStack(alignment: .leading, spacing: Spacing.compact) {
-                Text(field.name)
+            VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) {
+                Text(label)
                     .font(Typography.fieldLabel)
                     .secondaryText()
                 Text("→ \(field.linkedId?.displayName ?? "Unknown Field")")
@@ -177,34 +179,48 @@ struct CustomFieldGroupSections: View {
     /// Items whose unreadable sections were already logged in this run (no log per render).
     @MainActor private static var reported: Set<String> = []
 
+    init(fields: [CustomField], itemId: String, content: ItemContent? = nil, onCopy: @escaping (String) -> Void) {
+        self.fields = fields
+        self.itemId = itemId
+        self.content = content
+        self.onCopy = onCopy
+        // Restore before Form measures its rows, rather than shrinking visible content on appear.
+        _collapsed = State(initialValue: Set(AppDefaults.store.stringArray(forKey: "customFieldSections.collapsed." + itemId) ?? []))
+    }
+
     @State private var collapsed: Set<String> = []
     @Environment(\.secretGate) private var sectionGate
 
     var body: some View {
         let grouped = CustomFieldsSection.groups(fields)
         ForEach(grouped.groups) { group in
-            NativeDetailSection("\(group.title) (\(group.fields.count))", headerActions: {
+            ItemDetailSection(headerTitle(group), headerActions: {
                 HStack(spacing: Spacing.headerGap) {
-                    Button(collapsed.contains(group.id) ? "Expand Section" : "Collapse Section", systemImage: collapsed.contains(group.id) ? "chevron.right" : "chevron.down") {
+                    Button {
                         if collapsed.contains(group.id) { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
                         AppDefaults.store.set(Array(collapsed), forKey: "customFieldSections.collapsed." + itemId)
+                    } label: {
+                        Image(systemName: collapsed.contains(group.id) ? "chevron.right" : "chevron.down")
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help(collapsed.contains(group.id) ? "Expand section" : "Collapse section")
                     .accessibilityLabel("\(collapsed.contains(group.id) ? "Expand" : "Collapse") \(group.title)")
                     Group {
-                        Button("Copy Section", systemImage: "doc.on.doc") {
+                        Button {
                             let draft = CustomFieldSectionDraft(fields.map(DraftCustomField.init))
                             let positions = CustomFieldSections.layout(fields).positions(in: group.section, among: CustomFieldsSection.visibleIndices(fields))
                             let lines = positions.compactMap { position -> String? in
                                 let field = fields[position]
                                 let kind = draft.entries[position].field.kind ?? CustomFieldKind.fallback(field.type)
                                 guard field.type != .hidden, field.type != .linked, kind.storageType != .hidden else { return nil }
-                                return "\(field.name): \(LegacyCustomFieldNormalizer.normalize(field.value ?? "").value)"
+                                return "\(CustomFieldSections.layout(fields).usedFallback && group.section != nil ? CustomFieldSections.displayLabel(field.name) : field.name): \(LegacyCustomFieldNormalizer.normalize(field.value ?? "").value)"
                             }
                             onCopy(lines.joined(separator: "\n"))
+                        } label: {
+                            Image(systemName: "doc.on.doc")
                         }
+                        .accessibilityLabel("Copy Section")
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .help("Copy non-hidden fields in this section")
@@ -219,9 +235,16 @@ struct CustomFieldGroupSections: View {
             }
         }
         .onAppear {
-            collapsed = Set(AppDefaults.store.stringArray(forKey: "customFieldSections.collapsed." + itemId) ?? [])
             Self.report(grouped.problem, itemId: itemId)
         }
+    }
+
+    private func headerTitle(_ group: CustomFieldsSection.FieldGroup) -> String {
+        #if os(macOS)
+        "\(group.title) (\(group.fields.count))"
+        #else
+        group.title
+        #endif
     }
 
     private static func report(_ problem: CustomFieldSections.ReadProblem?, itemId: String) {

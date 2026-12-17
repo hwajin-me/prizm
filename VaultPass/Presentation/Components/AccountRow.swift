@@ -11,7 +11,10 @@ struct AccountRow: View {
                 Text(account.displayName)
                     .font(Typography.listTitle)
                     .lineLimit(1)
-                Text(account.name == nil ? account.serverHost : "\(account.email) · \(account.serverHost)")
+                // Without a custom name the title already is the email: repeat only the server then.
+                Text(account.displayName == account.email
+                     ? account.serverDisplayName
+                     : "\(account.email) · \(account.serverDisplayName)")
                     .font(Typography.listSubtitle)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

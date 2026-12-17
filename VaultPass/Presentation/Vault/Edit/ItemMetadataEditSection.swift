@@ -44,6 +44,22 @@ struct ItemMetadataEditSection: View {
         let visible = Self.visibleFeatures(configuration)
         // Always shown: tags need no feature switch.
         Section("Item Metadata") {
+            #if os(iOS)
+            VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) { tagControls() }
+                .padding(.vertical, Spacing.formRowVertical)
+            if visible.contains(.signIn) {
+                VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) { signInControls(configuration) }
+                    .padding(.vertical, Spacing.formRowVertical)
+            }
+            if visible.contains(.icon) {
+                VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) { iconControls(configuration) }
+                    .padding(.vertical, Spacing.formRowVertical)
+            }
+            if visible.contains(.related) {
+                VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) { relatedControls(configuration) }
+                    .padding(.vertical, Spacing.formRowVertical)
+            }
+            #else
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 tagControls()
                 if visible.contains(.signIn) { signInControls(configuration) }
@@ -51,6 +67,7 @@ struct ItemMetadataEditSection: View {
                 if visible.contains(.related) { relatedControls(configuration) }
             }
             .font(Typography.fieldValue)
+            #endif
         }
     }
 
@@ -60,7 +77,7 @@ struct ItemMetadataEditSection: View {
     private var tags: [String] { ItemTags.tags(in: fields.map(\.customField)) }
 
     private func setTags(_ tags: [String]) {
-        let updated = ItemTags.setting(tags, in: fields.map(\.customField)).map(DraftCustomField.init)
+        let updated = DraftCustomField.rebuilding(ItemTags.setting(tags, in: fields.map(\.customField)), preserving: fields)
         if updated != fields { fields = updated }
     }
 

@@ -874,10 +874,16 @@
     // `credential`: the longest user name or password kept. Longer ones are never cut short
     // (a shortened password saved over a working one would lock the user out): such a
     // submission is not kept at all.
+    // SUBMIT.keep applies per document; pagehide clears page-owned secrets.
     const SUBMIT = {keep: 30000, watch: 5000, every: 500, credential: 4096};
     const SUBMIT_WORDS = /\b(?:log\s*in|sign\s*in|sign\s*on|continue|next|submit|save|change|update|create|register|join|sign\s*up)\b|로그인|가입|확인|다음|저장|변경|ログイン|サインイン|登録|次へ|保存|変更|anmelden|weiter|speichern|registrieren|connexion|continuer|enregistrer|s'inscrire|iniciar|entrar|continuar|guardar|registrarse/i;
     let submission = null;      // {origin, trigger, confirmed, at, username, passwords: [{value, autocomplete}]}
     let submissionTimer = 0;
+    window.addEventListener('pagehide', () => {
+        submission = null;
+        clearTimeout(submissionTimer);
+        submissionTimer = 0;
+    });
     let submitArmed = false;
     let lastFill = null;        // {sequence, complete, form}: what `vaultpass.submit` may press.
 
@@ -1140,15 +1146,25 @@
         const bytes = new Uint8Array(8);
         crypto.getRandomValues(bytes);
         const id = 'i' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-        inlineAsked.set(id, then);
+        const ttl = ['fill', 'passkey', 'unlock', 'code', 'generate'].includes(body.action) ? 60000
+            : body.action === 'list' ? 20000 : 10000;
+        const entry = {at: Date.now(), ttl, then};
+        entry.timer = setTimeout(() => {
+            if (inlineAsked.get(id) !== entry) return;
+            inlineAsked.delete(id);
+            // Use the callback's existing supersession guard before changing the menu.
+            entry.then({id, status: 'unavailable'});
+        }, ttl);
+        inlineAsked.set(id, entry);
         safari.extension.dispatchMessage(INLINE.request, Object.assign({id}, body));
     }
 
     function inlineAnswer(message) {
-        const then = inlineAsked.get(message.id);
-        if (!then) return;
+        const entry = inlineAsked.get(message.id);
+        if (!entry) return;
         inlineAsked.delete(message.id);
-        then(message);
+        clearTimeout(entry.timer);
+        entry.then(Date.now() - entry.at <= entry.ttl ? message : {id: message.id, status: 'unavailable'});
     }
 
     // Only known values count; anything else (or nothing) is the default.

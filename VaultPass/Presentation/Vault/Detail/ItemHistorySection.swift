@@ -31,7 +31,7 @@ struct ItemHistorySection: View {
 
     var body: some View {
         if Self.isVisible(item: item, hasChangeHistory: hasChangeHistory) {
-            NativeDetailSection("History") {
+            ItemDetailSection("History") {
                 let count = Self.passwordHistoryCount(item)
                 if count > 0 { passwordHistoryRow(count: count) }
                 if hasChangeHistory {

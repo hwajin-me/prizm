@@ -31,13 +31,16 @@ final class OfflineCredentialVault: CredentialVault {
         // The extension process outlives requests, so cached account state can predate
         // a sign-in, sign-out or account switch made in the app.
         keychain.reloadSession()
-        guard let id = String(data: try keychain.read(key: KeychainKey.activeUserId), encoding: .utf8), !id.isEmpty else {
-            throw OfflineCredentialError.unavailable
+        let data: Data
+        do { data = try keychain.read(key: KeychainKey.activeUserId) }
+        catch KeychainError.itemNotFound { throw OfflineCredentialError.noVaultOnDevice }
+        guard let id = String(data: data, encoding: .utf8), !id.isEmpty else {
+            throw OfflineCredentialError.noVaultOnDevice
         }
         return id
     }
     private func snapshot(_ id: String) async throws -> SyncResponse {
-        guard let snapshot = try await cache.read(accountID: id) else { throw OfflineCredentialError.unavailable }
+        guard let snapshot = try await cache.read(accountID: id) else { throw OfflineCredentialError.noVaultOnDevice }
         let response = try JSONDecoder().decode(SyncResponse.self, from: snapshot.payload)
         // `id` is the local account ID, which may carry a server digest; the snapshot has the server's UUID.
         guard response.profile.id == KeychainKey.serverUserID(ofLocalID: id) else { throw OfflineCredentialError.unavailable }
@@ -111,7 +114,7 @@ final class OfflineCredentialVault: CredentialVault {
     private func validateSession() async throws {
         guard let session, session.expires > Date(), try accountID() == session.account,
               try await cache.revocationGeneration() == session.revocation else {
-            throw OfflineCredentialError.unavailable
+            throw OfflineCredentialError.sessionExpired
         }
     }
 
@@ -441,7 +444,7 @@ private actor OfflineCredentialDecryptor {
 
 /// `unavailable`: no active account, cache or session. `incompleteVault`: some ciphers
 /// could not be decrypted, so registration cannot honor an exclusion list.
-nonisolated enum OfflineCredentialError: Error { case unavailable, incompleteVault }
+nonisolated enum OfflineCredentialError: Error, Equatable { case unavailable, incompleteVault, noVaultOnDevice, sessionExpired }
 
 nonisolated enum OfflinePasskeyResult: Sendable {
     case registration(PasskeyRegistration)

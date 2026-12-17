@@ -11,22 +11,26 @@ struct SSOLoginControls: View {
     var body: some View {
         if model.ssoAvailable {
             if model.ssoDirect {
-                Button("Sign in with SSO") { model.signInWithSSO() }
+                Button("Sign in with SSO", systemImage: "person.badge.key") { model.signInWithSSO() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
                     .disabled(model.flowState != .login)
                     .accessibilityHint(Self.hint)
             } else {
                 DisclosureGroup("Enterprise single sign-on", isExpanded: $expanded) {
-                    VStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
                         TextField("Organization identifier", text: $model.ssoIdentifier)
                             .textFieldStyle(.roundedBorder)
                             .accessibilityLabel("SSO organization identifier")
                             .onSubmit { model.signInWithSSO() }
-                        Button("Continue with SSO") { model.signInWithSSO() }
+                        Button("Continue with SSO", systemImage: "person.badge.key") { model.signInWithSSO() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
                             .disabled(model.flowState != .login
                                       || model.ssoIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .accessibilityHint(Self.hint)
                     }
-                    .padding(.top, 8)
+                    .padding(.top, Spacing.cardTop)
                 }
                 // A remembered identifier means this person used SSO here before.
                 .onAppear { expanded = !model.ssoIdentifier.isEmpty }

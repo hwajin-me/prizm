@@ -20,6 +20,9 @@ struct LoginDetailView: View {
     /// Creates the tracker for the Verification Code card; nil hides the card (e.g. previews).
     var makeCodesViewModel: (() -> TOTPCodesViewModel)? = nil
 
+    var relatedItems: [VaultItem] = []
+    var itemsRevision = 0
+
     var removePasskey: ((Data) async throws -> Void)? = nil
     @Environment(\.vaultReadOnly) private var readOnly
     @Environment(\.itemEditBlockedReason) private var editBlockedReason
@@ -34,11 +37,32 @@ struct LoginDetailView: View {
         login.username?.isEmpty == false || login.password?.isEmpty == false
     }
 
+    @State private var offersPasskeySetup = false
+
+    private func computePasskeyOffer() -> Bool {
+        guard login.passkeys.isEmpty else { return false }
+        // A marker is evidence of an external credential, not locally usable key material.
+        if login.customFields.contains(where: { $0.name.localizedCaseInsensitiveContains("passkey") }) { return false }
+        let hosts = login.uris.compactMap { URL(string: $0.uri)?.host?.lowercased() }
+        return !relatedItems.contains { other in
+            guard other.id != item.id, !other.isDeleted, case .login(let candidate) = other.content else { return false }
+            return candidate.passkeys.contains { passkey in
+                guard let rp = passkey.rpId?.lowercased(), !rp.isEmpty else { return false }
+                return hosts.contains { $0 == rp || $0.hasSuffix("." + rp) }
+            }
+        }
+    }
+
+    private struct PasskeyOfferKey: Equatable {
+        let item: VaultItem
+        let revision: Int
+    }
+
     var body: some View {
         Group {
 
-                if hasCredentials || login.passkeys.isEmpty {
-                    NativeDetailSection("Credentials") {
+                if hasCredentials || offersPasskeySetup {
+                    ItemDetailSection("Credentials") {
                         if let username = login.username, !username.isEmpty {
                             FieldRowView(
                                 label:  "Username",
@@ -56,12 +80,12 @@ struct LoginDetailView: View {
                                 onCopy:   onCopy
                             )
                         }
-                        if login.passkeys.isEmpty { passkeySetupRow }
+                        if offersPasskeySetup { passkeySetupRow }
                     }
                 }
 
                 if !login.passkeys.isEmpty {
-                    NativeDetailSection("Passkey") {
+                    ItemDetailSection("Passkey") {
                         ForEach(login.passkeys.indices, id: \.self) { index in
                             let passkey = login.passkeys[index]
                             passkeyRow(passkey)
@@ -76,7 +100,7 @@ struct LoginDetailView: View {
                 }
 
                 if !login.uris.isEmpty {
-                    NativeDetailSection("Websites") {
+                    ItemDetailSection("Websites") {
                         ForEach(login.uris.indices, id: \.self) { index in
                             let uri = login.uris[index]
                             URIRowView(uri: uri.uri, itemId: item.id, onCopy: onCopy)
@@ -93,7 +117,7 @@ struct LoginDetailView: View {
                 }
 
                 if let notes = login.notes, !notes.isEmpty {
-                    NativeDetailSection("Notes") {
+                    ItemDetailSection("Notes") {
                         FieldRowView(label: "Notes", value: notes, itemId: item.id, isMultiLine: true, showsLabel: false, isSecret: true, onCopy: onCopy)
                     }
                 }
@@ -103,6 +127,9 @@ struct LoginDetailView: View {
                 // Password History is in the item's History section (`ItemHistorySection`).
             }
         .id(item.id)
+        .task(id: PasskeyOfferKey(item: item, revision: itemsRevision)) {
+            offersPasskeySetup = computePasskeyOffer()
+        }
         .alert("Rename Passkey", isPresented: Binding(get: { renamingID != nil }, set: { if !$0 { renamingID = nil } })) {
             TextField("Display name", text: $aliasText)
             Button("Cancel", role: .cancel) { renamingID = nil }

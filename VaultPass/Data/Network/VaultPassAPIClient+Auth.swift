@@ -63,12 +63,10 @@ extension VaultPassAPIClientImpl {
         if twoFactorRemember                { params["twoFactorRemember"] = "true" }
 
         if DebugConfig.isEnabled {
-            // Log all params except password (server hash) — scrubbed for security.
-            let scrubbed = params.filter { $0.key != "password" }
-                .sorted(by: { $0.key < $1.key })
-                .map { "\($0.key)=\($0.value)" }
-                .joined(separator: " | ")
-            logger.debug("[debug] identityToken params (password scrubbed): \(scrubbed, privacy: .private)")
+            // Only non-secret parameter names may enter logs; never parameter values.
+            let allowedKeys: Set<String> = ["grant_type", "scope", "client_id", "deviceType", "deviceName"]
+            let names = params.keys.filter { allowedKeys.contains($0) }.sorted().joined(separator: " | ")
+            logger.debug("[debug] identityToken parameter keys: \(names, privacy: .public)")
         }
 
         var request = baseRequest(url: url)

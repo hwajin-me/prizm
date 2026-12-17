@@ -61,5 +61,29 @@
   },
   "unavailable": {
     "message": "VaultPass에 연결하지 못했습니다. 앱을 연 뒤 다시 시도하세요."
+  },
+  "no_vault_on_device": {
+    "message": "이 기기에 저장된 볼트가 없습니다. VaultPass를 열고 볼트를 동기화하세요."
+  },
+  "session_expired": {
+    "message": "볼트 세션이 만료되었습니다. 다시 잠금 해제하세요."
+  },
+  "biometrics_cancelled": {
+    "message": "생체 인증이 취소되었습니다. 다시 시도하세요."
+  },
+  "biometrics_unavailable": {
+    "message": "VaultPass에서 생체 인증 잠금 해제를 활성화한 뒤 다시 시도하세요."
+  },
+  "internal": {
+    "message": "요청을 처리하지 못했습니다. VaultPass 앱을 열고 다시 시도하세요."
+  },
+  "native_timeout": {
+    "message": "VaultPass 응답 시간이 초과되었습니다. 다시 시도하세요."
+  },
+  "nativeTimeout": {
+    "message": "VaultPass 응답 시간이 초과되었습니다. 다시 시도하세요."
+  },
+  "nativeConnection": {
+    "message": "Safari에서 VaultPass에 연결하지 못했습니다. 앱을 연 뒤 다시 시도하세요."
   }
 }

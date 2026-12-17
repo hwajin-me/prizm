@@ -107,7 +107,8 @@ struct LoginScreen: View {
         AuthLayout {
             LockMark()
             VStack(spacing: Spacing.headerGap) {
-                Text("Sign In to Your Vault").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text("Sign In to Your Vault").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(AccessibilityID.Login.headerTitle)
                 Text("Use the account on your Bitwarden or Vaultwarden server.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -221,8 +222,11 @@ struct UnlockScreen: View {
     var body: some View {
         AuthLayout {
             LockMark()
-            Text("VaultPass Is Locked").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text("VaultPass Is Locked").font(.title.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(AccessibilityID.Unlock.headerTitle)
+            Text("Enter your master password to access your vault.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             accountMenu
             AuthFields(isError: model.errorMessage != nil) {
                 SecureField("Master Password", text: $model.password)
@@ -242,6 +246,8 @@ struct UnlockScreen: View {
                     .accessibilityIdentifier(AccessibilityID.Unlock.unlockButton)
                 if model.biometricUnlockAvailable {
                     Button("Unlock with \(Biometry.name)", systemImage: Biometry.symbol) { model.requestBiometricUnlock() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                         .frame(minHeight: MobileMetrics.touchTarget)
                         .disabled(busy)
                 }
@@ -283,7 +289,7 @@ struct UnlockScreen: View {
     private var accountMenu: some View {
         Menu {
             ForEach(accounts.others) { other in
-                Button { accounts.onSwitch(other.id) } label: { Text(other.displayName); Text(other.serverHost) }
+                Button { accounts.onSwitch(other.id) } label: { Text(other.displayName); Text(other.serverDisplayName) }
                     .accessibilityLabel(other.switchActionLabel)
             }
             Button("Add Account…", systemImage: "person.badge.plus") { accounts.onAdd() }
@@ -296,7 +302,7 @@ struct UnlockScreen: View {
                 if let active = accounts.active { AccountAvatar(account: active, size: 28) }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(model.email).lineLimit(1).truncationMode(.middle)
-                    if let host = accounts.active?.serverHost {
+                    if let host = accounts.active?.serverDisplayName {
                         Text(host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }

@@ -3,15 +3,32 @@ const $ = id => document.getElementById(id);
 const text = key => browser.i18n.getMessage(key) || key;
 let rows = [];
 let working = false;
+let lockEpoch = 0;
+let pendingLocks = 0;
 const status = key => { $('status').textContent = key ? text(key) : ''; };
 async function current() {
     const [tab] = await browser.tabs.query({active: true, currentWindow: true});
-    const url = new URL(tab.url);
+    // No tab, no URL (an internal Safari page) or an unparsable one: the page is unusable, not the connection.
+    let url;
+    try { url = new URL(tab?.url); } catch { throw Error('invalid'); }
     if (url.protocol !== 'https:' || url.username || url.password) throw Error('invalid');
     return {tab: tab.id, url: tab.url, origin: url.origin};
 }
+/** Page-side calls get a deadline too: a bridge that never answers must not keep `working` set. */
+async function bounded(promise, ms = 10000) {
+    let timer;
+    try {
+        return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('expired')), ms); })]);
+    } finally { clearTimeout(timer); }
+}
 async function native(action, tab, extra = {}) {
-    return browser.runtime.sendNativeMessage('us.myong.vaultpass', {action, tab: tab.tab, url: tab.url, ...extra});
+    let timer;
+    try {
+        return await Promise.race([
+            browser.runtime.sendNativeMessage('us.myong.vaultpass', action === 'lock' ? {action} : {action, tab: tab.tab, url: tab.url, ...extra}),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(Error('nativeTimeout')), action === 'unlock' ? 75000 : 25000); })
+        ]);
+    } finally { clearTimeout(timer); }
 }
 async function unchanged(original) {
     const now = await current();
@@ -52,46 +69,83 @@ function render() {
 /** Filling keeps the list on screen; only a listing or a lost session changes what is shown. */
 function show(reply) {
     if (reply.items) { rows = reply.items; document.body.dataset.state = 'unlocked'; }
-    else if (['locked', 'openApp'].includes(reply.status)) { rows = []; document.body.dataset.state = 'locked'; }
-    status(reply.status);
+    else if (['locked', 'openApp'].includes(reply.status) || document.body.dataset.state === 'loading') { rows = []; document.body.dataset.state = 'locked'; }
+    status(reply.reason?.replaceAll('-', '_') || (reply.status === 'locked' ? '' : reply.status));
     render();
 }
 async function run(action, item) {
-    if (working) return;
-    working = true;
+    if (pendingLocks && ['unlock', 'list'].includes(action)) { status('busy'); return; }
+    if (working && action !== 'lock') return;
+    if (action === 'lock') {
+        pendingLocks++;
+        lockEpoch++;
+        rows = [];
+        document.body.dataset.state = 'locked';
+        render();
+    }
+    const epoch = lockEpoch;
+    const ownsWorking = !working;
+    if (ownsWorking) working = true;
     try {
-        const tab = await current();
-        if (['list', 'unlock'].includes(action)) {
-            const installed = await browser.scripting.executeScript({target: {tabId: tab.tab, frameIds: [0]}, func: () => globalThis.__vaultpassBridge === true});
-            if (!installed[0]?.result) await browser.scripting.executeScript({target: {tabId: tab.tab, frameIds: [0]}, files: ['bridge.js', 'vaultpass-page.js']});
+        if (action === 'lock') {
+            // Lock never depends on the page: send it without a tab so it works on any page.
+            const reply = await native('lock', {}, {});
+            if (epoch === lockEpoch) show(reply);
+            return;
         }
+        const tab = await current();
+        $('unlock').disabled = false;
+        if (epoch !== lockEpoch) return;
         let reply = await native(action, tab, item ? {item} : {});
+        if (epoch !== lockEpoch) return;
         if (reply.status === 'step') {
             // Top frame only: no cross-origin iframe access or arbitrary page-provided frame IDs.
             await unchanged(tab);
-            const installed = await browser.scripting.executeScript({target: {tabId: tab.tab, frameIds: [0]}, func: () => globalThis.__vaultpassBridge === true});
-            if (!installed[0]?.result) await browser.scripting.executeScript({target: {tabId: tab.tab, frameIds: [0]}, files: ['bridge.js', 'vaultpass-page.js']});
-            const page = await browser.tabs.sendMessage(tab.tab, {name: reply.name, payload: reply.payload}, {frameId: 0});
-            reply = await native('step', await unchanged(tab), {session: reply.session, reply: page});
+            if (epoch !== lockEpoch) return;
+            const installed = await bounded(browser.scripting.executeScript({target: {tabId: tab.tab, frameIds: [0]}, func: () => globalThis.__vaultpassBridge === true}));
+            if (epoch !== lockEpoch) return;
+            if (!installed[0]?.result) {
+                await bounded(browser.scripting.executeScript({target: {tabId: tab.tab, frameIds: [0]}, files: ['bridge.js', 'vaultpass-page.js']}));
+                if (epoch !== lockEpoch) return;
+            }
+            const page = await bounded(browser.tabs.sendMessage(tab.tab, {name: reply.name, payload: reply.payload}, {frameId: 0}));
+            if (epoch !== lockEpoch) return;
+            const checkedTab = await unchanged(tab);
+            if (epoch !== lockEpoch) return;
+            reply = await native('step', checkedTab, {session: reply.session, reply: page});
+            if (epoch !== lockEpoch) return;
             if (reply.status === 'deliver') {
                 await unchanged(tab);
+                if (epoch !== lockEpoch) return;
                 const payload = reply.payload;
                 reply = null;
                 try {
-                    const result = await browser.tabs.sendMessage(tab.tab, {name: 'vaultpass.fill', payload}, {frameId: 0});
-                    status(result.status === 'ok' ? 'ok' : 'expired');
+                    const result = await bounded(browser.tabs.sendMessage(tab.tab, {name: 'vaultpass.fill', payload}, {frameId: 0}));
+                    if (epoch !== lockEpoch) return;
+                    status(result?.status === 'ok' ? 'ok' : 'expired');
                 } finally { for (const key of Object.keys(payload)) delete payload[key]; }
                 return;
             }
         }
+        if (epoch !== lockEpoch) return;
         show(reply);
     } catch (error) {
-        const known = ['invalid', 'expired'].includes(error.message);
+        if (epoch !== lockEpoch) return;
+        const known = ['invalid', 'expired', 'nativeTimeout'].includes(error.message);
         // Without a usable page there is nothing to unlock for.
-        if (document.body.dataset.state === 'loading' && error.message !== 'invalid') document.body.dataset.state = 'locked';
-        status(known ? error.message : 'unavailable');
+        if (error.message === 'invalid') {
+            rows = [];
+            document.body.dataset.state = 'locked';
+            $('unlock').disabled = true;
+            render();
+        } else if (document.body.dataset.state === 'loading') document.body.dataset.state = 'locked';
+        console.warn('VaultPass request failed:', known ? error.message : 'native-connection');
+        status(known ? error.message : 'nativeConnection');
     }
-    finally { working = false; }
+    finally {
+        if (action === 'lock') pendingLocks--;
+        if (ownsWorking) working = false;
+    }
 }
 for (const el of document.querySelectorAll('[data-text]')) el.textContent = text(el.dataset.text);
 $('search').placeholder = text('search'); $('search').setAttribute('aria-label', text('search'));

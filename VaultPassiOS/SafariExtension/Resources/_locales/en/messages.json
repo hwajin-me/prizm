@@ -61,5 +61,29 @@
   },
   "unavailable": {
     "message": "VaultPass could not be reached. Open the app, then try again."
+  },
+  "no_vault_on_device": {
+    "message": "No saved vault on this device. Open VaultPass and sync your vault."
+  },
+  "session_expired": {
+    "message": "Your vault session expired. Unlock again."
+  },
+  "biometrics_cancelled": {
+    "message": "Biometric unlock was cancelled. Try again."
+  },
+  "biometrics_unavailable": {
+    "message": "Enable biometric unlock in VaultPass, then try again."
+  },
+  "internal": {
+    "message": "VaultPass could not complete the request. Open the app and try again."
+  },
+  "native_timeout": {
+    "message": "VaultPass took too long to respond. Try again."
+  },
+  "nativeTimeout": {
+    "message": "VaultPass took too long to respond. Try again."
+  },
+  "nativeConnection": {
+    "message": "Safari could not connect to VaultPass. Open the app and try again."
   }
 }

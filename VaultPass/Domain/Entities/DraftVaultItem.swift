@@ -37,6 +37,8 @@ nonisolated struct DraftLoginURI: Equatable, Identifiable {
 ///
 /// Names and values are editable; existing types and linked IDs are preserved.
 nonisolated struct DraftCustomField: Equatable {
+    /// Index in the original named-field projection; stable across edits and moves.
+    let sourceIndex: Int?
     var name: String
     var value: String?
     /// Bitwarden wire type; rich semantics are stored in sections metadata.
@@ -55,6 +57,27 @@ nonisolated struct DraftCustomField: Equatable {
             && a.choices == b.choices && a.country == b.country && a.linkedId == b.linkedId
     }
 
+    /// Preserve wire provenance and editor semantics when metadata helpers rebuild fields.
+    static func rebuilding(_ values: [CustomField], preserving originals: [Self]) -> [Self] {
+        var used = Set<Int>()
+        return values.enumerated().map { position, value in
+            let match: Int?
+            if originals.indices.contains(position), !used.contains(position), originals[position].name == value.name {
+                match = position
+            } else {
+                match = originals.indices.first { !used.contains($0) && originals[$0].name == value.name }
+            }
+            guard let index = match else { return Self(value) }
+            used.insert(index)
+            if originals[index].customField == value { return originals[index] }
+            var result = originals[index]
+            result.name = value.name
+            result.value = value.value
+            result.type = value.type
+            return result
+        }
+    }
+
     /// The stored form of an untouched legacy value; nil once the value, kind or type was edited.
     var untouchedLegacyValue: String? {
         guard let legacy, type == .text, value == legacy.shown, kind == legacy.kind else { return nil }
@@ -62,6 +85,7 @@ nonisolated struct DraftCustomField: Equatable {
     }
 
     init(name: String, type: CustomFieldType) {
+        self.sourceIndex = nil
         self.legacy = nil
         self.name = name
         self.value = type == .boolean ? "false" : nil
@@ -70,6 +94,11 @@ nonisolated struct DraftCustomField: Equatable {
     }
 
     init(_ source: CustomField) {
+        self.init(source, sourceIndex: nil)
+    }
+
+    init(_ source: CustomField, sourceIndex: Int?) {
+        self.sourceIndex = sourceIndex
         self.name = source.name
         if source.type == .text, let stored = source.value,
            case let normalized = LegacyCustomFieldNormalizer.normalize(stored), normalized.kind != nil {
@@ -109,7 +138,7 @@ nonisolated struct DraftLoginContent: Equatable {
         self.uris = source.uris.map(DraftLoginURI.init)
         self.totp = source.totp
         self.notes = source.notes
-        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
+        self.customFields = CustomFieldSectionDraft(source.customFields.enumerated().map { DraftCustomField($0.element, sourceIndex: $0.offset) }).entries.map(\.field)
     }
 }
 
@@ -134,7 +163,7 @@ nonisolated struct DraftCardContent: Equatable {
         self.expYear = source.expYear
         self.code = source.code
         self.notes = source.notes
-        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
+        self.customFields = CustomFieldSectionDraft(source.customFields.enumerated().map { DraftCustomField($0.element, sourceIndex: $0.offset) }).entries.map(\.field)
     }
 }
 
@@ -183,7 +212,7 @@ nonisolated struct DraftIdentityContent: Equatable {
         self.passportNumber = source.passportNumber
         self.licenseNumber = source.licenseNumber
         self.notes = source.notes
-        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
+        self.customFields = CustomFieldSectionDraft(source.customFields.enumerated().map { DraftCustomField($0.element, sourceIndex: $0.offset) }).entries.map(\.field)
     }
 }
 
@@ -196,7 +225,7 @@ nonisolated struct DraftSecureNoteContent: Equatable {
 
     init(_ source: SecureNoteContent) {
         self.notes = source.notes
-        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
+        self.customFields = CustomFieldSectionDraft(source.customFields.enumerated().map { DraftCustomField($0.element, sourceIndex: $0.offset) }).entries.map(\.field)
     }
 }
 
@@ -217,7 +246,7 @@ nonisolated struct DraftSSHKeyContent: Equatable {
         self.publicKey = source.publicKey
         self.keyFingerprint = source.keyFingerprint
         self.notes = source.notes
-        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
+        self.customFields = CustomFieldSectionDraft(source.customFields.enumerated().map { DraftCustomField($0.element, sourceIndex: $0.offset) }).entries.map(\.field)
     }
 }
 

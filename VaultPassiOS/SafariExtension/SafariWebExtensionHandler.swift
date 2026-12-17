@@ -7,9 +7,9 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         Task { @MainActor in
             let response: [String: Any]
             if let input { response = await SafariWebVaultSession.shared.respond(input) }
-            else { response = ["status": "invalid"] }
+            else { response = SafariWebResponse.failure("invalid", status: "invalid") }
             let item = NSExtensionItem()
-            item.userInfo = [SFExtensionMessageKey: response]
+            item.userInfo = [SFExtensionMessageKey: SafariWebResponse.jsonSafe(response)]
             context.completeRequest(returningItems: [item])
         }
     }

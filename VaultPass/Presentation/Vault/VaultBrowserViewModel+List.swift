@@ -30,6 +30,9 @@ extension VaultBrowserViewModel {
         listTask = nil
         listGeneration += 1
         let generation = listGeneration
+        paneCache.configure(collections: collections, organizations: organizations, revision: FieldIntegrations.revision)
+        let cacheGeneration = paneCache.generation
+        let contentRevision = listSourceRevision
         // The Codes pane has no sort or filter menu: always every code, A to Z.
         let input = ItemListInput(source: listSource, organizations: organizations, collections: collections,
                                   options: pane == .verificationCodes ? ItemListOptions() : listOptions)
@@ -37,19 +40,34 @@ extension VaultBrowserViewModel {
         let cache = rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision,
                                      itemCount: input.source.items.count)
         guard input.source.items.count >= Self.backgroundListThreshold else {
-            publish(ItemListSnapshot(input, cache: cache))
+            let snapshot = ItemListSnapshot(input, cache: cache)
+            publish(snapshot)
+            if !isGlobalSearch && searchQuery.isEmpty && contentRevision == vaultContentRevision {
+                paneCache.store(snapshot, options: input.options, generation: cacheGeneration, revision: contentRevision)
+            }
             return
         }
         listTask = Task { [weak self] in
+            if let self, (self.list.pane != pane || self.list.items.isEmpty),
+               let preview = await input.buildFirstBatch(cache: cache),
+               generation == self.listGeneration,
+               (self.list.pane != pane || self.list.items.isEmpty) {
+                self.list = preview
+            }
             guard let snapshot = await ItemListSnapshot.build(input, cache: cache),
                   let self, generation == self.listGeneration else { return }
             listTask = nil
             publish(snapshot)
+            if !isGlobalSearch && searchQuery.isEmpty && contentRevision == vaultContentRevision {
+                paneCache.store(snapshot, options: input.options, generation: cacheGeneration, revision: contentRevision)
+            }
         }
     }
 
     private func publish(_ snapshot: ItemListSnapshot) {
         list = snapshot
+        isListLoadingDelayed = false
+        loadingIndicatorTask?.cancel()
         // A running search may be about to add the selected item (just created or restored); it
         // checks the selection itself when it ends.
         if finishedSearchGeneration == searchGeneration { pruneHiddenSelection() }
@@ -61,7 +79,7 @@ extension VaultBrowserViewModel {
     /// Check) check against their items, not the filtered regular list. An open editor keeps
     /// its item so a draft is never lost.
     func pruneHiddenSelection() {
-        guard !selectedItemIDs.isEmpty, !editSheetOpen else { return }
+        guard !list.isPartial, !selectedItemIDs.isEmpty, !editSheetOpen else { return }
         let ownList = list.pane == .verificationCodes || list.pane == .trash || list.pane == .securityCheck
         let visible = selectedItemIDs.filter { ownList ? list.indexByID[$0] != nil : list.rowsByID[$0] != nil }
         if visible != selectedItemIDs { selectedItemIDs = visible }

@@ -32,21 +32,32 @@ struct MergeItemsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Item to keep", selection: Binding(get: { keptID }, set: { keeper = $0 })) {
-                    ForEach(items) { item in Text(item.name).tag(item.id) }
+                Section {
+                    Picker("Item to keep", selection: Binding(get: { keptID }, set: { keeper = $0 })) {
+                        ForEach(items) { item in Text(item.name).tag(item.id) }
+                    }
+                } header: {
+                    Label("Keep an Item", systemImage: "square.stack.3d.up")
+                } footer: {
+                    VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                        Text("The selected item keeps its identity, folder, collections, favorite status, attachments, passkeys and history.")
+                        Text("Websites, fields, tags and notes are combined. Conflicting credentials become custom fields.")
+                    }
                 }
-                Text("The selected item keeps its identity, folder, collections, favorite status, attachments, passkeys and history.")
-                Text("Websites, fields, tags and notes are combined. Conflicting credentials become custom fields.")
                 Section("Merged preview") {
                     preview
                 }
-                Section("Move to Trash after saving") {
+                Section {
                     ForEach(items.filter { $0.id != keptID }) { item in Text(item.name) }
+                } header: {
+                    Label("Move to Trash after saving", systemImage: "trash")
+                } footer: {
                     Text("These items remain recoverable in Trash.")
                 }
-                if let reason { Text(reason).foregroundStyle(.secondary) }
-                if let error = model.actionError { Text(error).accessibilityLabel("Merge error: \(error)") }
+                if let reason { InlineNotice(message: reason, isError: false) }
+                if let error = model.actionError { InlineNotice(message: error, isError: true).accessibilityLabel("Merge error: \(error)") }
             }
+            .formStyle(.grouped)
             .navigationTitle("Merge Items")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -63,6 +74,10 @@ struct MergeItemsSheet: View {
                 }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth, minHeight: ControlMetrics.editorMinHeight)
+        .presentationSizing(.fitted)
+        #endif
         .interactiveDismissDisabled(saving)
     }
 }

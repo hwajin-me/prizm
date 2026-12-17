@@ -49,6 +49,7 @@ struct FieldRowView: View {
             }
             trailing
         }
+        .padding(.vertical, Spacing.formRowVertical)
         .contextMenu { menu }
         .sheet(isPresented: $showsLargeType) { LargeTypeView(title: label, value: value ?? "") }
         .onAppear { isRevealed = defaultRevealed }
@@ -69,9 +70,9 @@ struct FieldRowView: View {
     }
 
     private var text: some View {
-        VStack(alignment: .leading, spacing: MobileMetrics.labelGap) {
+        VStack(alignment: .leading, spacing: Spacing.fieldLabelGap) {
             if showsLabel {
-                Text(label).font(.subheadline).foregroundStyle(AccentStyle.text)
+                Text(label).font(Typography.fieldLabel).foregroundStyle(.secondary)
             }
             Text(showsPlaintext ? (value ?? "—") : MaskedFieldState.maskedPlaceholder)
                 .font(isMasked ? .body.monospaced() : .body)

@@ -83,7 +83,8 @@ final class LoginViewModel: ObservableObject {
         ssoTask = Task {
             do {
                 let account = try await ssoLogin.execute(serverURL: server, identifier: identifier)
-                guard attempt == generation, server == serverURL, !Task.isCancelled else { return }
+                guard attempt == generation, !Task.isCancelled else { return }
+                guard server == serverURL else { flowState = .login; return }
                 if !ssoDirect { AppDefaults.store.set(identifier, forKey: "vaultpass.sso.identifier." + server) }
                 flowState = .login
                 onSSOAuthenticated(account)
@@ -145,7 +146,7 @@ final class LoginViewModel: ObservableObject {
         // `String` cannot (Constitution §III).
         // Reject empty password here to match the UI's disabled-button guard.
         // The Task below must never be spawned with an empty credential.
-        guard let passwordData = password.data(using: .utf8), !passwordData.isEmpty else {
+        guard var passwordData = password.data(using: .utf8), !passwordData.isEmpty else {
             errorMessage = "Invalid password encoding."
             flowState    = .login
             return
@@ -153,6 +154,7 @@ final class LoginViewModel: ObservableObject {
 
         let attempt = generation
         loginTask = Task {
+            defer { passwordData.wipe() }
             do {
                 let result = try await loginUseCase.execute(
                     serverURL:      serverURL,
@@ -182,6 +184,7 @@ final class LoginViewModel: ObservableObject {
             } catch let err as AuthError {
                 guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("Sign-in failed: \(err.localizedDescription, privacy: .public)")
+                if case .invalidCredentials = err {} else { password = "" }
                 errorMessage = err.errorDescription
                 flowState    = .login
             } catch is CancellationError {
@@ -193,6 +196,7 @@ final class LoginViewModel: ObservableObject {
             } catch {
                 guard attempt == generation, !Task.isCancelled else { return }
                 logger.error("Sign-in failed: \(error.localizedDescription, privacy: .public)")
+                password = ""
                 errorMessage = error.localizedDescription
                 flowState    = .login
             }

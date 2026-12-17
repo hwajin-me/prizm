@@ -13,6 +13,7 @@ struct CustomFieldSettingsPane: View {
                 FieldIntegrationSection(viewModel: viewModel, feature: feature)
             }
         }
+        .formStyle(.grouped)
     }
 
     static let introduction = """

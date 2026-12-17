@@ -160,8 +160,8 @@ nonisolated final class CipherMapper: Sendable {
         }
 
         let fallbackDate = Date(timeIntervalSince1970: 0)
-        let creationDate  = raw.creationDate.flatMap  { Self.iso8601.date(from: $0) } ?? fallbackDate
-        let revisionDate  = raw.revisionDate.flatMap  { Self.iso8601.date(from: $0) } ?? fallbackDate
+        let creationDate  = raw.creationDate.flatMap(Self.parseDate) ?? fallbackDate
+        let revisionDate  = raw.revisionDate.flatMap(Self.parseDate) ?? fallbackDate
 
         // Effective cipher key: per-item key if present, otherwise the active (vault or org) key.
         // Reference: Bitwarden Security Whitepaper §4 — "Cipher Key Wrapping".
@@ -577,22 +577,26 @@ nonisolated final class CipherMapper: Sendable {
         var encFields = try toRawFields(customFieldsOf(draft.content), keys: keys)
         if let originals = original?.fields {
             let drafts = customFieldsOf(draft.content)
-            var visibleIndex = 0
-            var merged: [RawField] = []
-            for raw in originals {
-                guard let name = raw.name else { merged.append(raw); continue }
-                if visibleIndex < drafts.count {
-                    let f = drafts[visibleIndex]
-                    let oldName = try decryptRequired(name, field: "field.name", keys: keys)
-                    let oldValue = try raw.value.map { try decryptRequired($0, field: "field.value", keys: keys) }
-                    if oldName == f.name && oldValue == f.canonicalValue && (CustomFieldType(rawValue: raw.type) ?? .text) == f.type && raw.linkedId.flatMap({ LinkedFieldId(rawValue: $0) }) == f.linkedId {
-                        merged.append(raw)
-                    } else { merged.append(encFields[visibleIndex]) }
-                    visibleIndex += 1
+            // Draft indices refer to the named projection, including layout metadata.
+            let namedOriginals = originals.filter { $0.name != nil }
+            for index in drafts.indices {
+                let field = drafts[index]
+                guard let source = field.sourceIndex, namedOriginals.indices.contains(source) else { continue }
+                let raw = namedOriginals[source]
+                let oldName = try raw.name.map { try decryptRequired($0, field: "field.name", keys: keys) }
+                let oldValue = try raw.value.map { try decryptRequired($0, field: "field.value", keys: keys) }
+                if oldName == field.name && oldValue == field.canonicalValue
+                    && (CustomFieldType(rawValue: raw.type) ?? .text) == field.type
+                    && raw.linkedId.flatMap({ LinkedFieldId(rawValue: $0) }) == field.linkedId {
+                    encFields[index] = raw
+                } else {
+                    encFields[index].unknown = raw.unknown
                 }
             }
-            merged.append(contentsOf: encFields.dropFirst(visibleIndex))
-            encFields = merged
+            // Unnamed records have no editable projection and must survive unchanged.
+            for (index, raw) in originals.enumerated() where raw.name == nil {
+                encFields.insert(raw, at: min(index, encFields.count))
+            }
         }
         // Password History (Bitwarden semantics, `PasswordHistoryRule`): retired values are
         // encrypted under the item's key and sent with this update, at cipher level.

@@ -9,8 +9,7 @@ struct SecurityCheckScreen: View {
         SecurityCheckView(dependencies: coordinator.container.makeSecurityCheckDependencies(),
                           access: SecurityCheckAccess(mode: vault.accessMode), revision: vault.itemsRevision,
                           openItem: { coordinator.push(.item($0)) })
-            // The view has its own heading with the summary under it.
-            .navigationTitle("")
+            .navigationTitle("Security Check")
             .navigationBarTitleDisplayMode(.inline)
     }
 }

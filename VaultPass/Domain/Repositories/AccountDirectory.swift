@@ -11,7 +11,13 @@ nonisolated struct AccountSummary: Identifiable, Equatable, Hashable, Sendable {
     /// The server's avatar color (`#rrggbb`), when the profile provides one.
     var avatarColor: String? = nil
 
+    var localDisplayName: String? = nil
+    var localServerName: String? = nil
+
+    var serverDisplayName: String { localServerName ?? serverHost }
+
     var displayName: String {
+        if let localDisplayName { return localDisplayName }
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? email : trimmed
     }
@@ -19,7 +25,7 @@ nonisolated struct AccountSummary: Identifiable, Equatable, Hashable, Sendable {
     /// Up to two letters: the first letters of the first and last word of the name, or the
     /// first letter of the email when there is no name.
     var initials: String {
-        let words = (name ?? "").split(whereSeparator: { $0.isWhitespace }).filter { $0.first?.isLetter == true }
+        let words = (localDisplayName ?? name ?? "").split(whereSeparator: { $0.isWhitespace }).filter { $0.first?.isLetter == true }
         let letters: [Character]
         if let first = words.first?.first {
             letters = words.count > 1 ? [first, words[words.count - 1].first!] : [first]

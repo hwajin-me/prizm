@@ -40,5 +40,8 @@ nonisolated struct Attachment: Identifiable, Equatable, Hashable {
 }
 
 nonisolated extension Attachment {
-    var isItemIcon: Bool { ["vaultpass-icon.png", LegacyNames.iconAttachment].contains(fileName) }
+    var isItemIcon: Bool {
+        let name = fileName
+        return ["vaultpass-icon.png", LegacyNames.iconAttachment].contains(name)
+    }
 }

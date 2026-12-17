@@ -215,7 +215,9 @@ final class VaultBrowserViewModel: ObservableObject {
     /// list no longer has is gone (deleted or moved to Trash elsewhere). Trash rows are only in
     /// the shown list.
     func item(withID id: String) -> VaultItem? {
-        let shown = list.item(id: id)
+        let shown = list.isPartial
+            ? listSource.items.first { $0.id == id }
+            : list.item(id: id)
         let stored = metadataByID[id]
         switch (shown, stored) {
         case let (shown?, stored?): return stored.revisionDate > shown.revisionDate ? stored : shown
@@ -237,11 +239,17 @@ final class VaultBrowserViewModel: ObservableObject {
     @Published var list = ItemListSnapshot()
     /// What the newest finished search returned. Ahead of `list` while a large list is built.
     var listSource = ItemListInput.Source()
+    /// Revision captured before the search that supplied this source began.
+    var listSourceRevision = 0
     var listTask: Task<Void, Never>?
     var listGeneration = 0
-    /// From this many items on, the list is built off the main actor (10,000 items took
-    /// 100-200 ms). Smaller lists are built at once, so they never lag a frame behind.
-    nonisolated static let backgroundListThreshold = 500
+    var vaultContentRevision = 0
+    var paneCache = ItemListPaneCache()
+    var loadingIndicatorTask: Task<Void, Never>?
+    @Published var isListLoadingDelayed = false
+    /// Keep synchronous row preparation within one small visible batch. Larger lists
+    /// publish a first batch off the main actor before preparing the remaining rows.
+    nonisolated static let backgroundListThreshold = 80
 
     var displayedItems: [VaultItem] { list.items }
     /// Rows grouped by letter or date, or in one ranked group while searching.
@@ -292,6 +300,7 @@ final class VaultBrowserViewModel: ObservableObject {
         isApplyingMetadata = false
         // One bump per changed list (not per render) keeps unchanged reloads from re-running
         // dependent work such as Security Check.
+        vaultContentRevision &+= 1
         itemsRevision &+= 1
         publishTagTree(snapshot.tagTree)
     }

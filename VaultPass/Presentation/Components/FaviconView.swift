@@ -47,7 +47,10 @@ struct FaviconView: View {
                 image = nil
                 return
             }
-            image = await loader.favicon(for: domain)
+            image = nil
+            let loaded = await loader.favicon(for: domain)
+            guard !Task.isCancelled else { return }
+            image = loaded
         }
     }
 }

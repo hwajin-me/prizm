@@ -19,7 +19,7 @@ struct AccountFooterView: View {
                         set: { id in if id != model.activeID { model.onSwitch(id) } }
                     )) {
                         ForEach(model.accounts) { entry in
-                            Text("\(entry.displayName) — \(entry.serverHost)").tag(entry.id)
+                            Text("\(entry.displayName) — \(entry.serverDisplayName)").tag(entry.id)
                                 .accessibilityLabel(entry.accessibilityDescription)
                         }
                     }
@@ -29,7 +29,7 @@ struct AccountFooterView: View {
                 Button("Add Account…", systemImage: "person.badge.plus") { model.onAdd() }
                 Button("Lock", systemImage: "lock") { model.onLock() }
                 Divider()
-                Button("Sign Out of \(account.email)…", systemImage: "rectangle.portrait.and.arrow.right") {
+                Button("Sign Out of \(account.displayName)…", systemImage: "rectangle.portrait.and.arrow.right") {
                     confirmingSignOut = account
                 }
                 .accessibilityLabel(account.signOutActionLabel)
@@ -59,7 +59,7 @@ struct AccountFooterView: View {
             .padding(.horizontal, -Spacing.authHeaderGap)
             .accessibilityLabel("Account: \(account.accessibilityDescription)")
             .accessibilityHint("Shows your accounts and account actions.")
-            .help("\(account.email) on \(account.serverHost)")
+            .help(account.emailAndServer)
             .modifier(SignOutConfirmation(account: $confirmingSignOut, signOut: model.onSignOut))
             .alert("Account", isPresented: Binding(
                 get: { model.errorMessage != nil },

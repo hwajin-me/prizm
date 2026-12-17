@@ -167,13 +167,14 @@ struct ItemDetailView: View {
             .contentMargins(.horizontal, sideMargin, for: .scrollContent)
             #else
             // Zero would remove the cards' own side margins on a phone.
-            .contentMargins(.horizontal, sideMargin > 0 ? sideMargin : nil, for: .scrollContent)
+            .contentMargins(.horizontal, Spacing.pageMargin, for: .scrollContent)
             #endif
             // The toolbar safe area supplies its own height; margin starts below it.
             .contentMargins(.top, Spacing.pageTop, for: .scrollContent)
             .contentMargins(.bottom, Spacing.footerPadding, for: .scrollContent)
             #if os(iOS)
-            .listSectionSpacing(compactHeight ? Spacing.cardTop : Spacing.pageMargin)
+            .listSectionSpacing(Spacing.pageMargin)
+            .safeAreaPadding(.bottom)
             #endif
             .onGeometryChange(for: CGSize.self) { $0.size } action: { paneSize = $0 }
             .onChange(of: item.id) { _, _ in iconError = nil }
@@ -181,6 +182,7 @@ struct ItemDetailView: View {
                 iconError = nil
             }
             .scrollEdgeEffectHidden(true, for: .top)
+            #if os(macOS)
             .mask {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
@@ -191,6 +193,7 @@ struct ItemDetailView: View {
                     Color.black.frame(width: ControlMetrics.overlayScrollerWidth)
                 }
             }
+            #endif
             .sheet(isPresented: Binding(get: { historyModel != nil }, set: { if !$0 { historyModel = nil } }),
                    onDismiss: {
                        guard let row = pendingRestore else { return }
@@ -275,9 +278,13 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private func itemHeader(for item: VaultItem) -> some View {
+        #if os(iOS)
+        let layout = AnyLayout(HStackLayout(alignment: .center, spacing: Spacing.rowHorizontal))
+        #else
         let layout = paneSize.width < InterfaceAppearance.points(360)
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.headerGap))
             : AnyLayout(HStackLayout(alignment: .center, spacing: Spacing.rowHorizontal))
+        #endif
         layout {
             // Click, drop or paste on the icon to change it; saved at once (ItemIconEditor.swift).
             ItemDetailIconControl(item: item, collections: collections, readOnly: readOnly || !permissions(for: item).edit,
@@ -294,7 +301,7 @@ struct ItemDetailView: View {
                     .textSelection(.enabled)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(AccessibilityID.Detail.itemName)
-                DetailTagLayout {
+                DetailHeaderLabels {
                     ForEach(headerLabels(for: item), id: \.self) { kind in
                         ItemLabel(kind: kind, action: labelAction(kind, item: item))
                     }
@@ -481,7 +488,8 @@ struct ItemDetailView: View {
                     vm.onAttachmentChanged = onAttachmentsChanged
                     return vm
                 }
-            }
+            },
+            metadataIcon: (metadataIndex.metadata[item.id] ?? item.itemMetadata).icon
         )
     }
 
@@ -583,7 +591,7 @@ struct ItemDetailView: View {
     @ViewBuilder
     private func typeDetailView(for item: VaultItem) -> some View {
         switch item.content {
-        case .login(let l):      LoginDetailView(passkeyAlias: passkeyAlias, renamePasskeyAlias: renamePasskeyAlias, item: item, login: l, onCopy: onCopy, makeCodesViewModel: makeCodesViewModel, removePasskey: { credentialID in
+        case .login(let l):      LoginDetailView(passkeyAlias: passkeyAlias, renamePasskeyAlias: renamePasskeyAlias, item: item, login: l, onCopy: onCopy, makeCodesViewModel: makeCodesViewModel, relatedItems: metadataItems, itemsRevision: itemsRevision, removePasskey: { credentialID in
             guard let useCase = makeEditViewModel(item).removePasskeyUseCase else { throw PasskeyError.invalidRequest }
             try await useCase.execute(itemId: item.id, credentialId: credentialID)
             onAttachmentsChanged?()
@@ -620,5 +628,49 @@ struct DetailTagLayout: Layout {
             usedWidth = max(usedWidth, x - Spacing.tagGap)
         }
         return (CGSize(width: width.isFinite ? width : usedWidth, height: y + rowHeight), points)
+    }
+}
+
+/// A single horizontal chip row on phones; desktop labels retain their wrapping layout.
+private struct DetailHeaderLabels<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        #if os(iOS)
+        ScrollView(.horizontal) {
+            HStack(spacing: Spacing.tagGap) { content().fixedSize() }
+        }
+        .scrollIndicators(.hidden)
+        #else
+        DetailTagLayout { content() }
+        #endif
+    }
+}
+
+/// Explicit header styling avoids Form applying prominent control labels on iOS.
+struct ItemDetailSection<Content: View, Actions: View>: View {
+    let title: String?
+    let actions: Actions
+    let content: Content
+    init(_ title: String? = nil, @ViewBuilder headerActions: () -> Actions = { EmptyView() }, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.actions = headerActions()
+        self.content = content()
+    }
+    var body: some View {
+        #if os(iOS)
+        Section { content } header: {
+            HStack {
+                if let title {
+                    Text(title).font(Typography.sectionHeader).foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Spacer()
+                actions.labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
+            .textCase(nil)
+        }
+        #else
+        NativeDetailSection(title, headerActions: { actions }) { content }
+        #endif
     }
 }

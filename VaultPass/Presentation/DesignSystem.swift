@@ -16,10 +16,22 @@ import Synchronization
 //   .subheadline 11 · .footnote 10 · .caption 10
 enum Typography {
     /// Item name in the detail pane — the largest text on screen.
-    static var pageTitle: Font { InterfaceAppearance.font(.largeTitle.bold(), points: 26, weight: .bold) }
+    static var pageTitle: Font {
+        #if os(iOS)
+        .title2.bold()
+        #else
+        InterfaceAppearance.font(.largeTitle.bold(), points: 26, weight: .bold)
+        #endif
+    }
 
     /// Card section headings ("Credentials", "Websites") — clearly above body text.
-    static var sectionHeader: Font { InterfaceAppearance.font(.title3, points: 15) }
+    static var sectionHeader: Font {
+        #if os(iOS)
+        .footnote
+        #else
+        InterfaceAppearance.font(.title3, points: 15)
+        #endif
+    }
 
     /// Primary field content — the value the user cares about.
     static var fieldValue: Font { InterfaceAppearance.font(.body, points: 13) }
@@ -30,7 +42,13 @@ enum Typography {
     static var codeHero: Font { InterfaceAppearance.font(.title2, points: 17).monospacedDigit() }
 
     /// Small label rendered above a field value.
-    static var fieldLabel: Font { InterfaceAppearance.font(.subheadline, points: 11) }
+    static var fieldLabel: Font {
+        #if os(iOS)
+        .footnote
+        #else
+        InterfaceAppearance.font(.subheadline, points: 11)
+        #endif
+    }
 
     /// Utility text: COPY button, footer dates, metadata.
     static var utility: Font { InterfaceAppearance.font(.caption, points: 10) }
@@ -114,7 +132,21 @@ enum Spacing {
     static var rowVertical: CGFloat { InterfaceAppearance.points(6) }
     /// Extra vertical padding for a row of a grouped Form. The Form already insets its rows, so
     /// `rowVertical` there would count twice.
-    static var formRowVertical: CGFloat { InterfaceAppearance.points(1) }
+    static var formRowVertical: CGFloat {
+        #if os(iOS)
+        8
+        #else
+        InterfaceAppearance.points(1)
+        #endif
+    }
+    /// Space between a field label and its value, shared by detail and edit rows.
+    static var fieldLabelGap: CGFloat {
+        #if os(iOS)
+        6
+        #else
+        compact
+        #endif
+    }
     /// Horizontal padding inside a field row (left and right).
     static var rowHorizontal: CGFloat { InterfaceAppearance.points(10) }
     /// Uniform padding inside the item metadata footer (created / updated dates).
@@ -290,9 +322,21 @@ enum ControlMetrics {
     /// Countdown ring in the detail pane's code row: larger, so the seconds inside stay legible.
     static var countdownRingDetail: CGFloat { InterfaceAppearance.points(30) }
     /// Item icon in the detail header. 40, not `iconLarge` (48): the title leads the header.
-    static var detailHeaderIcon: CGFloat { InterfaceAppearance.points(40) }
+    static var detailHeaderIcon: CGFloat {
+        #if os(iOS)
+        60
+        #else
+        InterfaceAppearance.points(40)
+        #endif
+    }
     /// Continuous corner radius of the detail header icon (a quarter of its size).
-    static var detailHeaderIconCornerRadius: CGFloat { InterfaceAppearance.points(10) }
+    static var detailHeaderIconCornerRadius: CGFloat {
+        #if os(iOS)
+        15
+        #else
+        InterfaceAppearance.points(10)
+        #endif
+    }
     /// Square hit area of a trailing row action (reveal, copy, open), so the actions of every
     /// row type line up in one column.
     static var rowAction: CGFloat { InterfaceAppearance.points(22) }

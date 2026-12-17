@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Modal sheet container for editing a vault item.
 ///
-/// A fixed header names the item being edited (icon, name as the page title, type), the form
+/// The header names the item being edited (and scrolls with the form on iOS); the form
 /// scrolls below it, and Cancel and Save sit in the sheet's toolbar so they stay in view on a
 /// long form. Sheet presentation is managed by the caller (`ItemDetailView`,
 /// `VaultBrowserView`), which toggles `isPresented` from `viewModel.isDismissed`.
@@ -40,9 +40,19 @@ struct ItemEditView: View {
     var body: some View {
         VStack(spacing: Spacing.none) {
             notices
+            #if !os(iOS)
             header
                 .disabled(readOnly)
+            #endif
             Form {
+            #if os(iOS)
+            Section {
+                header
+                    .disabled(readOnly)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            #endif
             if !viewModel.isEditing && (!viewModel.organizations.isEmpty || viewModel.ownershipRefusal != nil) {
                 ownerSection
             } else if viewModel.isEditing && !viewModel.organizations.isEmpty {
@@ -98,6 +108,9 @@ struct ItemEditView: View {
                 }
             }
             }.formStyle(.grouped)
+            #if os(iOS)
+            .environment(\.font, Typography.fieldValue)
+            #endif
             // A grouped macOS form right-aligns field text against the label; values read and
             // scan better starting at one leading edge, like the detail pane.
             .multilineTextAlignment(.leading)

@@ -3,6 +3,7 @@ import SwiftUI
 /// Settings > Accounts: every account signed in on this Mac, switching, adding and signing out.
 struct AccountsSettingsView: View {
     @Environment(AccountSwitcherModel.self) private var model: AccountSwitcherModel?
+    @State private var editingAccount: AccountSummary?
     @State private var confirmingSignOut: AccountSummary?
 
     var body: some View {
@@ -17,8 +18,8 @@ struct AccountsSettingsView: View {
                 }
                 Section {
                     if model.accounts.isEmpty {
-                        Text("No account is signed in.")
-                            .foregroundStyle(.secondary)
+                        ContentUnavailableView("No Accounts", systemImage: "person.crop.circle.badge.plus",
+                                               description: Text("Add an account to connect to your vault."))
                     }
                     ForEach(model.accounts) { account in
                         HStack(spacing: Spacing.headerGap) {
@@ -34,6 +35,8 @@ struct AccountsSettingsView: View {
                                     .modifier(FloatingActionStyle())
                                     .accessibilityLabel(account.switchActionLabel)
                             }
+                            Button("Edit Names…") { editingAccount = account }
+                                .modifier(FloatingActionStyle())
                             Button("Sign Out…") { confirmingSignOut = account }
                                 .modifier(FloatingActionStyle())
                                 .accessibilityLabel(account.signOutActionLabel)
@@ -53,6 +56,9 @@ struct AccountsSettingsView: View {
                         .modifier(FloatingActionStyle(prominent: true))
                         .disabled(model.isAddingAccount)
                 }
+            }
+            .sheet(item: $editingAccount) { account in
+                AccountNamesEditor(account: account, model: model)
             }
             .formStyle(.grouped)
             .modifier(SignOutConfirmation(account: $confirmingSignOut, signOut: model.onSignOut))

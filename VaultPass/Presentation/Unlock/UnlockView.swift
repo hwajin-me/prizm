@@ -8,7 +8,7 @@ import SwiftUI
 ///
 /// Modelled after the macOS Passwords lock screen: the app icon (with the inline Touch ID
 /// badge), "VaultPass Is Locked", one line naming the account (a menu to switch accounts, add one
-/// or sign out) and a pill password field whose trailing arrow unlocks. A rejected password
+/// or sign out), grouped password entry and a prominent unlock action. A rejected password
 /// shakes the field and shows one red line under it. Biometric unlock auto-triggers on
 /// appearance when enabled; the "Unlock with Touch ID" button retries it.
 struct UnlockView: View {
@@ -43,27 +43,23 @@ struct UnlockView: View {
                     .accessibilityIdentifier(AccessibilityID.Unlock.headerTitle)
 
                 // MARK: Account line — FR-003, FR-039
+                Text("Enter your master password to access your vault.")
+                    .font(Typography.screenBody)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 accountLine
             }
 
-            // MARK: Password field with inline unlock arrow
+            // MARK: Password and inline feedback
             VStack(spacing: Spacing.authHeaderGap) {
-                LockPillField(
-                    isFocused: passwordFocused,
-                    isBusy: viewModel.flowState == .loading,
-                    isError: viewModel.errorMessage != nil,
-                    canSubmit: !isUnlockDisabled,
-                    submitLabel: "Unlock",
-                    submitIdentifier: AccessibilityID.Unlock.unlockButton,
-                    submit: unlockIfReady
-                ) {
-                    // No `.password` content type, as in AuthSecretInput: macOS would open
-                    // its Passwords menu over the field as soon as it took focus.
-                    SecureField("Enter Password", text: $viewModel.password)
-                        .focused($passwordFocused)
-                        .onSubmit { unlockIfReady() }
-                        .accessibilityLabel("Master password")
-                        .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
+                LockFieldGroup(isError: viewModel.errorMessage != nil) {
+                    LockFieldRow {
+                        SecureField("Master Password", text: $viewModel.password)
+                            .focused($passwordFocused)
+                            .onSubmit { unlockIfReady() }
+                            .accessibilityLabel("Master password")
+                            .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
+                    }
                 }
                 .rejectionShake(on: viewModel.errorMessage)
 
@@ -76,8 +72,19 @@ struct UnlockView: View {
                     .font(Typography.screenBody)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(width: Spacing.lockFieldWidth)
+                    .frame(width: Spacing.authContentWidth)
             }
+            Button(action: unlockIfReady) {
+                AuthPrimaryLabel(title: "Unlock", loading: viewModel.flowState == .loading)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .frame(width: Spacing.authContentWidth)
+            .disabled(isUnlockDisabled)
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier(AccessibilityID.Unlock.unlockButton)
+
             if viewModel.biometricUnlockAvailable {
                 // Re-arms with a fresh LAContext: one that already evaluated cannot run again.
                 Button {
@@ -86,12 +93,13 @@ struct UnlockView: View {
                     Label("Unlock with \(biometricMethodName)", systemImage: Self.biometricSymbol)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .controlSize(.large)
-                .frame(width: Spacing.lockFieldWidth)
+                .frame(width: Spacing.authContentWidth)
                 .disabled(viewModel.flowState != .unlock)
             }
         }
+        .frame(width: Spacing.authContentWidth)
         .lockScreenLayout()
         .onAppear { passwordFocused = true }
         .onDisappear { viewModel.password = "" }
@@ -160,7 +168,7 @@ struct UnlockView: View {
                 .padding(.vertical, Spacing.small)
                 // Same column as the password pill below: the chip, its menu and the field
                 // share one width and centre, so nothing sticks out on either side.
-                .frame(width: Spacing.lockFieldWidth)
+                .frame(width: Spacing.authContentWidth)
                 // A glass chip: it is a control (a menu), floating above the lock screen.
                 .glassSurface(Capsule(), interactive: true)
                 .contentShape(Capsule())
