@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fix: deleting an attachment, or creating, renaming or deleting a folder or collection, while
+  switching accounts could send the change with the other account's session or update its cache.
+- Fix: a Send's text stayed in memory after it was created, closed or the vault locked, and
+  details that arrived after a lock refilled it; a list loaded before a delete could bring the
+  Send back.
+- Fix: two folders with the same name showed as one in the sidebar.
+- Fix: renaming a custom field name by letter case only was accepted but could not be saved.
+- The item list fades under the toolbar, and its section letters scroll with their rows.
+- Faster Safari page reading on pages with many web components.
+
 - Add Prizm for iPhone and iPad (`PrizmiOS/`, iOS 26): Home with favorites and categories, item
   lists, codes, search, Security Check, editor, Sends, generator, several accounts, Face ID, and
   passwords, passkeys and one-time codes through iOS AutoFill. Non-secret settings sync with the
