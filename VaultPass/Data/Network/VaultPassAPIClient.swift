@@ -28,7 +28,8 @@ protocol VaultPassAPIClientProtocol: Actor {
     func setServerEnvironment(_ environment: ServerEnvironment)
 
     /// Stores the access token used for subsequent authenticated requests.
-    func setAccessToken(_ token: String)
+    /// Async so test doubles can suspend here, as a real lock can race this call.
+    func setAccessToken(_ token: String) async
 
     /// Clears the in-memory access token.
     ///

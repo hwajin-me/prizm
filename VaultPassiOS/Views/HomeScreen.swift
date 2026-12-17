@@ -39,7 +39,8 @@ struct HomeScreen: View {
             if vault.hasSyncIssues {
                 Section { Button("Sync Issues", systemImage: "exclamationmark.triangle") { showsSyncIssues = true } }
             }
-            if !favorites.isEmpty, vault.showsInSidebar(.favorites) { favoritesSection }
+            // Filtered and sorted once per redraw.
+            if case let favorites = favorites, !favorites.isEmpty, vault.showsInSidebar(.favorites) { favoritesSection(favorites) }
             let recents = Array(vault.recentItems.prefix(5))
             if !recents.isEmpty {
                 Section("Recently Used") { ForEach(recents) { ItemLink(vault: vault, item: $0) } }
@@ -80,7 +81,7 @@ struct HomeScreen: View {
         .sheet(isPresented: $showsSyncIssues) { SyncIssuesSheet(vault: vault) }
     }
 
-    private var favoritesSection: some View {
+    private func favoritesSection(_ favorites: [VaultItem]) -> some View {
         Section {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: MobileMetrics.rowGap) {

@@ -3,6 +3,8 @@ import Foundation
 /// Message from the Safari popup. Every field is an untrusted claim: the app re-validates
 /// shape, origins and the one-use grant before any value leaves the vault.
 nonisolated struct SafariFillRequest: Decodable {
+    /// Rows one icons request may name; defined here so the request also validates on iOS.
+    static let maxIconItems = 50
     let tabID: Int?
     let frameID: Int?
     let requestID: String?
@@ -89,7 +91,7 @@ nonisolated struct SafariFillRequest: Decodable {
         if request.action == "icons" {
             // Rows of one listing, by item and grant; nothing about a single row or a value.
             guard request.tabID != nil, let itemIDs = request.itemIDs, let requestIDs = request.requestIDs,
-                  !itemIDs.isEmpty, itemIDs.count == requestIDs.count, itemIDs.count <= SafariFillSession.maxIconItems,
+                  !itemIDs.isEmpty, itemIDs.count == requestIDs.count, itemIDs.count <= Self.maxIconItems,
                   itemIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }),
                   requestIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 64 }),
                   request.itemID == nil, request.requestID == nil, request.confirmSensitive == nil,
@@ -147,6 +149,7 @@ nonisolated struct SafariFillRequest: Decodable {
 /// `unavailable`: no listener (VaultPass not running). `untrusted`: the peer's code signature
 /// failed verification (ad-hoc, different team or missing Hardened Runtime). `noAnswer`: the
 /// request was sent but no reply came, so the app may have carried it out; never send it again.
+
 nonisolated enum SafariFillError: Error {
     case invalid, origin, unavailable, untrusted, noAnswer
     /// A fill renewed its expired grant, but the item no longer matches the page it is for.
@@ -510,6 +513,8 @@ nonisolated enum SafariFillProjection {
     }
 }
 
+// The App Group socket and code-signing checks exist only on macOS.
+#if os(macOS)
 import Darwin
 import Security
 import os
@@ -852,6 +857,8 @@ nonisolated final class SafariConnection: @unchecked Sendable {
 
 /// "Save Login" and the popup's password generator. The app opens a sheet the user must
 /// confirm; nothing is saved silently, and no stored password is ever sent to the page.
+#endif
+
 nonisolated enum SafariSavePolicy {
     static let maxUsername = 512
     static let maxPassword = 1024
@@ -991,6 +998,8 @@ nonisolated enum SafariSavePolicy {
 /// Actor-confined one-use capabilities contain coordinates and IDs, never values.
 /// The remembered "last used" and "Sign in with" hints are item IDs held in app memory
 /// for the current vault generation only; nothing is written to extension storage.
+// The socket session to the Mac app; the iOS web extension talks to its native handler instead.
+#if os(macOS)
 actor SafariFillSession {
     nonisolated struct Grant: Sendable {
         let item: String; let origin: String; let top: String; let kind: String
@@ -1180,7 +1189,7 @@ actor SafariFillSession {
     /// rows appear, and an answer holds no secret.
     static let iconsPerMinute = 240
     /// Rows per icons request; the popover splits longer lists.
-    static let maxIconItems = 50
+    static let maxIconItems = SafariFillRequest.maxIconItems
     private var iconWindow = Date.distantPast
     private var iconsAdmitted = 0
 
@@ -1404,6 +1413,8 @@ actor SafariFillSession {
 /// `messageName`) to open an item's website; the extension opens that tab itself and fills the
 /// login there once, without a click (`SafariOpenAndFill`). Only the item ID and the URL cross
 /// over; the values still come from the app through the usual grant, origin and session checks.
+#endif
+
 nonisolated struct PendingOpenFill: Equatable, Sendable {
     let itemID: String
     /// Lowercased host of the opened website; the page must have exactly this host.

@@ -453,7 +453,12 @@ final class CredentialPickerModel {
         do {
             let login = try await vault.credential(record: record)
             guard attempt == generation, unlocked else { return nil }
-            return ASPasswordCredential(user: login.username ?? "", password: login.password ?? "")
+            // A passkey-only login has no password; an empty one would overwrite the site's field.
+            guard let password = login.password, !password.isEmpty else {
+                self.error = "This login has no password."
+                return nil
+            }
+            return ASPasswordCredential(user: login.username ?? "", password: password)
         } catch {
             Logger(subsystem: "com.vaultpass", category: "CredentialProvider").error("Credential unavailable: \(String(describing: type(of: error)), privacy: .public)")
             clear()

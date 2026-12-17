@@ -277,7 +277,10 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
             if let data = store.data(forKey: Self.cloudKey) {
                 let remote = try JSONDecoder().decode(SettingsSyncEnvelope.self, from: data)
                 let keys = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope.settings)) as? [String: Any] ?? [:]
-                guard keys.keys.contains(where: { key in
+                // Aliases merge per entry, outside the per-key timestamps: a name only this device
+                // has must be written even when the cloud copy is newer overall.
+                let hasOwnAliases = envelope.settings.passkeyAliases != remote.settings.passkeyAliases
+                guard hasOwnAliases || keys.keys.contains(where: { key in
                     let date = envelope.keyDates?[key] ?? envelope.modifiedAt
                     let other = remote.keyDates?[key] ?? remote.modifiedAt
                     return date > other || (date == other && (envelope.keyWriters?[key] ?? envelope.writer) > (remote.keyWriters?[key] ?? remote.writer))

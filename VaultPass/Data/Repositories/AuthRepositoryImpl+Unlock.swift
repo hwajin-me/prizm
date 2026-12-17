@@ -183,18 +183,7 @@ extension AuthRepositoryImpl {
 
         // Restore API client state so the post-unlock sync can make authenticated requests.
         // Both baseURL and accessToken are nil on a fresh app launch until restored here.
-        serverEnvironment = restoredAccount.serverEnvironment
-        await apiClient.setServerEnvironment(restoredAccount.serverEnvironment)
-
-        if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
-            await apiClient.setAccessToken(accessToken)
-            if DebugConfig.isEnabled {
-                logger.debug("[debug] unlock: baseURL and access token restored to API client")
-            }
-
-        } else {
-            logger.error("Unlock: access token not found in Keychain — sync will fail with 401")
-        }
+        try await restoreAPIClient(for: restoredAccount, userId: userId, generation: generation)
 
         // A password unlock starts a new "Require master password" interval.
         recordPasswordUnlock(for: userId)
@@ -301,6 +290,27 @@ extension AuthRepositoryImpl {
 
     /// Sets the API client's bearer token to the one of the current unlocked session,
     /// or clears it when no session is unlocked.
+    /// Points the API client at the unlocked account. A lock or account switch can finish during
+    /// these calls; this older unlock must then leave no token or server behind and must not
+    /// report success, or a locked app would keep a usable bearer token.
+    private func restoreAPIClient(for account: Account, userId: String, generation: UInt64) async throws {
+        serverEnvironment = account.serverEnvironment
+        await apiClient.setServerEnvironment(account.serverEnvironment)
+        if generation == unlockGeneration {
+            if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
+                await apiClient.setAccessToken(accessToken)
+            } else {
+                logger.error("Unlock: access token not found in Keychain — sync will fail with 401")
+            }
+        }
+        guard generation == unlockGeneration else {
+            // Put back what the newer state wants: its own server and token, or none when locked.
+            if let current = serverEnvironment { await apiClient.setServerEnvironment(current) }
+            await restoreAPIAccessToken()
+            throw SyncError.sessionChanged
+        }
+    }
+
     private func restoreAPIAccessToken() async {
         if await crypto.isUnlocked,
            let userId = try? readString(key: KeychainKey.activeUserId),
@@ -476,14 +486,7 @@ extension AuthRepositoryImpl {
         }
 
         // Restore API client state — same as unlockWithPassword().
-        serverEnvironment = restoredAccount.serverEnvironment
-        await apiClient.setServerEnvironment(restoredAccount.serverEnvironment)
-
-        if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
-            await apiClient.setAccessToken(accessToken)
-
-
-        }
+        try await restoreAPIClient(for: restoredAccount, userId: userId, generation: generation)
 
         logger.info("Biometric unlock succeeded")
         await MainActor.run {
@@ -550,13 +553,7 @@ extension AuthRepositoryImpl {
             await crypto.lockVault()
             throw SyncError.sessionChanged
         }
-        serverEnvironment = restoredAccount.serverEnvironment
-        await apiClient.setServerEnvironment(restoredAccount.serverEnvironment)
-
-        if let accessToken = try? readString(key: KeychainKey.user(userId, "accessToken")) {
-            await apiClient.setAccessToken(accessToken)
-
-        }
+        try await restoreAPIClient(for: restoredAccount, userId: userId, generation: generation)
 
         logger.info("Embedded biometric unlock succeeded")
         await MainActor.run {

@@ -163,7 +163,8 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
         guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
         let current = items.filter { !$0.isDeleted }
         let personal = current.filter { $0.organizationId == nil }
-        guard !personal.isEmpty else { throw VaultFileExportError.nothingToExport }
+        let complete = personal.filter { !$0.hasUnreadableFields }
+        guard !complete.isEmpty else { throw VaultFileExportError.nothingToExport }
         // This export writes personal items only, so the policy refuses all of it.
         if let refusal = PolicyEvaluator.exportRefusal(organizationIds: personal.map(\.organizationId), policies: policies) {
             throw VaultError.policyForbids(refusal)
@@ -171,7 +172,7 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
         let crypto = crypto
         let kdf = kdf
         let preparing = Task.detached(priority: .userInitiated) {
-            try Self.prepare(items: personal, folders: folders, format: format, password: password, kdf: kdf, crypto: crypto)
+            try Self.prepare(items: complete, folders: folders, format: format, password: password, kdf: kdf, crypto: crypto)
         }
         var prepared: PreparedExport
         do {
@@ -207,6 +208,7 @@ struct VaultFileExportUseCaseImpl: ExportVaultFileUseCase {
         }
         var summary = prepared.summary
         summary.skippedOrganizationItems = current.count - personal.count
+        summary.skippedUnreadableItems = personal.count - complete.count
         logger.info("Vault exported (\(format == .plainJSON ? "plain" : "protected", privacy: .public), \(summary.exportedItems) items)")
         return summary
     }

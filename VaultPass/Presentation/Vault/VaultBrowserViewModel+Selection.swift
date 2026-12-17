@@ -101,7 +101,8 @@ extension VaultBrowserViewModel {
         var removed: Set<String> = []
         // Items in read-only collections are skipped up front and reported, not attempted.
         let blocked = ids.filter { id in item(withID: id).map { !permissions(for: $0).delete } ?? false }
-        for id in ids where !blocked.contains(id) {
+        let skipped = Set(blocked)
+        for id in ids where !skipped.contains(id) {
             do {
                 try await deleteUseCase.execute(id: id)
                 removed.insert(id)

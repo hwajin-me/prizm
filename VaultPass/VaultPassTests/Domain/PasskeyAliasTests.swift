@@ -25,7 +25,7 @@ final class PasskeyAliasTests: XCTestCase {
         XCTAssertEqual(merged, PasskeyAlias.merge([a: removal], [a: old, b: old]))
     }
 
-    func testOverflowDropsRemovalMarkersBeforeNames() {
+    func testNamesAndRemovalMarkersDoNotEvictEachOther() {
         var entries: [String: PasskeyAlias] = [:]
         for i in 0..<PasskeyAlias.limit {
             entries[String(format: "%064x", i)] = PasskeyAlias(value: nil, modifiedAt: Date(timeIntervalSince1970: 1000), writer: "a")
@@ -33,7 +33,7 @@ final class PasskeyAliasTests: XCTestCase {
         let named = String(repeating: "f", count: 64)
         entries[named] = PasskeyAlias(value: "Work", modifiedAt: Date(timeIntervalSince1970: 1), writer: "a")
         let result = PasskeyAlias.bounded(entries)
-        XCTAssertEqual(result.count, PasskeyAlias.limit)
+        XCTAssertEqual(result.count, PasskeyAlias.limit + 1)
         XCTAssertEqual(result[named]?.value, "Work")
     }
 }

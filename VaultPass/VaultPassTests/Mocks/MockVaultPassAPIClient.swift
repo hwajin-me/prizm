@@ -248,7 +248,12 @@ actor MockVaultPassAPIClient: VaultPassAPIClientProtocol {
         configuredEnvironment = environment
     }
 
-    func setAccessToken(_ token: String) {
+    /// Runs before the token is stored (e.g. a lock that finishes while an unlock restores it).
+    var beforeSetAccessToken: (@Sendable () async -> Void)?
+    func setBeforeSetAccessToken(_ hook: (@Sendable () async -> Void)?) { beforeSetAccessToken = hook }
+
+    func setAccessToken(_ token: String) async {
+        await beforeSetAccessToken?()
         storedAccessToken = token
     }
 

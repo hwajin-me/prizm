@@ -1,0 +1,24 @@
+/* Isolated-world compatibility adapter. Never accepts window.postMessage. */
+(() => {
+    if (globalThis.__vaultpassBridge) return;
+    globalThis.__vaultpassBridge = true;
+    const listeners = [];
+    const waiting = new Map();
+    globalThis.safari = {
+        self: {addEventListener: (name, fn) => { if (name === 'message') listeners.push(fn); }},
+        extension: {dispatchMessage: (name, message) => {
+            if (name !== 'vaultpass.reply') return;
+            const done = waiting.get(message.id);
+            if (done) { waiting.delete(message.id); done(message); }
+        }}
+    };
+    browser.runtime.onMessage.addListener(message => {
+        if (!message || !['vaultpass.snapshot', 'vaultpass.fill'].includes(message.name)) return;
+        return new Promise(resolve => {
+            const id = crypto.randomUUID();
+            const timer = setTimeout(() => { waiting.delete(id); resolve({status: 'timeout'}); }, 3000);
+            waiting.set(id, result => { clearTimeout(timer); resolve(result); });
+            for (const listener of listeners) listener({name: message.name, message: {...message.payload, id}});
+        });
+    });
+})();

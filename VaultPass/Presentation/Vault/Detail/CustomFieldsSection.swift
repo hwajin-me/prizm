@@ -73,8 +73,10 @@ struct CustomFieldsSection: View {
 
     var body: some View {
         let positions = shownPositions ?? Self.visibleIndices(fields)
+        // Parsed once per redraw, not once per row.
+        let entries = CustomFieldSectionDraft(fields.map(DraftCustomField.init)).entries
         ForEach(positions, id: \.self) { index in
-            customFieldRow(fields[index], position: index)
+            customFieldRow(fields[index], draftField: entries[index].field)
         }
     }
 
@@ -84,9 +86,8 @@ struct CustomFieldsSection: View {
     }
 
     @ViewBuilder
-    private func customFieldRow(_ field: CustomField, position: Int) -> some View {
+    private func customFieldRow(_ field: CustomField, draftField: DraftCustomField) -> some View {
         let normalized = field.type == .text ? LegacyCustomFieldNormalizer.normalize(field.value ?? "") : LegacyCustomFieldNormalizer.Result(value: field.value ?? "", kind: nil)
-        let draftField = CustomFieldSectionDraft(fields.map(DraftCustomField.init)).entries[position].field
         let kind = draftField.kind ?? normalized.kind ?? CustomFieldKind.fallback(field.type)
         let country = draftField.country ?? identityCountry
         let raw = normalized.value

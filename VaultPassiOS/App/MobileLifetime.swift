@@ -30,7 +30,14 @@ final class MobileLifetime: ObservableObject {
         self.container = container
         self.root = root
         guard !AppContainer.isRunningTests else { return }
-        shield.isNeeded = { [weak root] in root?.isVaultUnlocked ?? false }
+        // Sign-in shows a typed code or address, so it is covered too. The unlock screen is not:
+        // the Face ID prompt deactivates the scene and the cover would flash behind it.
+        shield.isNeeded = { [weak root] in
+            guard let root else { return false }
+            if root.isVaultUnlocked { return true }
+            if case .unlock = root.screen { return false }
+            return true
+        }
         shield.beforeReveal = { [weak self] in
             guard let self, root.isVaultUnlocked else { return false }
             return lockIfDue()

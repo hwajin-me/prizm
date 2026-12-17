@@ -1,0 +1,65 @@
+{
+  "name": {
+    "message": "VaultPass"
+  },
+  "description": {
+    "message": "Fill from your VaultPass vault"
+  },
+  "unlock": {
+    "message": "Unlock with biometrics"
+  },
+  "lock": {
+    "message": "Lock"
+  },
+  "open": {
+    "message": "Open VaultPass"
+  },
+  "search": {
+    "message": "Search logins"
+  },
+  "fill": {
+    "message": "Fill login"
+  },
+  "code": {
+    "message": "Fill one-time code"
+  },
+  "locked": {
+    "message": "Unlock to use your vault."
+  },
+  "empty": {
+    "message": "No matching login or field on this page."
+  },
+  "openApp": {
+    "message": "Biometric unlock unavailable. Open VaultPass to unlock or enable biometrics."
+  },
+  "refused": {
+    "message": "This login can’t be filled on this page."
+  },
+  "expired": {
+    "message": "The page or session changed. Unlock and try again."
+  },
+  "busy": {
+    "message": "Please wait."
+  },
+  "invalid": {
+    "message": "Unsupported page or message."
+  },
+  "unlocked": {
+    "message": "Choose a login."
+  },
+  "ok": {
+    "message": "Filled."
+  },
+  "reprompt": {
+    "message": "Needs your master password. Use the VaultPass app."
+  },
+  "unreadable": {
+    "message": "Some fields could not be decrypted."
+  },
+  "otherSite": {
+    "message": "Saved for another website."
+  },
+  "unavailable": {
+    "message": "VaultPass could not be reached. Open the app, then try again."
+  }
+}

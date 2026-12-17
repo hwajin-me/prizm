@@ -49,11 +49,15 @@ nonisolated struct VaultExportSummary: Equatable, Sendable {
     var skippedAttachments = 0
     /// Passkey private keys never leave VaultPass's encrypted items in a readable form.
     var skippedPasskeys = 0
+    /// Items not written because some fields did not decrypt: an empty value in a backup would
+    /// look like the real one and replace it on restore.
+    var skippedUnreadableItems = 0
 
     var description: String {
         var text = "Exported \(exportedItems) \(exportedItems == 1 ? "item" : "items") and \(exportedFolders) \(exportedFolders == 1 ? "folder" : "folders")."
         let skipped = [("organization items", skippedOrganizationItems), ("attachments", skippedAttachments),
-                       ("passkeys", skippedPasskeys)].filter { $0.1 > 0 }.map { "\($0.1) \($0.0)" }
+                       ("passkeys", skippedPasskeys),
+                       ("items with fields that could not be decrypted", skippedUnreadableItems)].filter { $0.1 > 0 }.map { "\($0.1) \($0.0)" }
         if !skipped.isEmpty { text += " Not included: " + skipped.joined(separator: ", ") + "." }
         return text
     }

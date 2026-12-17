@@ -217,11 +217,17 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
         }
         if let index = layout.storage, let value = fields[index].value,
            let metadata = try? CustomFieldSections.decode(value) {
+            // One lookup table: searching every reference per field is quadratic.
+            var references: [FieldKey: CustomFieldSections.Reference] = [:]
+            for reference in metadata.sections.flatMap(\.fields) + metadata.ungrouped {
+                let key = FieldKey(name: reference.name, occurrence: reference.occurrence)
+                if references[key] == nil { references[key] = reference }
+            }
             var seen: [String: Int] = [:]
             for index in entries.indices {
                 let name = entries[index].field.name
                 let occurrence = seen[name, default: 0]; seen[name] = occurrence + 1
-                if let reference = (metadata.sections.flatMap(\.fields) + metadata.ungrouped).first(where: { $0.name == name && $0.occurrence == occurrence }) {
+                if let reference = references[FieldKey(name: name, occurrence: occurrence)] {
                     entries[index].field.kind = reference.kind ?? entries[index].field.kind
                     entries[index].field.choices = reference.choices
                     entries[index].field.country = reference.country
@@ -229,6 +235,11 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
             }
         }
         problem = layout.problem
+    }
+
+    private struct FieldKey: Hashable {
+        let name: String
+        let occurrence: Int
     }
 
     /// The value `fields()` would store, or nil when it stores none or keeps what is there.

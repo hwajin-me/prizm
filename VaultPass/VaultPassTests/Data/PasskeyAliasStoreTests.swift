@@ -43,6 +43,6 @@ final class PasskeyAliasStoreTests: XCTestCase {
         let extra = Data("extra".utf8)
         try PasskeyAliasStore.set("Work", credentialID: extra, in: &settings)
         XCTAssertEqual(settings.passkeyAliases[PasskeyAliasStore.key(extra)]?.value, "Work")
-        XCTAssertLessThanOrEqual(settings.passkeyAliases.count, PasskeyAlias.limit)
+        XCTAssertLessThanOrEqual(settings.passkeyAliases.count, PasskeyAlias.limit * 2)
     }
 }

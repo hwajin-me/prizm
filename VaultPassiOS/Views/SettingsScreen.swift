@@ -39,6 +39,10 @@ struct SettingsScreen: View {
             Section {
                 link("Security", "lock", .blue) { SecuritySettings(container: container, settings: settings) }
                 link("AutoFill", "keyboard", .green) { AutoFillSettings(settings: settings) }
+                Label {
+                    Text("Enable VaultPass in Settings → Apps → Safari → Extensions, then open VaultPass from Safari’s page menu.")
+                        .font(.body)
+                } icon: { Image(systemName: "puzzlepiece.extension") }
                 link("Appearance", "paintbrush", .purple) { AppearanceSettings(settings: settings) }
                 link("Generator", "wand.and.stars", .indigo) { GeneratorSettingsPane() }
                 link("Custom Fields", "list.bullet.rectangle", .brown) { CustomFieldSettingsPane(viewModel: settings) }

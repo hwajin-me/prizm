@@ -14,7 +14,7 @@ nonisolated enum PasskeyAliasStore {
                     now: Date = Date(), writer: String = UUID().uuidString) throws {
         let key = key(credentialID)
         let name = PasskeyAlias.normalized(alias)
-        // Removal markers do not count: `bounded` evicts the oldest ones to make room for a name.
+        // Removal markers do not count; `PasskeyAlias.bounded` keeps room for them separately.
         let others = settings.passkeyAliases.filter { $0.key != key && $0.value.value != nil }.count
         guard name == nil || others < PasskeyAlias.limit else { throw Failure.capacity }
         let observed = settings.passkeyAliases.values.map(\.modifiedAt).max() ?? .distantPast

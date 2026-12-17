@@ -319,6 +319,35 @@ final class AuthRepositoryImplTests: XCTestCase {
         XCTAssertEqual(postCount, 1, "unlockWithPassword should post .vaultDidUnlock exactly once")
     }
 
+    /// A lock that completes while the unlock restores the API client wins: no bearer token stays
+    /// in memory and nobody is told the vault was unlocked.
+    func testLockDuringAPIRestoreLeavesNoTokenAndNoUnlockNotice() async throws {
+        let userId = "user-001"
+        let env = ServerEnvironment(base: URL(string: "https://vault.example.com")!, overrides: nil)
+        let kdf = KdfParams(type: .pbkdf2, iterations: 600_000, memory: nil, parallelism: nil)
+        mockKeychain.seed(key: "bw.macos:activeUserId", value: userId)
+        mockKeychain.seed(key: "bw.macos:\(userId):email", value: "alice@example.com")
+        mockKeychain.seed(key: "bw.macos:\(userId):encUserKey", value: "2.encKey==")
+        mockKeychain.seed(key: "bw.macos:\(userId):accessToken", value: "old-token")
+        mockKeychain.seed(key: "bw.macos:\(userId):kdfParams",
+                          value: String(data: try JSONEncoder().encode(kdf), encoding: .utf8)!)
+        mockKeychain.seed(key: "bw.macos:\(userId):serverEnvironment",
+                          value: String(data: try JSONEncoder().encode(env), encoding: .utf8)!)
+        var posted = false
+        let observer = NotificationCenter.default.addObserver(forName: .vaultDidUnlock, object: nil, queue: nil) { _ in posted = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let repository = try XCTUnwrap(sut)
+        await mockAPI.setBeforeSetAccessToken { await repository.lockVault() }
+
+        do {
+            _ = try await repository.unlockWithPassword(Data("masterPassword1!".utf8))
+            XCTFail("A superseded unlock must not succeed")
+        } catch { XCTAssertEqual(error as? SyncError, .sessionChanged) }
+        let token = await mockAPI.storedAccessToken
+        XCTAssertNil(token)
+        XCTAssertFalse(posted)
+    }
+
     /// unlockWithPassword reads the email key exactly once — not once directly and again
     /// inside account(for:). Duplicate reads produce extra keychain prompts on every build.
     func testUnlockWithPassword_emailReadExactlyOnce() async throws {

@@ -52,7 +52,7 @@ struct ItemListScreen: View {
             .environment(\.editMode, $editMode)
             .onAppear(perform: activate)
             .onChange(of: selection) { stopSelecting(); activate() }
-            .onChange(of: vault.list.items.map(\.id)) { _, ids in selected.formIntersection(ids) }
+            .onChange(of: selected.isEmpty ? [] : vault.list.items.map(\.id)) { _, ids in selected.formIntersection(ids) }
     }
 
     /// The view model holds one list at a time; the screen that is showing claims it.

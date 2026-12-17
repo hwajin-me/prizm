@@ -13,13 +13,14 @@ nonisolated struct PasskeyAlias: Codable, Equatable, Sendable {
     }
     static func bounded(_ entries: [String: Self]) -> [String: Self] {
         let valid = entries.filter { $0.key.count == 64 && $0.key.allSatisfy(\.isHexDigit) }
-        // Over the limit, drop removal markers before names and older entries before newer ones;
-        // the key breaks ties so every device keeps the same set.
-        let kept = valid.sorted { a, b in
-            if (a.value.value == nil) != (b.value.value == nil) { return a.value.value != nil }
-            if a.value.modifiedAt != b.value.modifiedAt { return a.value.modifiedAt > b.value.modifiedAt }
-            return a.key < b.key
-        }.prefix(limit)
+        // Names and removal markers have separate room. A marker dropped to make space for a name
+        // would let an offline device bring the removed name back. The newest entries win and the
+        // key breaks ties, so every device keeps the same set.
+        let newestFirst = valid.sorted { a, b in
+            a.value.modifiedAt != b.value.modifiedAt ? a.value.modifiedAt > b.value.modifiedAt : a.key < b.key
+        }
+        let kept = newestFirst.filter { $0.value.value != nil }.prefix(limit)
+            + newestFirst.filter { $0.value.value == nil }.prefix(limit)
         return Dictionary(uniqueKeysWithValues: kept.map { key, entry in
             var entry = entry
             entry.value = entry.value.flatMap(normalized)
