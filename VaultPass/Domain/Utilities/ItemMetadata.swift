@@ -11,7 +11,6 @@ import Foundation
 nonisolated enum LegacyNames {
     static let fieldPrefix = "prizm:"
     static let iconAttachment = "prizm-icon.png"
-    static let offlineDomain = "prizm.offline-snapshot.v1"
     static func field(_ name: String) -> String {
         name.hasPrefix("vaultpass:") ? fieldPrefix + name.dropFirst("vaultpass:".count) : name
     }

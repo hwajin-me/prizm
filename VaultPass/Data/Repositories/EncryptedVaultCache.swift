@@ -212,10 +212,10 @@ actor EncryptedVaultCache {
     /// never read as "no key" or "generation 0".
     private func isAuthentic(_ snapshot: EncryptedVaultSnapshot) throws -> Bool {
         guard let integrity = snapshot.integrity, integrity.version == 1, let key = try macKey(create: false) else { return false }
+        // Only the current domain: snapshots of the old app live in its own App Group and
+        // keychain, which this app cannot reach, so there is nothing legacy to verify.
         let current = try message(snapshot, generation: integrity.generation)
-        let legacy = try message(snapshot, generation: integrity.generation, domain: LegacyNames.offlineDomain)
-        guard HMAC<SHA256>.isValidAuthenticationCode(integrity.tag, authenticating: current, using: key)
-            || HMAC<SHA256>.isValidAuthenticationCode(integrity.tag, authenticating: legacy, using: key) else { return false }
+        guard HMAC<SHA256>.isValidAuthenticationCode(integrity.tag, authenticating: current, using: key) else { return false }
         return integrity.generation >= (try storedGeneration(snapshot.accountID) ?? 0)
     }
 
