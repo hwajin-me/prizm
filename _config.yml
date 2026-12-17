@@ -1,0 +1,26 @@
+# Publish only the public landing page, policy, feed and domain configuration.
+include: []
+exclude:
+  - VaultPass
+  - VaultPassiOS
+  - LocalPackages
+  - ExportOptions.plist
+  - target
+  - .gradle
+  - node_modules
+  - Scripts
+  - openspec
+  - dist
+  - .build
+  - build
+  - Casks
+  - "*.xcodeproj"
+  - "*.xcworkspace"
+  - docs
+  - specs
+  - CLAUDE.md
+  - AGENTS.md
+  - CONSTITUTION.md
+  - DEVELOPMENT.md
+  - CHANGELOG.md
+  - LICENSE

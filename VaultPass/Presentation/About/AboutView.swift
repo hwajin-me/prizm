@@ -38,6 +38,15 @@ struct AboutView: View {
 
             Spacer().frame(height: Spacing.authCardGap)
 
+            Link(destination: viewModel.privacyPolicyURL) {
+                Label("Privacy Policy", systemImage: "hand.raised")
+                    .font(Typography.fieldLabel)
+            }
+            .accentLinkButton()
+            .accessibilityLabel("Privacy Policy")
+
+            Spacer().frame(height: Spacing.authCardGap)
+
             // Built with
             builtWithSection
 

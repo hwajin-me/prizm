@@ -1,0 +1,36 @@
+---
+title: Privacy Policy
+permalink: /privacy/
+---
+
+# VaultPass Privacy Policy
+
+Effective date: 2026-12-17
+
+VaultPass is a client for a Bitwarden-compatible server you choose. You do not create an account with the VaultPass developer. VaultPass includes no analytics, advertising or tracking SDKs, and the developer does not operate a service that receives your vault.
+
+## Network requests and recipients
+
+Your vault contents are end-to-end encrypted on your device before synchronization with your selected server. The master password and decrypted vault are not sent to that server. Authentication and server API calls do send account identifiers such as your email, authentication proofs, session tokens, device information and request metadata; these are not all end-to-end encrypted vault fields. The server operator controls its own retention and privacy practices. Network providers also see connection metadata such as your IP address.
+
+Website icons: the icon loader sends website domain names (not passwords or full saved URLs) to your server's HTTPS icon service, including a configured icon endpoint override. For Bitwarden cloud it uses icons.bitwarden.net or icons.bitwarden.eu. These operators can see the requested domains and connection metadata. There is currently no user-facing switch to disable website icon requests. Private/local domains are filtered. Custom remote image icons can also contact the HTTPS image host specified in an item.
+
+Security Check uses the Have I Been Pwned Pwned Passwords range API at api.pwnedpasswords.com. It hashes a password locally with SHA-1 and sends only the first five hexadecimal characters of the hash; returned suffixes are compared locally (k-anonymity). It does not send the password or complete hash. The service receives the prefix and connection metadata.
+
+Email forwarding providers are contacted only when you configure and use them. Requests go to the selected provider or configured server with the API credential and alias-generation inputs required by that provider (for example domain and description). Their policies apply.
+
+Optional settings synchronization uses Apple's iCloud key-value storage for non-secret preferences only. It does not synchronize vault secrets, authentication tokens or biometric keys through that settings store.
+
+On macOS, the direct-download build checks a GitHub-hosted release feed (including its release CDN) and can download updates from GitHub. These requests disclose normal connection metadata and may use a conditional request identifier. The App Store build excludes this updater. The iOS app does not use it.
+
+## On your device
+
+Secrets and authentication material are stored using the system Keychain. VaultPass keeps an encrypted offline vault cache and uses an App Group and shared Keychain access so its app and credential/Safari extensions can cooperate. Preferences and non-secret metadata are also stored locally. Decrypted vault data is used in memory while unlocked; locking clears active decrypted state. Device security and other software with access to your device still matter.
+
+Copying a secret places it on the system clipboard so another app can paste it. VaultPass marks copied secrets as concealed on macOS and restricts clipboard propagation where the platform supports it. It schedules clearing according to the clipboard timeout and avoids overwriting a newer clipboard value. Other apps or clipboard tools may read or retain copied content before it clears; clearing is not a guarantee against that access.
+
+## Children and contact
+
+VaultPass is not directed to children and does not knowingly collect children's personal information. Your chosen server and any configured services have their own terms and age requirements.
+
+For privacy questions or reports, open an issue at [hwajin-me/vaultpass](https://github.com/hwajin-me/vaultpass/issues). Issues are public: do not include passwords, vault exports, tokens or other private information. Policy changes will be published here with an updated effective date.

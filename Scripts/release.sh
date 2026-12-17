@@ -34,6 +34,7 @@ PROFILE_DIR="${PROFILE_DIR:-$HOME/Library/Application Support/VaultPassRelease}"
 APP_PROFILE="${APP_PROFILE:-$PROFILE_DIR/app.provisionprofile}"
 EXT_PROFILE="${EXT_PROFILE:-$PROFILE_DIR/ext.provisionprofile}"
 SAFARI_PROFILE="${SAFARI_PROFILE:-$PROFILE_DIR/safari.provisionprofile}"
+NOTARY_PROFILE_SET="${NOTARY_PROFILE:-}"   # set: the caller chose a profile, never substitute it
 NOTARY_PROFILE="${NOTARY_PROFILE:-vaultpass}"
 SIGN_ONLY="${SIGN_ONLY:-0}"
 NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
@@ -97,6 +98,14 @@ fi
 
 [ -n "${APP_PROFILE:-}" ] && [ -f "$APP_PROFILE" ] || fail "Set APP_PROFILE to the Developer ID profile of $APP_ID."
 if [ "$SIGN_ONLY" != 1 ]; then
+    # Notary credentials belong to the Apple ID, not the app: a profile saved under the old
+    # name still works. Used only when none is saved under the new name.
+    if ! xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null 2>&1 && [ -z "${NOTARY_PROFILE_SET:-}" ] &&
+        xcrun notarytool history --keychain-profile prizm >/dev/null 2>&1; then
+        echo "! Using the notary profile saved as \"prizm\". Save it as \"$NOTARY_PROFILE\" once with:" >&2
+        echo "  xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <Apple ID> --team-id $TEAM_ID" >&2
+        NOTARY_AUTH=(--keychain-profile prizm)
+    fi
     xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null 2>&1 ||
         fail "No notarytool credentials saved as \"$NOTARY_PROFILE\". Save them once with:
   xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <Apple ID> --team-id $TEAM_ID"

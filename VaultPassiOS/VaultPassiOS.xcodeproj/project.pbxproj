@@ -151,6 +151,7 @@
 		406ED69AD15D797C39E30725 /* IdentityDocumentTemplateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1AB0BE536A10107DE218563 /* IdentityDocumentTemplateTests.swift */; };
 		40B215E7EDC3661957E8CF50 /* UnlockUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2B73170ACF9446C4836BBB /* UnlockUseCase.swift */; };
 		40B431ADAC2EA5F4AA495AD7 /* VaultPassAPIClient+Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C4434303FF6ACF0B9FB0253 /* VaultPassAPIClient+Auth.swift */; };
+		40E06B4C25128C9724990D22 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6870D0172AFCF27355E73145 /* PrivacyInfo.xcprivacy */; };
 		4104E03388B89C3F072FDFD3 /* UsernameGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37153CBB3D0B64EF571CE908 /* UsernameGenerator.swift */; };
 		411289073E64B91E5790EF3E /* URIMatchRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E38AC811C875235B735AE44 /* URIMatchRulesTests.swift */; };
 		416FB7F34B34846CB61DDFB3 /* CheckBreachedPasswordsUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 804FE629CBD90FE0D7C958E1 /* CheckBreachedPasswordsUseCase.swift */; };
@@ -784,6 +785,7 @@
 		675CB9F9866E7E10D582516A /* LoginEditForm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LoginEditForm.swift; path = ../VaultPass/Presentation/Vault/Edit/LoginEditForm.swift; sourceTree = "<group>"; };
 		685DBD0F502F90F87E2C96AF /* CardDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CardDetailView.swift; path = ../VaultPass/Presentation/Vault/Detail/CardDetailView.swift; sourceTree = "<group>"; };
 		686435188140B791BBE7A1B0 /* SyncLabelFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SyncLabelFormatter.swift; path = ../VaultPass/Presentation/Vault/SyncLabelFormatter.swift; sourceTree = "<group>"; };
+		6870D0172AFCF27355E73145 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		68DD0D1779C02F53964E53DD /* AuthRepositoryVerificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthRepositoryVerificationTests.swift; sourceTree = "<group>"; };
 		69384E002EEB9054281D958E /* VaultContextStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultContextStore.swift; sourceTree = "<group>"; };
 		6B21842E85DC37F0BACC1CE1 /* MetadataIconLoading.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataIconLoading.swift; sourceTree = "<group>"; };
@@ -1561,6 +1563,7 @@
 				7E475EB14B5AE85FE46C6614 /* PrivacyInfo.xcprivacy */,
 				9E83437A73D67EEE9CB09A26 /* App */,
 				FDF52BD5AABB88F1CC77E1FF /* Components */,
+				C69732427E7D725A36BE4347 /* CredentialProvider */,
 				6D65006844F7D196E7EC4C2C /* Data */,
 				7A711FD9ECBC352EAD2322F4 /* Packages */,
 				4C1B8B62DC65BC2DEFF75AF3 /* prizm */,
@@ -1903,6 +1906,14 @@
 			name = Attachments;
 			sourceTree = "<group>";
 		};
+		C69732427E7D725A36BE4347 /* CredentialProvider */ = {
+			isa = PBXGroup;
+			children = (
+				6870D0172AFCF27355E73145 /* PrivacyInfo.xcprivacy */,
+			);
+			path = CredentialProvider;
+			sourceTree = "<group>";
+		};
 		D3ADE1121956DD844D779931 /* Data */ = {
 			isa = PBXGroup;
 			children = (
@@ -2189,6 +2200,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				40E06B4C25128C9724990D22 /* PrivacyInfo.xcprivacy in Resources */,
 				59525CC885371C1F3458BB0B /* public_suffix_list.dat in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

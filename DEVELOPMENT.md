@@ -222,3 +222,21 @@ active compilation conditions. This excludes the self-updater and its UI. No
 App Store scheme or configuration is created yet. The owner must configure App
 Store signing and capabilities, supply the export compliance answer and privacy
 policy URL, and complete the app information and submission in App Store Connect.
+
+## App Store distribution
+
+See [the per-platform App Store checklist](docs/APP_STORE.md) for privacy disclosures, export compliance, review notes, signing and local archive/export commands.
+
+## Public policy and update feed
+
+Owner prerequisites: configure DNS CNAME `vaultpass` → `hwajin-me.github.io`, set the
+GitHub Pages custom domain to `vaultpass.myong.us` (main branch, repository root),
+and enable **Enforce HTTPS** once the certificate is ready. Confirm
+https://vaultpass.myong.us/privacy/ is public before App Store submission.
+
+Stable direct updates try https://vaultpass.myong.us/update.json first, then the
+GitHub release manifest; a missing release manifest falls back once to the API.
+GitHub backoff does not block the custom feed. Archive hosts remain restricted to GitHub.
+The non-draft release follow-up commit publishes the verified manifest beside the cask.
+For drafts, publish the release first, then follow the script's manual copy/commit step.
+No initial feed is provided: v1.0.6 was Prizm (`us.myong.prizm`), not VaultPass.

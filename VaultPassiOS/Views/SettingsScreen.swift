@@ -68,7 +68,14 @@ private struct AboutRows: View {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "–") (\(info?["CFBundleVersion"] as? String ?? "–"))"
     }
-    var body: some View { LabeledContent("Version", value: version) }
+    var body: some View {
+        LabeledContent("Version", value: version)
+        Link(destination: Config.privacyPolicyURL) {
+            Label("Privacy Policy", systemImage: "hand.raised")
+                .font(Typography.fieldLabel)
+        }
+        .accessibilityLabel("Privacy Policy")
+    }
 }
 
 private extension SettingsSyncViewModel {

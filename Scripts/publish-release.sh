@@ -74,14 +74,16 @@ if [ -n "${NOTES_FILE:-}" ]; then ARGS+=(--notes-file "$NOTES_FILE"); else ARGS+
 [ "${DRAFT:-0}" != 1 ] || ARGS+=(--draft)
 gh release create "$TAG" "$ZIP" "dist/update.json" "${ARGS[@]}"
 if [ "${DRAFT:-0}" = 1 ]; then
-    echo "✓ Draft created. After publishing it: Scripts/update-cask.sh $VERSION $SHA, then commit and push."
+    echo "✓ Draft created. After publishing it: Scripts/update-cask.sh $VERSION $SHA; cp dist/update.json update.json; then commit both files and push."
     exit 0
 fi
 
 # Only now can Homebrew download the file, so the cask changes last.
 Scripts/update-cask.sh "$VERSION" "$SHA"
-if ! git diff --quiet -- Casks/vaultpass.rb; then
-    git commit -q -m "chore: update Homebrew cask to $VERSION" -- Casks/vaultpass.rb
+cp dist/update.json update.json
+git add -- Casks/vaultpass.rb update.json
+if ! git diff --cached --quiet -- Casks/vaultpass.rb update.json; then
+    git commit -q -m "chore: update release feed and Homebrew cask to $VERSION" -- Casks/vaultpass.rb update.json
     git push origin HEAD:main
 fi
 echo "✓ Released VaultPass $VERSION."

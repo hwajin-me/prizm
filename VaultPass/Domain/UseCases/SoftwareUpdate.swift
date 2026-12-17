@@ -286,7 +286,8 @@ nonisolated protocol SoftwareUpdateService: Sendable {
 
 nonisolated enum SoftwareUpdatePolicy {
     static let repository = "hwajin-me/vaultpass"
-    static let stableManifestURL = URL(string: "https://github.com/\(repository)/releases/latest/download/update.json")!
+    static let stableManifestURL = URL(string: "https://vaultpass.myong.us/update.json")!
+    static let releaseManifestURL = URL(string: "https://github.com/\(repository)/releases/latest/download/update.json")!
     static let latestReleaseURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     /// The signed, zipped app is far below this; anything larger is not ours.
     static let maximumArchiveBytes = 200 * 1024 * 1024

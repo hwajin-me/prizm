@@ -5,7 +5,7 @@ import os
 
 /// Answers GitHub release requests without a network and records what was sent.
 private nonisolated final class ReleaseServer: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) -> (status: Int, headers: [String: String], body: Data)
+    typealias Handler = @Sendable (URLRequest) throws -> (status: Int, headers: [String: String], body: Data)
 
     private struct State {
         var handler: Handler?
@@ -38,7 +38,12 @@ private nonisolated final class ReleaseServer: URLProtocol, @unchecked Sendable 
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        let answer = handler(request)
+        let answer: (status: Int, headers: [String: String], body: Data)
+        do { answer = try handler(request) }
+        catch {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         guard let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1",
                                              headerFields: answer.headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
@@ -116,27 +121,84 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
         }
     }
 
-    func testManifestSuccessUsesRepositoryCDNURL() async throws {
+    func testManifestSuccessUsesCustomDomain() async throws {
         ReleaseServer.handler = { _ in (200, [:], Self.json(Self.release("v1.1.0"))) }
         _ = try await makeService().check(current: current, includePrereleases: false)
         XCTAssertEqual(ReleaseServer.requests.map(\.url), [SoftwareUpdatePolicy.stableManifestURL])
     }
 
+    func testCustomFeedFailuresFallBackToCDN() async throws {
+        for failure in [0, 404, 500, 200] {
+            ReleaseServer.reset()
+            ReleaseServer.handler = { request in
+                if request.url == SoftwareUpdatePolicy.stableManifestURL {
+                    if failure == 0 { throw URLError(.cannotFindHost) }
+                    return (failure, [:], Data("invalid JSON".utf8))
+                }
+                return (200, [:], Self.json(Self.release("v1.1.0")))
+            }
+            let result = try await makeService().check(current: current, includePrereleases: false)
+            guard case .available = result else { return XCTFail("expected CDN release") }
+            XCTAssertEqual(ReleaseServer.requests.map(\.url),
+                           [SoftwareUpdatePolicy.stableManifestURL, SoftwareUpdatePolicy.releaseManifestURL])
+        }
+    }
+
+    func testCustomFeedCannotAuthorizeNonGitHubArchive() async {
+        var release = Self.release("v1.1.0")
+        var assets = release["assets"] as! [[String: Any]]
+        assets[0]["browser_download_url"] = "https://vaultpass.myong.us/VaultPass-1.1.0.zip"
+        release["assets"] = assets
+        let body = Self.json(release)
+        ReleaseServer.handler = { _ in (200, [:], body) }
+        do {
+            _ = try await makeService().check(current: current, includePrereleases: false)
+            XCTFail("untrusted archive")
+        } catch { XCTAssertEqual(error as? UpdateError, .noArchive) }
+        XCTAssertEqual(ReleaseServer.requests.count, 2, "validation failure falls back")
+    }
+
+    func testCacheDoesNotReuseAnotherURLsETagOrBody() async throws {
+        let defaults = AppDefaults.ephemeral()
+        let cache = UpdateResponseCache(defaults: defaults)
+        cache.store(StoredReleaseResponse(url: SoftwareUpdatePolicy.releaseManifestURL.absoluteString,
+                                         etag: "cdn", body: Self.json(Self.release("v9.0.0"))))
+        ReleaseServer.handler = { request in
+            if request.url == SoftwareUpdatePolicy.stableManifestURL {
+                XCTAssertNil(request.value(forHTTPHeaderField: "If-None-Match"))
+                return (304, [:], Data())
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), "cdn")
+            return (304, [:], Data())
+        }
+        let result = try await makeService(defaults: defaults).check(current: current, includePrereleases: false)
+        guard case .available(let update) = result else { return XCTFail("expected cached CDN release") }
+        XCTAssertEqual(update.version.description, "9.0.0")
+    }
+
+    func testGitHubBackoffDoesNotBlockCustomFeed() async throws {
+        let defaults = AppDefaults.ephemeral()
+        UpdateResponseCache(defaults: defaults).retryAfter = now.addingTimeInterval(3600)
+        ReleaseServer.handler = { _ in (200, [:], Self.json(Self.release("v1.1.0"))) }
+        _ = try await makeService(defaults: defaults).check(current: current, includePrereleases: false)
+        XCTAssertEqual(ReleaseServer.requests.map(\.url), [SoftwareUpdatePolicy.stableManifestURL])
+    }
+
     func testManifest404FallsBackOnceToAPI() async throws {
         ReleaseServer.handler = { request in
-            request.url == SoftwareUpdatePolicy.stableManifestURL
+            request.url != SoftwareUpdatePolicy.latestReleaseURL
                 ? (404, [:], Data()) : (200, [:], Self.json(Self.release("v1.1.0")))
         }
         _ = try await makeService().check(current: current, includePrereleases: false)
         XCTAssertEqual(ReleaseServer.requests.map(\.url),
-                       [SoftwareUpdatePolicy.stableManifestURL, SoftwareUpdatePolicy.latestReleaseURL])
+                       [SoftwareUpdatePolicy.stableManifestURL, SoftwareUpdatePolicy.releaseManifestURL, SoftwareUpdatePolicy.latestReleaseURL])
     }
 
     func testManifestAndAPIBoth404StopAfterOneFallback() async throws {
         ReleaseServer.handler = { _ in (404, [:], Data()) }
         let result = try await makeService().check(current: current, includePrereleases: false)
         XCTAssertEqual(result, .noReleasePublished)
-        XCTAssertEqual(ReleaseServer.requests.count, 2)
+        XCTAssertEqual(ReleaseServer.requests.count, 3)
     }
 
     func testStableManifestRejectsDraftPrereleaseAndMalformedTag() async throws {
@@ -153,7 +215,7 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
     func testRepositoryURLsAndRedirectHosts() {
         let repo = SoftwareUpdatePolicy.repository
         XCTAssertEqual(SoftwareUpdatePolicy.stableManifestURL.absoluteString,
-                       "https://github.com/\(repo)/releases/latest/download/update.json")
+                       "https://vaultpass.myong.us/update.json")
         XCTAssertEqual(SoftwareUpdatePolicy.latestReleaseURL.absoluteString,
                        "https://api.github.com/repos/\(repo)/releases/latest")
         XCTAssertEqual(SoftwareUpdatePolicy.releasesListURL.absoluteString,
@@ -176,8 +238,9 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
 
     func testRateLimitStoresTheDeadlineAndSkipsTheNetworkUntilThen() async {
         let reset = now.addingTimeInterval(3600)
-        ReleaseServer.handler = { _ in
-            (403, ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(Int(reset.timeIntervalSince1970))], Data())
+        ReleaseServer.handler = { request in
+            if request.url == SoftwareUpdatePolicy.stableManifestURL { return (404, [:], Data()) }
+            return (403, ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(Int(reset.timeIntervalSince1970))], Data())
         }
         let defaults = AppDefaults.ephemeral()
         for attempt in 1...2 {
@@ -188,7 +251,7 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
                 XCTAssertEqual(error as? UpdateError, .rateLimited(until: reset), "attempt \(attempt)")
             }
         }
-        XCTAssertEqual(ReleaseServer.requests.count, 1, "no request while the deadline stands, even after relaunch")
+        XCTAssertEqual(ReleaseServer.requests.count, 3, "custom feed remains reachable during GitHub backoff")
     }
 
     func testPrereleasesAreOfferedOnlyWhenOptedIn() async throws {

@@ -14,10 +14,11 @@ import os.log
 ///   A compromised release page, redirect or download yields an error, not an installed app.
 /// - Network: an ephemeral session (no cookies, cache or credentials), a generic
 ///   `User-Agent: VaultPass/<version>`, and no account or device data in any request. Every request
-///   and redirect must stay on HTTPS GitHub hosts (`SoftwareUpdatePolicy.isTrustedDownloadURL`).
+///   and redirect must stay on HTTPS GitHub hosts or the custom feed host. Archive downloads
+///   remain restricted to `SoftwareUpdatePolicy.isTrustedDownloadURL`.
 ///   Checks are conditional (`If-None-Match` with the stored ETag; a 304 does not count against
 ///   GitHub's rate limit), and a 403/429 rate limit stores a deadline before which no request
-///   is sent (GitHub REST docs, "Rate limits for the REST API", "Conditional requests").
+///   is sent to GitHub; the custom feed remains reachable (GitHub REST docs, "Rate limits for the REST API", "Conditional requests").
 /// - Verification, in order: the archive's SHA-256 against the digest GitHub publishes for the
 ///   asset (when present); ZIP claims before unpacking (`ZipCentralDirectory`); then
 ///   `SecStaticCodeCheckValidity` with strict, all-architecture, nested-code validation against
@@ -150,19 +151,31 @@ nonisolated final class GitHubSoftwareUpdateService: SoftwareUpdateService {
     }
 
     func check(current: SemanticVersion, includePrereleases: Bool) async throws -> UpdateCheckResult {
-        let started = now()
-        // No request at all before a stored rate-limit deadline: GitHub may block clients that
-        // keep calling while limited. A deadline beyond the policy maximum is a clock change.
-        if let until = cache.retryAfter, until > started,
-           until.timeIntervalSince(started) <= SoftwareUpdatePolicy.maximumRetryDelay {
-            throw UpdateError.rateLimited(until: until)
+        if includePrereleases {
+            return try await fetchRelease(url: SoftwareUpdatePolicy.releasesListURL,
+                                          current: current, includePrereleases: true)
         }
-        let url = includePrereleases ? SoftwareUpdatePolicy.releasesListURL : SoftwareUpdatePolicy.stableManifestURL
-        return try await fetchRelease(url: url, current: current, includePrereleases: includePrereleases)
+        do {
+            return try await fetchRelease(url: SoftwareUpdatePolicy.stableManifestURL,
+                                          current: current, includePrereleases: false)
+        } catch let error as UpdateError {
+            if case .rateLimited = error { throw error }
+            logger.error("Custom update feed failed; falling back to GitHub release manifest")
+        } catch {
+            logger.error("Custom update feed request failed; falling back to GitHub release manifest")
+        }
+        return try await fetchRelease(url: SoftwareUpdatePolicy.releaseManifestURL,
+                                      current: current, includePrereleases: false)
     }
 
     private func fetchRelease(url: URL, current: SemanticVersion,
                               includePrereleases: Bool) async throws -> UpdateCheckResult {
+        let isCustomFeed = url == SoftwareUpdatePolicy.stableManifestURL
+        let started = now()
+        if !isCustomFeed, let until = cache.retryAfter, until > started,
+           until.timeIntervalSince(started) <= SoftwareUpdatePolicy.maximumRetryDelay {
+            throw UpdateError.rateLimited(until: until)
+        }
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue(SoftwareUpdatePolicy.userAgent(current), forHTTPHeaderField: "User-Agent")
@@ -189,21 +202,23 @@ nonisolated final class GitHubSoftwareUpdateService: SoftwareUpdateService {
             body = stored.body
         case .notFound:
             // Only older releases lack the manifest; other failures must retain backoff semantics.
-            if url == SoftwareUpdatePolicy.stableManifestURL {
+            if url == SoftwareUpdatePolicy.releaseManifestURL {
+                logger.error("GitHub release manifest missing; falling back to GitHub API")
                 return try await fetchRelease(url: SoftwareUpdatePolicy.latestReleaseURL,
                                               current: current, includePrereleases: false)
             }
+            if isCustomFeed { throw UpdateError.invalidResponse }
             cache.store(nil)
             cache.retryAfter = nil
             return .noReleasePublished
         case .rateLimited(let until):
-            cache.retryAfter = until
+            if !isCustomFeed { cache.retryAfter = until }
             logger.error("Update check rate-limited by GitHub")
             throw UpdateError.rateLimited(until: until)
         case .unexpected:
             throw UpdateError.invalidResponse
         }
-        cache.retryAfter = nil
+        if !isCustomFeed { cache.retryAfter = nil }
         let releases: [Release]
         do {
             releases = includePrereleases
@@ -214,7 +229,9 @@ nonisolated final class GitHubSoftwareUpdateService: SoftwareUpdateService {
             cache.store(nil)
             throw UpdateError.invalidResponse
         }
-        return try Self.result(from: releases, current: current, includePrereleases: includePrereleases)
+        let result = try Self.result(from: releases, current: current, includePrereleases: includePrereleases)
+        if isCustomFeed, result == .noReleasePublished { throw UpdateError.invalidResponse }
+        return result
     }
 
     /// The newest eligible release: published, with a tag in our strict format, and a final
@@ -678,12 +695,14 @@ nonisolated final class GitHubSoftwareUpdateService: SoftwareUpdateService {
     }
 }
 
-/// Refuses any redirect that leaves HTTPS GitHub hosts. Returning `nil` stops the
+/// Feed requests allow HTTPS GitHub hosts and the public feed host. Returning `nil` stops the
 /// redirect, which surfaces as a non-200 response and is reported as untrusted.
 nonisolated private final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard SoftwareUpdatePolicy.isTrustedDownloadURL(request.url) else {
+        guard SoftwareUpdatePolicy.isTrustedDownloadURL(request.url)
+                || (request.url?.scheme == "https" && request.url?.host == SoftwareUpdatePolicy.stableManifestURL.host
+                    && request.url?.user == nil && request.url?.password == nil) else {
             task.cancel()
             return completionHandler(nil)
         }

@@ -17,6 +17,7 @@ extension Notification.Name {
 // MARK: - App config
 
 enum Config {
+    static let privacyPolicyURL = URL(string: "https://vaultpass.myong.us/privacy/")!
     static let clientName = "desktop"
     static let deviceType = 7
 }

@@ -40,6 +40,12 @@ final class AboutViewModelTests: XCTestCase {
         )
     }
 
+    func testPrivacyPolicyURL_isCorrect() {
+        XCTAssertEqual(sut.privacyPolicyURL.absoluteString,
+                       "https://vaultpass.myong.us/privacy/")
+        XCTAssertEqual(AboutViewModel.forCurrentApp().privacyPolicyURL, sut.privacyPolicyURL)
+    }
+
     func testAppName_isNonEmpty() {
         XCTAssertFalse(sut.appName.isEmpty)
     }

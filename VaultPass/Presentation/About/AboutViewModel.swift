@@ -14,6 +14,7 @@ struct AboutViewModel {
     let version: String
     let tagline: String
     let gitHubURL: URL
+    var privacyPolicyURL: URL { Config.privacyPolicyURL }
 
     /// Third-party libraries and protocols that VaultPass relies on.
     ///

@@ -316,6 +316,8 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: CredentialProvider/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: ../VaultPass/Resources/public_suffix_list.dat
         group: Shared/Resources
       - path: ../VaultPass/App/Config.swift

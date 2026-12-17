@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Serve the privacy policy and stable update feed on vaultpass.myong.us with GitHub fallback.
+
+- Add a Privacy Policy link to About on macOS and iOS.
+
 - Prizm is now VaultPass: new name, bundle identifier us.myong.vaultpass and repository; sign in again after installing.
 
 - Stable update checks use a quota-free release CDN feed, with compatibility for older releases.
