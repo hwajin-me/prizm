@@ -16,13 +16,9 @@ struct LoginDetailView: View {
     var makeCodesViewModel: (() -> TOTPCodesViewModel)? = nil
 
     var removePasskey: ((Data) async throws -> Void)? = nil
-    /// Opens the editor with an earlier password filled in; nil hides Restore.
-    var onRestorePassword: ((String) -> Void)? = nil
     @Environment(\.vaultReadOnly) private var readOnly
     @Environment(\.itemEditBlockedReason) private var editBlockedReason
     @Environment(\.secretGate) private var gate
-    @State private var showsHistory = false
-    @State private var pendingRestore: String?
     @Environment(\.openURL) private var openURL
     @State private var pendingRemoval: Data?
     @State private var removalError: String?
@@ -91,24 +87,9 @@ struct LoginDetailView: View {
 
                 // Ungrouped fields, then one section per custom field section.
                 CustomFieldGroupSections(fields: login.customFields, itemId: item.id, content: item.content, onCopy: onCopy)
-
-                if !login.passwordHistory.isEmpty {
-                    NativeDetailSection("Password History") { passwordHistoryRow }
-                }
+                // Password History is in the item's History section (`ItemHistorySection`).
             }
         .id(item.id)
-        .sheet(isPresented: $showsHistory, onDismiss: {
-            guard let password = pendingRestore else { return }
-            pendingRestore = nil
-            onRestorePassword?(password)
-        }) {
-            PasswordHistoryView(item: item, entries: login.passwordHistory, onCopy: onCopy,
-                                onRestore: canRestorePassword ? { pendingRestore = $0 } : nil)
-                .environment(\.secretGate, gate)
-                .environment(\.vaultReadOnly, readOnly)
-                .environment(\.itemEditBlockedReason, editBlockedReason)
-                .prizmWindowChrome()
-        }
         .confirmationDialog("Remove this passkey?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             Button("Remove Passkey", role: .destructive) {
                 guard let id = pendingRemoval, !readOnly, !gate.isLocked, editBlockedReason == nil else { return }
@@ -171,39 +152,14 @@ struct LoginDetailView: View {
             if let url = URL(string: "x-apple.systempreferences:com.apple.Passwords-Settings.extension") { openURL(url) }
         } label: {
             Label("Set Up Passkey…", systemImage: "person.badge.key")
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A row action inside a content card: an accent row, like Settings, not a glass
+        // control (glass is for the layer floating above content, and grey glass read as disabled).
         .accentLinkButton()
+        .frame(maxWidth: .infinity, alignment: .leading)
         .help("Turn on Prizm in AutoFill & Passwords settings, then create the passkey on the website")
         .accessibilityLabel("Set up a passkey in AutoFill & Passwords settings")
         .font(Typography.fieldValue)
         .padding(.vertical, Spacing.formRowVertical)
-    }
-
-    private var canRestorePassword: Bool {
-        onRestorePassword != nil && !readOnly && editBlockedReason == nil
-    }
-
-    /// Opens the history sheet. Re-prompt items verify first so the sheet never has to present
-    /// the verification sheet on top of itself.
-    @ViewBuilder
-    private var passwordHistoryRow: some View {
-        let summary = PasswordHistoryList.summary(count: login.passwordHistory.count)
-        if let reason = gate.hiddenReason {
-            LabeledContent(summary) {
-                Label(reason, systemImage: "eye.slash").labelStyle(.iconOnly).help(reason)
-            }
-            .padding(.vertical, Spacing.formRowVertical)
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(reason)
-        } else {
-            LabeledContent(summary) {
-                Button("Show History…") {
-                    if gate.isLocked { gate.unlock? { showsHistory = true } } else { showsHistory = true }
-                }
-                .help(gate.isLocked ? "Verify your master password to see earlier passwords" : "Show earlier passwords")
-            }
-            .padding(.vertical, Spacing.formRowVertical)
-        }
     }
 }

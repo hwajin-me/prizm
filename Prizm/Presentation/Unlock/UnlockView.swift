@@ -148,7 +148,11 @@ struct UnlockView: View {
                         .accessibilityHidden(true)
                 }
                 .font(Typography.screenBody)
-                .contentShape(Rectangle())
+                .padding(.horizontal, Spacing.rowHorizontal)
+                .padding(.vertical, Spacing.small)
+                // A glass chip: it is a control (a menu), floating above the lock screen.
+                .glassSurface(Capsule(), interactive: true)
+                .contentShape(Capsule())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)

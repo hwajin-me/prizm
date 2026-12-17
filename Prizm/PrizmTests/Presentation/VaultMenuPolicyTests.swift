@@ -9,7 +9,7 @@ final class VaultMenuPolicyTests: XCTestCase {
                                                 totp: nil, notes: nil, customFields: [])), reprompt: reprompt)
     }
     func testReadOnlyKeepsCopyAndRemovesMutations() {
-        XCTAssertEqual(VaultMenuAction.available(item: item(), readOnly: true), [.username, .password])
+        XCTAssertEqual(VaultMenuAction.available(item: item(), readOnly: true), [.username, .password, .showHistory])
     }
     func testRepromptKeepsPasswordCopyBehindVerification() {
         // The action stays listed; VaultBrowserView asks for the master password before it runs.
@@ -26,7 +26,7 @@ final class VaultMenuPolicyTests: XCTestCase {
     }
     func testWritableItemOffersDuplicateAfterEdit() {
         let actions = VaultMenuAction.available(item: item(), readOnly: false)
-        XCTAssertEqual(actions, [.username, .password, .edit, .duplicate, .favorite, .changeIcon, .share, .trash])
+        XCTAssertEqual(actions, [.username, .password, .showHistory, .edit, .duplicate, .favorite, .changeIcon, .share, .trash])
     }
     func testTrashOffersOnlyRestoreWhenWritable() {
         XCTAssertEqual(VaultMenuAction.available(item: item(deleted: true), readOnly: false), [.restore])

@@ -100,6 +100,8 @@ struct QuickAccessShortcutSection: View {
                         Button(status.isRecording ? "Type Shortcut…" : shortcut.displayName) {
                             status.isRecording ? stopRecording() : startRecording()
                         }
+                        // Prominent while recording, so the state the keys go to is visible.
+                        .modifier(FloatingActionStyle(prominent: status.isRecording))
                         .accessibilityLabel("Quick Access shortcut")
                         .accessibilityValue(status.isRecording ? "Recording" : shortcut.displayName)
                         .accessibilityHint(status.isRecording
@@ -112,6 +114,7 @@ struct QuickAccessShortcutSection: View {
                                 $0.quickAccessModifiers = HotKeyShortcut.defaultShortcut.modifiers
                             }
                         }
+                        .modifier(FloatingActionStyle())
                         .disabled(shortcut == HotKeyShortcut.defaultShortcut)
                         .accessibilityLabel("Reset to \(HotKeyShortcut.defaultShortcut.displayName)")
                     }

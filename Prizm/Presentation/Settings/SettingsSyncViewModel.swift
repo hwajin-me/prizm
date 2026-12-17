@@ -220,7 +220,9 @@ struct SettingsSyncSection: View {
             }
             if viewModel.pendingServer != nil {
                 InlineNotice(message: "Server settings changed on another Mac.", isError: false)
-                Button("Apply Server Settings") { Task { await viewModel.applyRemoteServer() } }.disabled(!viewModel.canApplyServer())
+                Button("Apply Server Settings") { Task { await viewModel.applyRemoteServer() } }
+                    .modifier(FloatingActionStyle(prominent: true))
+                    .disabled(!viewModel.canApplyServer())
                 Text("Sign out before applying a different server environment.").font(Typography.utility)
             }
             DisclosureGroup("Server and account") {
@@ -234,6 +236,7 @@ struct SettingsSyncSection: View {
                     }
                     .onSubmit(saveServer)
                     Button("Save Server Settings", action: saveServer)
+                        .modifier(FloatingActionStyle(prominent: true))
                         .disabled(!serverEdited)
                 } else {
                     LabeledContent("Server", value: viewModel.settings.serverURL.isEmpty ? "Default" : viewModel.settings.serverURL)
@@ -265,12 +268,15 @@ struct SettingsChangeNotice: View {
             if viewModel.pendingServer != nil {
                 HStack {
                     InlineNotice(message: "Server settings changed on another Mac.", isError: false)
-                    Button("Apply") { Task { await viewModel.applyRemoteServer() } }.disabled(!viewModel.canApplyServer())
+                    Button("Apply") { Task { await viewModel.applyRemoteServer() } }
+                        .modifier(FloatingActionStyle(prominent: true))
+                        .disabled(!viewModel.canApplyServer())
                 }
             }
         }
         .safeAreaInset(edge: .bottom) {
             Button("Dismiss") { viewModel.dismissSecurityNotice() }
+                .modifier(FloatingActionStyle())
         }
         .padding(Spacing.headerGap)
         .background(.regularMaterial)

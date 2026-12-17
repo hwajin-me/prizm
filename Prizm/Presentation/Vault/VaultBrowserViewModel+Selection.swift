@@ -1,0 +1,120 @@
+import AppKit
+import Combine
+import Foundation
+import os.log
+import SwiftUI
+
+extension VaultBrowserViewModel {
+    /// Re-reads the currently selected item from the vault store and updates `itemSelection`.
+    ///
+    /// Called after a successful attachment upload so the detail pane reflects the new
+    /// attachment list without requiring a full vault sync. Safe to call on cancel — if
+    /// the item hasn't changed the assignment is a no-op.
+    func refreshItemSelection() {
+        guard let currentId = itemSelection?.id else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let reload = await reloadSelection(id: currentId)
+            guard itemSelection?.id == currentId else { return }
+            apply(reload, to: currentId)
+        }
+    }
+
+    /// What re-reading the selected item found.
+    enum SelectionReload {
+        case updated(VaultItem)
+        /// Deleted or moved away (sync, another device): the old copy must go.
+        case gone
+        /// Reading failed for another reason (decryption, a lock in progress, cancellation).
+        case failed
+    }
+
+    /// Only a missing item deselects. Any other failure keeps the selection: deselecting would
+    /// look like the item had been deleted, and the detail pane re-reads it on the next change.
+    func reloadSelection(id: String) async -> SelectionReload {
+        do {
+            return .updated(try await vault.itemDetail(id: id))
+        } catch VaultError.itemNotFound {
+            logger.info("Selected item is no longer in the vault")
+            return .gone
+        } catch is CancellationError {
+            // Replaced by a newer refresh or a lock, which handles the selection itself.
+            return .failed
+        } catch {
+            // The error type only: messages can carry item details.
+            logger.error("Could not reload the selected item, keeping it: \(String(describing: type(of: error)), privacy: .public)")
+            return .failed
+        }
+    }
+
+    func apply(_ reload: SelectionReload, to id: String) {
+        switch reload {
+        case .updated(let item): itemSelection = item
+        case .gone: itemSelection = nil
+        case .failed: break
+        }
+    }
+
+    /// Called by `ItemDetailView` when the edit sheet opens or closes.
+    func handleEditSheetState(_ open: Bool) {
+        editSheetOpen = open
+    }
+
+    /// Called after a successful item edit save to refresh the list pane and detail pane.
+    ///
+    /// Updates `itemSelection` so the detail pane reflects the saved values, then
+    /// refreshes the item list and sidebar counts so any name change appears immediately.
+    func handleItemSaved(_ updatedItem: VaultItem) {
+        itemSelection = updatedItem
+        refreshItems()
+        refreshCounts()
+    }
+
+    // MARK: - Bulk actions (multi-selection)
+
+    /// Sets or clears Favorite on every item. The repository has no batch update, so items are
+    /// saved one by one; the first failure stops the run and is reported.
+    func setFavorite(_ favorite: Bool, ids: [String]) async {
+        guard allowMutation() else { return }
+        for id in ids {
+            guard let current = item(withID: id), current.isFavorite != favorite else { continue }
+            var draft = DraftVaultItem(current)
+            draft.isFavorite = favorite
+            do { _ = try await vault.update(draft) } catch {
+                logger.error("Bulk favorite failed: \(error.localizedDescription, privacy: .public)")
+                actionError = error.localizedDescription
+                break
+            }
+        }
+        refreshItems()
+        refreshItemSelection()
+        refreshCounts()
+    }
+
+    /// Moves every item to Trash, one request each; stops at the first failure.
+    func moveToTrash(ids: [String]) async {
+        guard allowMutation() else { return }
+        var removed: Set<String> = []
+        // Items in read-only collections are skipped up front and reported, not attempted.
+        let blocked = ids.filter { id in item(withID: id).map { !permissions(for: $0).delete } ?? false }
+        for id in ids where !blocked.contains(id) {
+            do {
+                try await deleteUseCase.execute(id: id)
+                removed.insert(id)
+            } catch {
+                logger.error("Bulk move to Trash failed: \(error.localizedDescription, privacy: .public)")
+                actionError = error.localizedDescription
+                break
+            }
+        }
+        if !blocked.isEmpty, actionError == nil {
+            actionError = blocked.count == 1
+                ? "1 item was not moved to Trash: \(ItemPermissions.readOnlyReason.lowercased())."
+                : "\(blocked.count) items were not moved to Trash: \(ItemPermissions.readOnlyReason.lowercased())."
+        }
+        selectedItemIDs.subtract(removed)
+        if let id = itemSelection?.id, removed.contains(id) { itemSelection = nil }
+        refreshItems()
+        refreshCounts()
+    }
+}

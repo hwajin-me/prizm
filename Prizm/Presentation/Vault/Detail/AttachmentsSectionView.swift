@@ -88,10 +88,11 @@ struct AttachmentsSectionView: View {
                 Text("Add Attachment…")
                     .font(Typography.fieldValue)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(isPicking ? Color.secondary : AccentStyle.text)
+        // A row action inside a content card: an accent row, like Settings, not a glass
+        // control (glass is for the layer floating above content, and grey glass read as disabled).
+        .accentLinkButton()
+        .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(isPicking)
         .padding(.vertical, Spacing.formRowVertical)
         .accessibilityLabel("Add Attachment")

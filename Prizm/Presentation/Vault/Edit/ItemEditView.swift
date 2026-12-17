@@ -4,14 +4,14 @@ import SwiftUI
 
 /// Modal sheet container for editing a vault item.
 ///
-/// Owns the Save and Cancel bottom bar, the per-type edit form, and the inline
-/// error banner shown on save failure. Sheet presentation is managed by the caller
-/// (`ItemDetailView`) which toggles `isPresented` based on `viewModel.isDismissed`.
+/// A fixed header names the item being edited (icon, name as the page title, type), the form
+/// scrolls below it, and Cancel and Save sit in the sheet's toolbar so they stay in view on a
+/// long form. Sheet presentation is managed by the caller (`ItemDetailView`,
+/// `VaultBrowserView`), which toggles `isPresented` from `viewModel.isDismissed`.
 ///
 /// Keyboard shortcuts:
-/// - Return: Save through the shared BottomActionBar
-/// - ⌘E: No-op (sheet is already open; handled in ItemDetailView)
-/// - Esc: Triggers the same discard logic as the Discard button (via `.onExitCommand`)
+/// - Return: Save (the toolbar's default button); ⌘S: Save, from the File menu
+/// - Esc / ⌘.: Cancel, which asks before discarding changes (spec §8.3)
 struct ItemEditView: View {
 
     @ObservedObject var viewModel: ItemEditViewModel
@@ -30,27 +30,19 @@ struct ItemEditView: View {
     @FocusState private var nameFocused: Bool
     @Environment(\.vaultReadOnly) private var readOnly
 
+    /// The size the user last left the sheet at, so the next editor opens the same way.
+    @AppStorage("itemEditorWidth", store: AppDefaults.store) private var savedWidth: Double = 0
+    @AppStorage("itemEditorHeight", store: AppDefaults.store) private var savedHeight: Double = 0
+    /// Tracked outside SwiftUI state: a resize must not redraw the form on every frame. It is
+    /// written to the defaults once, when the sheet closes.
+    @State private var liveSize = LiveSize()
+
     var body: some View {
         VStack(spacing: Spacing.none) {
             notices
+            header
+                .disabled(readOnly)
             Form {
-            Section("Item") {
-                HStack(spacing: Spacing.itemRowGap) {
-                    DraftItemIconControl(fields: $viewModel.draft.metadataFields,
-                                         pendingIconData: $viewModel.pendingIconData,
-                                         itemID: viewModel.draft.id, isCreating: !viewModel.isEditing,
-                                         transaction: viewModel.iconTransaction,
-                                         item: viewModel.metadataItems.first { $0.id == viewModel.draft.id },
-                                         fallbackSymbol: editorSymbol)
-                    LabeledTextInput(title: "Name", text: $viewModel.draft.name,
-                                     error: viewModel.nameValidationError)
-                        .focused($nameFocused)
-                }
-                Toggle(isOn: $viewModel.draft.isFavorite) {
-                    Label("Favorite", systemImage: "star")
-                }
-            }
-
             // Collection picker — shown for org items (replaces folder picker).
             // Folder picker — shown for personal items when folders exist.
             if viewModel.draft.organizationId != nil {
@@ -101,16 +93,28 @@ struct ItemEditView: View {
                 }
             }
             }.formStyle(.grouped)
-            // Read-only freezes the form and Save; the bar's Cancel (Discard) stays enabled.
+            // A grouped macOS form right-aligns field text against the label; values read and
+            // scan better starting at one leading edge, like the detail pane.
+            .multilineTextAlignment(.leading)
+            // Read-only freezes the form and Save; Cancel stays enabled.
             .disabled(readOnly)
-            BottomActionBar(primaryTitle: viewModel.isSaving ? "Saving…" : "Save",
-                            enabled: viewModel.canSave && !readOnly, busy: viewModel.isSaving,
-                            cancel: handleDiscard, perform: viewModel.save)
         }
-        .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
-               minHeight: ControlMetrics.editorMinHeight, idealHeight: ControlMetrics.editorIdealHeight)
-        .task { nameFocused = true }
-        // Esc key invokes the same discard logic as the Discard button (spec §8.3).
+        .frame(minWidth: ControlMetrics.itemEditorMinWidth,
+               idealWidth: EditorSheetSize.ideal(saved: savedWidth, minimum: ControlMetrics.itemEditorMinWidth,
+                                                 fallback: ControlMetrics.itemEditorIdealWidth),
+               maxWidth: .infinity,
+               minHeight: ControlMetrics.itemEditorMinHeight,
+               idealHeight: EditorSheetSize.ideal(saved: savedHeight, minimum: ControlMetrics.itemEditorMinHeight,
+                                                  fallback: ControlMetrics.itemEditorIdealHeight),
+               maxHeight: .infinity)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { liveSize.value = $0 }
+        .toolbar { actions }
+        .task {
+            if EditorInitialFocus.target(isCreating: !viewModel.isEditing, name: viewModel.draft.name) == .name {
+                nameFocused = true
+            }
+        }
+        // Esc and ⌘. (cancelOperation) invoke the same discard logic as Cancel (spec §8.3).
         .onExitCommand {
             handleDiscard()
         }
@@ -145,7 +149,10 @@ struct ItemEditView: View {
         )) {
             Button("OK") { viewModel.acknowledgeSavedNotice() }
         } message: { Text(viewModel.savedNotice ?? "") }
-        .onDisappear { viewModel.discard() }
+        .onDisappear {
+            rememberSize()
+            viewModel.discard()
+        }
         .onChange(of: viewModel.isDismissed) { _, dismissed in
             if dismissed { isPresented = false }
         }
@@ -157,6 +164,105 @@ struct ItemEditView: View {
         .onChange(of: viewModel.saveError) { _, error in
             if let error { AccessibilityNotification.Announcement("Could not save. \(error)").post() }
         }
+    }
+
+    // MARK: - Header
+
+    /// The item being edited, named the way the detail pane names it: icon, the name as the
+    /// page title (edited in place), and the type underneath. It stays put while the form
+    /// scrolls, so a long form never loses which item it belongs to.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            HStack(alignment: .center, spacing: Spacing.itemRowGap) {
+                DraftItemIconControl(fields: $viewModel.draft.metadataFields,
+                                     pendingIconData: $viewModel.pendingIconData,
+                                     itemID: viewModel.draft.id, isCreating: !viewModel.isEditing,
+                                     transaction: viewModel.iconTransaction,
+                                     item: viewModel.metadataItems.first { $0.id == viewModel.draft.id },
+                                     fallbackSymbol: editorSymbol)
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    TextField(text: $viewModel.draft.name, prompt: Text("Name")) { Text("Name") }
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .font(Typography.pageTitle)
+                        .focused($nameFocused)
+                        .accessibilityLabel("Name")
+                    Text(typeName)
+                        .font(Typography.fieldLabel)
+                        .secondaryText()
+                        .accessibilityLabel("Type: \(typeName)")
+                }
+                Spacer(minLength: Spacing.headerGap)
+                Toggle(isOn: $viewModel.draft.isFavorite) {
+                    Label("Favorite", systemImage: viewModel.draft.isFavorite ? "star.fill" : "star")
+                }
+                .toggleStyle(.button)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(viewModel.draft.isFavorite ? Color.yellow : Color.secondary)
+                .help(viewModel.draft.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                .accessibilityLabel("Favorite")
+            }
+            if let error = viewModel.nameValidationError {
+                InlineNotice(message: error, isError: true)
+            }
+        }
+        .padding(.horizontal, Spacing.pageMargin)
+        .padding(.top, Spacing.pageHeaderBottom)
+    }
+
+    /// "Login", or the document template's name ("Passport") for template items.
+    private var typeName: String {
+        if let template = ItemTemplate.parse(viewModel.draft.metadataFields.map(\.customField)) {
+            return template.title
+        }
+        return itemType.displayName
+    }
+
+    private var itemType: ItemType {
+        switch viewModel.draft.content {
+        case .login: .login
+        case .card: .card
+        case .identity: .identity
+        case .secureNote: .secureNote
+        case .sshKey: .sshKey
+        }
+    }
+
+    // MARK: - Actions
+
+    /// In the sheet's toolbar (macOS draws these along the sheet's bottom edge, outside the
+    /// scrolling form), so Save never scrolls out of reach. Save is the prominent glass button:
+    /// the one action the sheet exists for.
+    @ToolbarContentBuilder
+    private var actions: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", action: handleDiscard)
+                .keyboardShortcut(.cancelAction)
+                .help("Close without saving (Esc)")
+                .accessibilityIdentifier(AccessibilityID.Edit.discardButton)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            HStack(spacing: Spacing.headerGap) {
+                if viewModel.isSaving {
+                    // The button title already says "Saving…"; VoiceOver hears it there.
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                }
+                Button(viewModel.isSaving ? "Saving…" : "Save", action: viewModel.save)
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!viewModel.canSave || readOnly)
+                    .help("Save (⌘S)")
+                    .accessibilityIdentifier(AccessibilityID.Edit.saveButton)
+            }
+        }
+    }
+
+    private func rememberSize() {
+        let size = liveSize.value
+        guard size.width > 0, size.height > 0 else { return }
+        savedWidth = Double(size.width)
+        savedHeight = Double(size.height)
     }
 
     /// Save failures stay on screen until the next attempt; the draft is never cleared on error.
@@ -207,7 +313,7 @@ struct ItemEditView: View {
         if let error = viewModel.metadataValidationError {
             InlineNotice(message: error, isError: true)
         }
-        if let error = viewModel.totpValidationError { InlineNotice(message: error, isError: true) }
+        // The setup key's own error shows under the key in the login form, where it is fixed.
         switch viewModel.draft.content {
         case .login(let content):
             // Use a local binding projected from the draft's associated value.
@@ -269,5 +375,37 @@ struct ItemEditView: View {
         } else {
             viewModel.discard()
         }
+    }
+}
+
+// MARK: - Sizing and focus rules
+
+/// Reference box for the live sheet size: mutated on every resize frame without invalidating
+/// the view (it is not observable), read once when the sheet closes.
+final class LiveSize {
+    var value: CGSize = .zero
+}
+
+/// The editor's opening size: the size the user last chose, never below the minimum.
+nonisolated enum EditorSheetSize {
+    /// Larger stored values are treated as damaged rather than opening an off-screen sheet.
+    static let largestRemembered: Double = 10_000
+
+    static func ideal(saved: Double, minimum: CGFloat, fallback: CGFloat) -> CGFloat {
+        guard saved.isFinite, saved > 0, saved <= largestRemembered else { return fallback }
+        return max(minimum, CGFloat(saved))
+    }
+}
+
+/// Where the keyboard starts when the editor opens.
+nonisolated enum EditorInitialFocus: Equatable {
+    case name
+    /// Nothing focused: Tab starts at the top, and Return saves an unchanged item at once.
+    case none
+
+    /// A new item starts at its name; an existing one only when its name (the one required
+    /// field) is empty. Focusing a filled name would select it, one keystroke from replacing it.
+    static func target(isCreating: Bool, name: String) -> EditorInitialFocus {
+        isCreating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .name : .none
     }
 }

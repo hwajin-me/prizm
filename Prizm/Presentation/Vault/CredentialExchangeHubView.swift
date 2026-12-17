@@ -6,6 +6,8 @@ struct CredentialExchangeHubView: View {
     @ObservedObject var viewModel: CredentialExchangeViewModel
 
     var body: some View {
+        // Every entry point is a neutral glass button: the hub has no single primary task, and
+        // one prominent button would wrongly suggest which way data should flow.
         Form {
             Section {
                 Text("In Apple Passwords, or any password manager that can export to another app, choose the items, then choose Prizm. macOS passes them over directly: passwords, verification codes, notes, cards, identities, SSH keys and passkeys. No file is created, and you review everything here before it is saved.")
@@ -19,6 +21,7 @@ struct CredentialExchangeHubView: View {
             if viewModel.appleSync != nil {
                 Section {
                     Button("Sync with Apple Passwords…") { viewModel.open(.appleSync) }
+                        .modifier(FloatingActionStyle())
                     Text("Compares both sides, saves Passwords' changes here and sends Prizm's back. macOS asks for your approval every time.")
                         .font(Typography.fieldLabel).foregroundStyle(.secondary)
                 } header: {
@@ -28,10 +31,12 @@ struct CredentialExchangeHubView: View {
             }
             Section("Import from a file") {
                 Button("Import from 1Password…") { viewModel.open(.onePassword) }
+                    .modifier(FloatingActionStyle())
                 Text("Includes the way to bring passkeys over from 1Password.")
                     .font(Typography.fieldLabel).foregroundStyle(.secondary)
                 if viewModel.canImportVaultFiles {
                     Button("Import Bitwarden or Browser File…") { viewModel.open(.vaultFile) }
+                        .modifier(FloatingActionStyle())
                     Text("Bitwarden and Vaultwarden JSON (also password protected) and CSV exports, and passwords exported from Chrome, Safari or Firefox.")
                         .font(Typography.fieldLabel).foregroundStyle(.secondary)
                 }
@@ -39,8 +44,10 @@ struct CredentialExchangeHubView: View {
             .disabled(viewModel.readOnly)
             Section {
                 Button("Send Items to Another App…") { viewModel.open(.exporting) }
+                    .modifier(FloatingActionStyle())
                 if viewModel.keepsHistory {
                     Button("Transfer History") { viewModel.open(.history) }
+                        .modifier(FloatingActionStyle())
                 }
             } header: {
                 Text("Send")
@@ -52,6 +59,7 @@ struct CredentialExchangeHubView: View {
                 // Reading the vault is enough, so the export stays available offline and read-only.
                 Section {
                     Button("Export Vault…") { viewModel.open(.vaultExport) }
+                        .modifier(FloatingActionStyle())
                     Text("A backup of your personal vault as a Bitwarden JSON file, encrypted with a file password unless you choose otherwise.")
                         .font(Typography.fieldLabel).foregroundStyle(.secondary)
                 } header: {
@@ -96,6 +104,7 @@ struct OnePasswordImportGuideView: View {
                     Text("In 1Password for Mac, choose File › Export, pick the account and the 1PUX format. Logins, cards, notes, identities, documents, sections and custom fields, verification codes, several website addresses, tags, favourites, archived items and previous passwords are read. Attached files and passkeys are listed but not imported.")
                     InlineNotice(message: "The export file is not encrypted. Prizm reads it in memory and never copies it, but anyone with the file can read every password. Delete it after the import; Prizm offers to move it to the Trash.", isError: true)
                     Button("Choose .1pux File…") { choosingFile = true }
+                        .modifier(FloatingActionStyle(prominent: true))
                         .disabled(viewModel.busy || viewModel.readOnly)
                 } header: {
                     Text("Route 2: a 1Password export file, without passkeys")
@@ -134,6 +143,7 @@ struct CredentialTransferHistoryView: View {
                 }
             }
             Button("Clear History…", role: .destructive) { confirmingClear = true }
+                .modifier(FloatingActionStyle())
                 .disabled(viewModel.busy || viewModel.history.isEmpty && viewModel.historyNotice == nil)
         }
         .confirmationDialog("Clear the transfer history for this account?", isPresented: $confirmingClear) {
@@ -177,6 +187,7 @@ struct VaultFileImportView: View {
                 Text("Choose a Bitwarden or Vaultwarden export (JSON, also password protected, or CSV), or a passwords file exported from Chrome, Safari or Firefox. You review every item before anything is saved. Lines that cannot be read are listed with their line number; the rest still import.")
                 InlineNotice(message: "Files that are not encrypted hold every password in readable form. Prizm reads them in memory and never copies them. Delete the file after the import; Prizm offers to move it to the Trash.")
                 Button("Choose File…") { choosingFile = true }
+                    .modifier(FloatingActionStyle(prominent: !viewModel.filePasswordNeeded))
                     .disabled(viewModel.busy || viewModel.readOnly)
             } header: {
                 Text("Import a file")
@@ -190,7 +201,9 @@ struct VaultFileImportView: View {
                             .onSubmit(submit)
                             .disabled(viewModel.busy)
                             .frame(maxWidth: Spacing.pickerWidth)
+                        // Once a file waits for its password, opening it is the primary action.
                         Button("Open File", action: submit)
+                            .modifier(FloatingActionStyle(prominent: true))
                             .disabled(viewModel.busy || password.isEmpty)
                     }
                     if let error = viewModel.filePasswordError { InlineNotice(message: error, isError: true) }
@@ -267,6 +280,7 @@ struct VaultExportView: View {
                                          actionTitle: "Verify and Choose Location…")
                 } else {
                     Button("Export Vault…", action: start)
+                        .modifier(FloatingActionStyle(prominent: true))
                         .disabled(viewModel.busy || !viewModel.canExportVault)
                 }
             }

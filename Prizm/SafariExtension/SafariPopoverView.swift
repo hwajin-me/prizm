@@ -48,7 +48,9 @@ struct SafariPopoverView: View {
                     .accessibilityLabel("Private window")
             }
             Button { model.perform { await $0.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless)
+                .buttonBorderShape(.circle)
+                .modifier(FloatingActionStyle())
+                .controlSize(.small)
                 .keyboardShortcut("r", modifiers: .command)
                 .help("Refresh")
                 .accessibilityLabel("Refresh")
@@ -68,7 +70,9 @@ struct SafariPopoverView: View {
                 message("Safari hasn’t given Prizm access to this website.", systemImage: "lock.shield")
                 Text("In Safari Settings > Extensions, select Prizm Safari AutoFill and allow this website (or all websites). Prizm reads a page only when you use it from this button. Pages that were already open need a reload afterwards.")
                     .font(Typography.utility).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                // The only way forward from here, so it is the prominent action.
                 Button("Open Extension Settings") { model.openExtensionSettings() }
+                    .modifier(FloatingActionStyle(prominent: true))
             }
         case .needsReload:
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
@@ -77,6 +81,7 @@ struct SafariPopoverView: View {
                     message(notice.text, systemImage: notice.isError ? "exclamationmark.triangle" : "info.circle", isError: notice.isError)
                 }
                 Button("Reload Page") { model.perform { await $0.reloadPage() } }
+                    .modifier(FloatingActionStyle(prominent: true))
                     .keyboardShortcut(.defaultAction)
                     .accessibilityHint("Reloads this page in Safari and closes the Prizm popover.")
             }
@@ -103,17 +108,7 @@ struct SafariPopoverView: View {
                 Divider()
                 ForEach(SafariFillKind.documents) { Text($0.title).tag($0) }
             }
-            if !model.rows.isEmpty {
-                TextField("Search", text: $model.search)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focus, equals: .search)
-                    .onKeyPress(.downArrow) {
-                        selection = model.visibleRows.first?.id
-                        focus = .list
-                        return .handled
-                    }
-                    .accessibilityLabel("Search items")
-            }
+            if !model.rows.isEmpty { searchField }
             if let prompt = model.prompt { promptPanel(prompt) }
             if model.suggestsNewPassword { newPassword }
             if !model.passkeyRows.isEmpty { passkeys }
@@ -129,6 +124,26 @@ struct SafariPopoverView: View {
             if model.offersLoginActions { loginActions }
         }
         .onAppear { focus = model.rows.isEmpty ? nil : .search }
+    }
+
+    /// A glass search capsule, like Quick Access and the system search fields on macOS 26. The
+    /// popover keeps Safari's own background: glass on the whole panel would be a second layer.
+    private var searchField: some View {
+        HStack(spacing: Spacing.headerGap) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Search", text: $model.search, prompt: Text("Search"))
+                .textFieldStyle(.plain)
+                .focused($focus, equals: .search)
+                .onKeyPress(.downArrow) {
+                    selection = model.visibleRows.first?.id
+                    focus = .list
+                    return .handled
+                }
+                .accessibilityLabel("Search items")
+        }
+        .padding(.horizontal, Spacing.rowHorizontal)
+        .padding(.vertical, Spacing.headerGap)
+        .glassSurface(Capsule())
     }
 
     /// Only a choice made here is remembered: the model's own guess from the page must not
@@ -175,7 +190,7 @@ struct SafariPopoverView: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Text("This form asks for a new password.").font(Typography.bannerText)
             Button("Generate and Fill a Password") { model.perform { await $0.generatePassword() } }
-                .buttonStyle(.borderedProminent)
+                .modifier(FloatingActionStyle(prominent: true))
                 .disabled(model.busy)
                 .help("Fills a new password from Prizm’s generator into this form, then offers to save it.")
         }
@@ -197,23 +212,69 @@ struct SafariPopoverView: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// A scroll view rather than a `List`: the system list draws its own opaque selection,
+    /// which would sit under the glass highlight as a second one. The keys a list gives for
+    /// free are handled here: ↑/↓ move, ↑ on the first row returns to the search field,
+    /// Return fills.
     private var list: some View {
-        List(model.visibleRows, selection: $selection) { row in
-            rowView(row)
-                .tag(row.id)
-                .contentShape(Rectangle())
-                .onTapGesture { activate(row) }
-                .foregroundStyle(row.used ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+        ScrollViewReader { proxy in
+            ScrollView {
+                // One container, so the highlight glass moves from row to row as one shape.
+                GlassEffectContainer(spacing: Spacing.none) {
+                    LazyVStack(alignment: .leading, spacing: Spacing.none) {
+                        ForEach(model.visibleRows) { row in
+                            listRow(row, selected: row.id == selection).id(row.id)
+                        }
+                    }
+                }
+            }
+            .frame(minHeight: ControlMetrics.listRowMinHeight, maxHeight: ControlMetrics.quickAccessListHeight)
+            .scrollBounceBehavior(.basedOnSize)
+            .focusable()
+            // The highlighted row already shows where the keys act; a ring around the whole
+            // list would be a second indicator.
+            .focusEffectDisabled()
+            .focused($focus, equals: .list)
+            .onKeyPress(.downArrow) { moveSelection(by: 1); return .handled }
+            .onKeyPress(.upArrow) {
+                if selection == model.visibleRows.first?.id { focus = .search } else { moveSelection(by: -1) }
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard let row = selectedRow else { return .ignored }
+                activate(row)
+                return .handled
+            }
+            .onChange(of: selection) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
         }
-        .listStyle(.inset)
-        .frame(minHeight: ControlMetrics.listRowMinHeight, maxHeight: ControlMetrics.quickAccessListHeight)
-        .focused($focus, equals: .list)
-        .onKeyPress(.return) {
-            guard let row = selectedRow else { return .ignored }
-            activate(row)
-            return .handled
-        }
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Matching items")
+    }
+
+    private func listRow(_ row: SafariPopoverModel.Row, selected: Bool) -> some View {
+        rowView(row)
+            .padding(.horizontal, Spacing.headerGap)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selection = row.id
+                activate(row)
+            }
+            .foregroundStyle(row.used ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+            .glassRowHighlight(selected)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { activate(row) }
+    }
+
+    /// Clamped at both ends, like a list: a move past the last row stays on it.
+    private func moveSelection(by offset: Int) {
+        let rows = model.visibleRows
+        guard !rows.isEmpty else { return }
+        let current = selection.flatMap { id in rows.firstIndex { $0.id == id } }
+        let next = current.map { min(max($0 + offset, 0), rows.count - 1) } ?? 0
+        selection = rows[next].id
     }
 
     private func rowView(_ row: SafariPopoverModel.Row) -> some View {
@@ -262,14 +323,18 @@ struct SafariPopoverView: View {
         }
     }
 
+    /// Secondary actions under the list: neutral glass, so they never outrank filling an item.
     private var loginActions: some View {
-        HStack(spacing: Spacing.headerGap) {
-            Button("Save Login…") { model.perform { await $0.saveLogin() } }
-                .help("Reads the username and password you typed on this page and opens Prizm’s Save Login window.")
-            if !model.suggestsNewPassword {
-                Button("Generate Password") { model.perform { await $0.generatePassword() } }
-                    .help("Fills a new password from Prizm’s generator into this sign-up form, then offers to save it.")
+        GlassEffectContainer(spacing: Spacing.headerGap) {
+            HStack(spacing: Spacing.headerGap) {
+                Button("Save Login…") { model.perform { await $0.saveLogin() } }
+                    .help("Reads the username and password you typed on this page and opens Prizm’s Save Login window.")
+                if !model.suggestsNewPassword {
+                    Button("Generate Password") { model.perform { await $0.generatePassword() } }
+                        .help("Fills a new password from Prizm’s generator into this sign-up form, then offers to save it.")
+                }
             }
+            .modifier(FloatingActionStyle())
         }
         .disabled(model.busy)
     }
@@ -280,6 +345,8 @@ struct SafariPopoverView: View {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 ForEach(Array(prompt.choices.enumerated()), id: \.offset) { index, label in
                     Button(label) { model.answer(index == prompt.choices.count - 1 ? nil : index) }
+                        // The default choice (Return) is the prominent one; the rest stay neutral.
+                        .modifier(FloatingActionStyle(prominent: shortcut(index, of: prompt.choices.count) == .defaultAction))
                         .keyboardShortcut(shortcut(index, of: prompt.choices.count))
                 }
             }
@@ -299,7 +366,9 @@ struct SafariPopoverView: View {
     private func stateWithApp(_ text: String, systemImage: String) -> some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
             message(text, systemImage: systemImage)
-            Button("Open Prizm") { model.openPrizm() }.keyboardShortcut(.defaultAction)
+            Button("Open Prizm") { model.openPrizm() }
+                .modifier(FloatingActionStyle(prominent: true))
+                .keyboardShortcut(.defaultAction)
         }
     }
 

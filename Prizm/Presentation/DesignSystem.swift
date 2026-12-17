@@ -227,6 +227,12 @@ enum ControlMetrics {
     static var editorIdealWidth: CGFloat { InterfaceAppearance.points(600) }
     static var editorMinHeight: CGFloat { InterfaceAppearance.points(520) }
     static var editorIdealHeight: CGFloat { InterfaceAppearance.points(760) }
+    /// Item editor sheet: room for a label and a full-width value side by side, and resizable
+    /// (the editor remembers the size the user chose; see `EditorSheetSize`).
+    static var itemEditorMinWidth: CGFloat { InterfaceAppearance.points(560) }
+    static var itemEditorIdealWidth: CGFloat { InterfaceAppearance.points(640) }
+    static var itemEditorMinHeight: CGFloat { InterfaceAppearance.points(560) }
+    static var itemEditorIdealHeight: CGFloat { InterfaceAppearance.points(720) }
     /// Grouped cards and drop zones share one corner radius.
     static var cardCornerRadius: CGFloat { InterfaceAppearance.points(10) }
     /// Hairline card border.
@@ -269,6 +275,8 @@ enum ControlMetrics {
     static var sidebarColumnIdeal: CGFloat { InterfaceAppearance.points(210) }
     /// Sidebar symbols sit in one fixed column, so labels and counts line up across rows.
     static var sidebarSymbolWidth: CGFloat { InterfaceAppearance.points(18) }
+    /// The floating glass footer (account and sync) at the bottom of the sidebar.
+    static var sidebarFooterCornerRadius: CGFloat { InterfaceAppearance.points(14) }
     /// Countdown ring next to a one-time code in the codes list.
     static var countdownRing: CGFloat { InterfaceAppearance.points(28) }
     /// Countdown ring in the detail pane's code row: larger, so the seconds inside stay legible.
@@ -321,6 +329,13 @@ private struct SecondaryTextModifier: ViewModifier {
 /// without a pointer, quiet enough not to compete with the value.
 enum RowActionOpacity {
     static func resting(_ contrast: ColorSchemeContrast) -> Double { contrast == .increased ? 0.75 : 0.4 }
+}
+
+/// Strength of the accent behind a keyboard-highlighted row (Quick Access, the Safari popover).
+/// Light enough that primary text on it keeps its contrast; stronger with Increase Contrast.
+/// Lives here rather than in `Opacity` because the Safari extension compiles this file only.
+enum RowHighlightOpacity {
+    static func tint(_ contrast: ColorSchemeContrast) -> Double { contrast == .increased ? 0.4 : 0.25 }
 }
 
 extension View {

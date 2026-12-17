@@ -177,6 +177,11 @@ nonisolated enum ItemHistoryList {
 // MARK: - View
 
 struct ItemHistoryView: View {
+    /// States the real retention (`ItemHistoryRetention`), which the store enforces.
+    static var emptyDescription: String {
+        "No changes recorded on this Mac yet. Changes made here are kept for \(ItemHistoryRetention.days) days."
+    }
+
     @ObservedObject var model: ItemHistoryViewModel
     let itemName: String
     let onCopy: (String) -> Void
@@ -202,7 +207,7 @@ struct ItemHistoryView: View {
                 if let error = model.errorMessage { InlineNotice(message: error, isError: true) }
                 if model.groups.isEmpty, !model.isLoading {
                     ContentUnavailableView("No Changes", systemImage: "clock.arrow.circlepath",
-                                           description: Text("Earlier values appear here after this item changes."))
+                                           description: Text(ItemHistoryView.emptyDescription))
                 }
                 ForEach(model.groups) { group in
                     Section {

@@ -181,7 +181,9 @@ private struct SettingsSplitView: View {
             Form {
                 if let credentialExchange {
                     Section {
+                        // The pane's only action, so it is the prominent one.
                         Button("Import & Export…") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true); credentialExchange.open(.hub) }
+                            .modifier(FloatingActionStyle(prominent: true))
                     } header: {
                         Text("Apple Passwords, 1Password and other apps")
                     } footer: {
@@ -329,6 +331,7 @@ private struct ItemHistorySettingsSection: View {
             Toggle("Keep change history on this Mac", isOn: $enabled)
             if repository != nil {
                 Button("Clear All Change History…", role: .destructive) { confirmClear = true }
+                    .modifier(FloatingActionStyle())
                     .disabled(clearing)
             }
             if cleared { Text("Change history was cleared.").foregroundStyle(.secondary) }
@@ -415,9 +418,11 @@ private struct GeneralSettingsTab: View {
                 // The preference syncs between Macs; each Mac still registers (and consents) itself.
                 if viewModel.settings.launchAtLogin && notRegistered {
                     Button("Open at Login on This Mac…") { confirmLogin = true }
+                        .modifier(FloatingActionStyle())
                 }
                 if needsApproval {
                     Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                        .modifier(FloatingActionStyle())
                 }
                 if let loginError { InlineNotice(message: loginError, isError: true) }
                 Toggle("Show in menu bar", isOn: shownBinding(\.hideMenuBarIcon))

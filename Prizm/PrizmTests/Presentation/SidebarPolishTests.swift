@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import Prizm
 
 @MainActor
@@ -77,5 +78,15 @@ final class SidebarPolishTests: XCTestCase {
         XCTAssertEqual(snapshot?.tagTree.map(\.path), ["Work"])
         let unchanged = await VaultBrowserViewModel.metadataSnapshot(items, previous: [note("a", false)])
         XCTAssertNil(unchanged)
+    }
+
+    /// The keyboard highlight (Quick Access, Safari popover) is tinted glass behind primary text:
+    /// light enough to keep that text readable, and stronger, never weaker, with Increase Contrast.
+    func testRowHighlightTintStaysLightAndGrowsWithIncreasedContrast() {
+        let standard = RowHighlightOpacity.tint(.standard)
+        let increased = RowHighlightOpacity.tint(.increased)
+        XCTAssertGreaterThan(standard, 0)
+        XCTAssertGreaterThan(increased, standard)
+        XCTAssertLessThanOrEqual(increased, 0.5, "a stronger accent would compete with the row's text")
     }
 }

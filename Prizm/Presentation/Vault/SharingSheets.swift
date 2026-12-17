@@ -359,12 +359,16 @@ struct SendEditorSheet: View {
             InlineNotice(message: message, isError: true)
         }
         if model.busy { progressView }
+        // The sheet's action bar is the control layer: neutral glass to leave, prominent glass
+        // for the one action the sheet exists for. The form above stays plain content.
         HStack {
             Button(model.busy ? "Stop" : "Cancel", role: .cancel) { model.cancel() }
+                .modifier(FloatingActionStyle())
                 .keyboardShortcut(.cancelAction)
                 .accessibilityHint(model.busy ? "Stops the transfer. Nothing is created." : "Closes without saving")
             Spacer()
             Button(model.isEditing ? "Save" : "Create Send") { model.submit() }
+                .modifier(FloatingActionStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(readOnly || model.busy || model.isLoadingDetails || model.editBlockedReason != nil
                           || limitTextIsInvalid)
@@ -490,14 +494,21 @@ struct SendEditorSheet: View {
         }
         Spacer(minLength: Spacing.none)
         HStack {
-            Button("Copy Link", systemImage: "doc.on.doc") {
-                model.copyCreatedLink()
-                copied = true
-                AccessibilityNotification.Announcement("Link copied").post()
+            GlassEffectContainer(spacing: Spacing.headerGap) {
+                HStack(spacing: Spacing.headerGap) {
+                    Button("Copy Link", systemImage: "doc.on.doc") {
+                        model.copyCreatedLink()
+                        copied = true
+                        AccessibilityNotification.Announcement("Link copied").post()
+                    }
+                    ShareLink(item: send.link)
+                }
+                .modifier(FloatingActionStyle())
             }
-            ShareLink(item: send.link)
             Spacer()
-            Button("Done") { model.finish() }.keyboardShortcut(.defaultAction)
+            Button("Done") { model.finish() }
+                .modifier(FloatingActionStyle(prominent: true))
+                .keyboardShortcut(.defaultAction)
         }
     }
 }

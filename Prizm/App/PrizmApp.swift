@@ -67,6 +67,7 @@ struct PrizmApp: App {
                 .onReceive(container.settingsSyncViewModel.$settings) { AppVisibilityController.apply($0) }
                 .environment(optionKeyMonitor)
                 .environment(\.oneTimeCodeQRDetector, VisionQRCodeDetector())
+                .environment(\.oneTimeCodeGenerator, container.generateTOTPCodeUseCase)
                 .environment(\.randomnessProvider, CryptographicRandomnessProvider())
                 .environment(\.loginLinkOpener, LoginLinkOpener())
                 .preferredColorScheme(container.settingsSyncViewModel.colorScheme)

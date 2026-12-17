@@ -22,6 +22,7 @@ struct SoftwareUpdatePane: View {
                 }
                 if let settingsSync { AutomaticUpdateToggle(viewModel: settingsSync) }
                 Button("Check Now") { viewModel.checkNow() }
+                    .modifier(FloatingActionStyle())
                     .disabled(isBusy)
             } header: {
                 Text("Software Update")
@@ -46,6 +47,7 @@ struct SoftwareUpdatePane: View {
                     .accessibilityValue(SoftwareUpdatePolicy.homebrewUpgradeCommand)
                 Spacer(minLength: Spacing.headerGap)
                 Button(viewModel.copiedHomebrewCommand ? "Copied" : "Copy") { viewModel.copyHomebrewCommand() }
+                    .modifier(FloatingActionStyle())
                     .accessibilityLabel("Copy the Homebrew update command")
             }
         } header: {
@@ -73,7 +75,9 @@ struct SoftwareUpdatePane: View {
             Section {
                 releaseNotes(update)
                 if viewModel.canDownload {
+                    // Each update state has one next step: it is the prominent (default) button.
                     Button("Download and Verify") { viewModel.download() }
+                        .modifier(FloatingActionStyle(prominent: true))
                         .keyboardShortcut(.defaultAction)
                 } else {
                     InlineNotice(message: UpdateError.unsignedBuild.localizedDescription, isError: false)
@@ -86,12 +90,14 @@ struct SoftwareUpdatePane: View {
             Section {
                 ProgressView("Downloading and verifying Prizm \(update.version.description)…").controlSize(.small)
                 Button("Cancel", role: .cancel) { viewModel.cancel() }
+                    .modifier(FloatingActionStyle())
             }
         case .ready(let update, _):
             Section {
                 Label("Prizm \(update.version.description) was downloaded and its developer signature verified.",
                       systemImage: "checkmark.seal")
                 Button("Save New Version…") { viewModel.saveAndReveal() }
+                    .modifier(FloatingActionStyle(prominent: true))
                     .keyboardShortcut(.defaultAction)
                     .disabled(viewModel.isSaving)
                 if viewModel.isSaving { ProgressView("Saving and verifying…").controlSize(.small) }
@@ -104,6 +110,7 @@ struct SoftwareUpdatePane: View {
                 Label("The new version is saved.", systemImage: "arrow.down.app")
                 Text(Self.installSteps)
                 Button("Show in Finder") { viewModel.reveal?(location) }
+                    .modifier(FloatingActionStyle(prominent: true))
             } header: {
                 Text("Finish Installing")
             }
@@ -135,6 +142,7 @@ struct SoftwareUpdatePane: View {
     @ViewBuilder private func releasePageButton(_ update: AvailableUpdate) -> some View {
         if let page = update.releasePage, SoftwareUpdatePolicy.isTrustedDownloadURL(page) {
             Button("Open Release Page") { openURL(page) }
+                .modifier(FloatingActionStyle())
         }
     }
 }

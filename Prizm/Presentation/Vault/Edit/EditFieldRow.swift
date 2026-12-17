@@ -64,6 +64,10 @@ struct OptionalEditFieldRow: View {
 ///
 /// Used for the Login password and SSH Key private key fields, consistent with
 /// the app-wide treatment of sensitive values (spec §4.9, Constitution §III).
+/// Its actions (generate, reveal, copy, remove) are the detail pane's `RowActionButton`s:
+/// small, borderless, faint until the row is hovered or one of them has focus, each with a
+/// tooltip. Borderless rather than glass: Liquid Glass belongs to the action layer (the
+/// toolbar), not to controls inside form rows.
 struct MaskedEditFieldRow: View {
 
     let label: String
@@ -71,6 +75,12 @@ struct MaskedEditFieldRow: View {
     /// When non-nil, a generator wand button is shown that opens the password generator popover.
     /// The binding receives the generated value when the user taps "Use".
     var generatorBinding: Binding<String?>?
+    /// Offers Copy while the field has a value. Off for setup keys, which are never pasted
+    /// anywhere else.
+    var copyable = false
+    /// When non-nil, a remove button clears the value from inside the row (e.g. the setup key),
+    /// instead of a separate full-width button.
+    var onRemove: (() -> Void)? = nil
 
     @State private var isRevealed = SecretVisibility.initiallyRevealed(
         visibleByDefault: AppDefaults.store.bool(forKey: SecretVisibility.defaultsKey))
@@ -79,9 +89,12 @@ struct MaskedEditFieldRow: View {
     @State private var maskTask: Task<Void, Never>?
     @State private var showGenerator = false
     @State private var generatorVM: PasswordGeneratorViewModel?
+    @State private var isHovered = false
     @Environment(\.randomnessProvider) private var randomness
 
     @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var revealTimeoutSeconds = SecretDisplay.revealTimeoutSeconds
+
+    private var hasValue: Bool { !(value ?? "").isEmpty }
 
     var body: some View {
         LabeledContent(label) {
@@ -117,21 +130,16 @@ struct MaskedEditFieldRow: View {
                     .textFieldStyle(.plain)
                 }
                 }
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(.leading)
 
             if generatorBinding != nil, let randomness {
-                Button {
+                RowActionButton(symbol: "wand.and.stars", label: "Generate \(label.lowercased())",
+                                help: "Generate a \(label.lowercased())", emphasized: isHovered || showGenerator) {
                     if generatorVM == nil {
                         generatorVM = PasswordGeneratorViewModel(provider: randomness)
                     }
                     showGenerator.toggle()
-                } label: {
-                    Image(systemName: "wand.and.stars")
-                        .imageScale(.small)
                 }
-                .buttonStyle(.borderless)
-                .help("Generate password")
-                .accessibilityLabel("Generate password")
                 .accessibilityIdentifier(AccessibilityID.Generator.triggerButton)
                 .popover(isPresented: $showGenerator) {
                     if let vm = generatorVM {
@@ -143,21 +151,32 @@ struct MaskedEditFieldRow: View {
                 }
             }
 
-            Button {
+            RowActionButton(symbol: isRevealed ? "eye.slash" : "eye",
+                            label: isRevealed ? "Hide \(label)" : "Reveal \(label)",
+                            help: isRevealed ? "Hide" : "Reveal", id: .reveal, emphasized: isHovered) {
                 if isRevealed {
                     maskNow()
                 } else {
                     reveal()
                 }
-            } label: {
-                Image(systemName: isRevealed ? "eye.slash" : "eye")
-                    .imageScale(.small)
             }
-            .buttonStyle(.borderless)
-            .help(isRevealed ? "Hide" : "Reveal")
-            .accessibilityLabel(isRevealed ? "Hide \(label)" : "Reveal \(label)")
+
+            if copyable && hasValue {
+                // Through the shared secret clipboard: concealed from clipboard history and
+                // cleared after the timeout, like every other copied secret.
+                RowActionButton(symbol: "doc.on.doc", label: "Copy \(label)", emphasized: isHovered) {
+                    if let value, !value.isEmpty { SecretClipboard.shared.copy(value) }
+                }
+            }
+
+            if let onRemove, hasValue {
+                RowActionButton(symbol: "minus.circle", label: "Remove \(label)", emphasized: isHovered,
+                                action: onRemove)
+                    .foregroundStyle(.red)
+            }
             }
         }
+        .onHover { isHovered = $0 }
         .onDisappear { maskNow() }
         .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in maskNow() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in resetToDefault() }
@@ -192,5 +211,60 @@ struct MaskedEditFieldRow: View {
         isRevealed = false
         maskTask?.cancel()
         maskTask = nil
+    }
+}
+
+// MARK: - Password strength
+
+/// What the strength bar under a password shows. Built on `PasswordStrengthEstimator`, which
+/// only ever claims "weak": a password it does not flag is described as having no common
+/// weakness, never as strong.
+nonisolated struct PasswordStrengthAssessment: Equatable {
+    /// Bar fill, 0...1. `fullBits` fills it, so the weak threshold sits at the middle.
+    let fraction: Double
+    let isWeak: Bool
+    let label: String
+
+    static let fullBits = PasswordStrengthEstimator.weakBelowBits * 2
+    /// Even the weakest password shows a sliver, so an empty bar never reads as "no password".
+    static let minimumFraction = 0.05
+
+    /// Nil for an empty password: nothing to assess, so no bar.
+    static func of(_ password: String) -> PasswordStrengthAssessment? {
+        guard !password.isEmpty else { return nil }
+        let estimate = PasswordStrengthEstimator.estimate(password)
+        let fraction = min(1, max(minimumFraction, estimate.bits / fullBits))
+        if estimate.isCommon {
+            return PasswordStrengthAssessment(fraction: minimumFraction, isWeak: true,
+                                              label: "Weak: a commonly used password")
+        }
+        if estimate.isWeak {
+            return PasswordStrengthAssessment(fraction: fraction, isWeak: true, label: "Weak: easy to guess")
+        }
+        return PasswordStrengthAssessment(fraction: fraction, isWeak: false, label: "No common weaknesses found")
+    }
+}
+
+/// Bar and one-line verdict under the editor's password, updated as the user types. Nothing
+/// is logged or stored; the estimate runs locally.
+struct PasswordStrengthMeter: View {
+    let password: String
+
+    var body: some View {
+        if let assessment = PasswordStrengthAssessment.of(password) {
+            VStack(alignment: .leading, spacing: Spacing.compact) {
+                ProgressView(value: assessment.fraction)
+                    .progressViewStyle(.linear)
+                    .tint(assessment.isWeak ? Color.orange : Color.green)
+                    .accessibilityHidden(true)
+                // Symbol and words carry the verdict; color only repeats it.
+                Label(assessment.label, systemImage: assessment.isWeak ? "exclamationmark.triangle" : "checkmark.shield")
+                    .font(Typography.utility)
+                    .foregroundStyle(assessment.isWeak ? Color.orange : Color.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Password strength")
+            .accessibilityValue(assessment.label)
+        }
     }
 }

@@ -20,6 +20,76 @@ extension EnvironmentValues {
     }
 }
 
+nonisolated private struct OneTimeCodeGeneratorKey: EnvironmentKey {
+    static var defaultValue: (any GenerateTOTPCodeUseCase)? { nil }
+}
+
+extension EnvironmentValues {
+    /// Set once at the window root by the app (the Data-layer generator). Nil hides the live
+    /// code preview in the editor; the setup key is still checked and saved.
+    var oneTimeCodeGenerator: (any GenerateTOTPCodeUseCase)? {
+        get { self[OneTimeCodeGeneratorKey.self] }
+        set { self[OneTimeCodeGeneratorKey.self] = newValue }
+    }
+}
+
+// MARK: - Live preview
+
+/// The code the typed setup key produces right now, so a mistyped key is caught in the editor
+/// and not at the next sign-in. Refreshed every second while shown; nothing is stored or logged.
+struct OneTimeCodePreview: View {
+    let seed: String
+    let generator: any GenerateTOTPCodeUseCase
+
+    @State private var code: TOTPCode?
+    @State private var problem: String?
+    @State private var isHovered = false
+    private let logger = Logger(subsystem: "com.prizm", category: "OneTimeCodePreview")
+
+    var body: some View {
+        LabeledContent("Current Code") {
+            HStack(spacing: Spacing.headerGap) {
+                if let code {
+                    Text(code.grouped)
+                        .font(Typography.fieldValue.monospacedDigit())
+                        .accessibilityLabel("Current code")
+                        .accessibilityValue("\(code.digits.map(String.init).joined(separator: " ")), \(code.secondsRemaining) seconds remaining")
+                        .accessibilityAddTraits(.updatesFrequently)
+                    Text("\(code.secondsRemaining)s")
+                        .font(Typography.utility.monospacedDigit())
+                        .secondaryText()
+                        .accessibilityHidden(true)
+                    RowActionButton(symbol: "doc.on.doc", label: "Copy current code", emphasized: isHovered) {
+                        SecretClipboard.shared.copy(code.digits)
+                    }
+                } else if let problem {
+                    InlineNotice(message: problem, isError: true)
+                } else {
+                    ProgressView().controlSize(.small).accessibilityLabel("Preparing code")
+                }
+            }
+        }
+        .onHover { isHovered = $0 }
+        .task(id: seed) { await refresh() }
+    }
+
+    private func refresh() async {
+        problem = nil
+        while !Task.isCancelled {
+            do {
+                code = try await generator.execute(seed: seed, at: Date())
+            } catch {
+                // Only the error type: its description could quote the key.
+                logger.error("Code preview failed: \(String(describing: type(of: error)), privacy: .public)")
+                code = nil
+                problem = "This setup key cannot make a code."
+                return
+            }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return } // Cancelled: key changed or row left.
+        }
+    }
+}
+
 // MARK: - Fill rules
 
 nonisolated enum OneTimeCodeFill {
@@ -230,6 +300,8 @@ struct OneTimeCodeScanControls: View {
     }
 
     var body: some View {
+        // One row: the scan menu at the leading edge, where the other row actions start, and
+        // the drop hint trailing. The whole row is the drop target.
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
             HStack(spacing: Spacing.headerGap) {
                 Menu {
@@ -237,21 +309,26 @@ struct OneTimeCodeScanControls: View {
                     Button("Paste Image", systemImage: "doc.on.clipboard") { paste() }
                     Button("Capture from Screen…", systemImage: "macwindow") { captureScreen() }
                 } label: {
-                    Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                    Label("Scan QR Code…", systemImage: "qrcode.viewfinder")
+                        .font(Typography.fieldValue)
+                        .foregroundStyle(AccentStyle.text)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(model.isScanning)
+                .help("Read the setup key from a QR code image or from the screen")
                 if model.isScanning { ProgressView().controlSize(.small).accessibilityLabel("Reading QR code") }
-                Spacer()
-                Text("or drop an image here")
+                Spacer(minLength: Spacing.headerGap)
+                Label("Or drop a QR code image here", systemImage: "square.and.arrow.down")
                     .font(Typography.utility)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
+                    .lineLimit(1)
             }
             if let message = model.message {
                 InlineNotice(message: message, isError: model.messageIsError)
             }
         }
-        .padding(.vertical, Spacing.compact)
         .background(isDropTargeted ? Color.accentColor.opacity(Opacity.dropTarget(contrast)) : .clear, in: .rect(cornerRadius: Spacing.headerGap))
         .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted, perform: drop)
         .confirmationDialog("Several QR codes were found", isPresented: Binding(

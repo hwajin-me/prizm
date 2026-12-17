@@ -189,8 +189,10 @@ struct SecurityCheckView: View {
                         ProgressView().controlSize(.small).accessibilityLabel("Checking again")
                     }
                     Spacer(minLength: Spacing.headerGap)
+                    // Neutral glass: re-running is a secondary action, the findings are the content.
                     Button("Check Again") { model.refresh() }
-                        .buttonStyle(.borderless)
+                        .modifier(FloatingActionStyle())
+                        .controlSize(.small)
                         .disabled(model.phase == .analyzing)
                 }
             }
@@ -232,7 +234,7 @@ struct SecurityCheckView: View {
                     ProgressView { Text("Preparing breach check…").font(Typography.fieldLabel) }
                 }
                 Button("Cancel") { model.cancelBreachCheck() }
-                    .buttonStyle(.bordered)
+                    .modifier(FloatingActionStyle())
             }
             .padding(.vertical, Spacing.rowVertical)
         case .checked(let date, let passwords):
@@ -246,7 +248,7 @@ struct SecurityCheckView: View {
                         .foregroundStyle(.secondary)
                 }
                 Button("Check Again") { model.startBreachCheck() }
-                    .buttonStyle(.bordered)
+                    .modifier(FloatingActionStyle())
                     .accessibilityLabel("Check for breached passwords again")
                     .accessibilityIdentifier(SecurityCheckID.breachButton)
             }
@@ -274,8 +276,10 @@ struct SecurityCheckView: View {
                 .font(Typography.utility)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            // Neutral, not prominent: the breach check sends hash prefixes to an outside
+            // service, so the view must not nudge toward it.
             Button(buttonTitle) { model.startBreachCheck() }
-                .buttonStyle(.bordered)
+                .modifier(FloatingActionStyle())
                 .accessibilityLabel(buttonTitle == "Try Again" ? "Try the breach check again" : buttonTitle)
                 .accessibilityIdentifier(SecurityCheckID.breachButton)
         }

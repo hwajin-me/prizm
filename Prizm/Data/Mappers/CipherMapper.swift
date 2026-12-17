@@ -518,26 +518,37 @@ nonisolated final class CipherMapper: Sendable {
             merged.append(contentsOf: encFields.dropFirst(visibleIndex))
             encFields = merged
         }
+        // Password History (Bitwarden semantics, `PasswordHistoryRule`): retired values are
+        // encrypted under the item's key and sent with this update, at cipher level.
         var history = original?.passwordHistory ?? []
-        if case .login(let login) = draft.content, let old = original?.login?.password {
-            let oldPassword = try decryptRequired(old, field: "password", keys: keys)
-            if oldPassword != (login.password ?? ""), !oldPassword.isEmpty {
-                history.insert(RawPasswordHistory(password: old, lastUsedDate: Self.iso8601.string(from: Date())), at: 0)
-                history = Array(history.prefix(5))
-            }
-        }
-
-        if let originals = original?.fields {
-            // Compare by name, not position: adding or removing a field shifts the ones after it.
-            let kept = Set(customFieldsOf(draft.content).map { [$0.name, $0.value ?? ""] })
-            for field in originals where field.type == CustomFieldType.hidden.rawValue {
+        if let original {
+            let encryptedOldPassword = original.login?.password
+            let oldPassword = try encryptedOldPassword.map { try decryptRequired($0, field: "password", keys: keys) }
+            let newPassword: String?
+            let isLogin: Bool
+            if case .login(let login) = draft.content { (newPassword, isLogin) = (login.password, true) } else { (newPassword, isLogin) = (nil, false) }
+            var oldFields: [PasswordHistoryRule.Field] = []
+            for field in original.fields ?? [] where field.type == CustomFieldType.hidden.rawValue {
                 guard let encryptedName = field.name, let encryptedValue = field.value else { continue }
-                let name = try decryptRequired(encryptedName, field: "field.name", keys: keys)
-                let oldValue = try decryptRequired(encryptedValue, field: "field.value", keys: keys)
-                guard !oldValue.isEmpty, !kept.contains([name, oldValue]) else { continue }
-                history.insert(RawPasswordHistory(password: try encryptString(name + ": " + oldValue, keys: keys), lastUsedDate: Self.iso8601.string(from: Date())), at: 0)
-                history = Array(history.prefix(5))
+                oldFields.append(PasswordHistoryRule.Field(
+                    name: try decryptRequired(encryptedName, field: "field.name", keys: keys),
+                    value: try decryptRequired(encryptedValue, field: "field.value", keys: keys), isHidden: true))
             }
+            let newFields = customFieldsOf(draft.content).map {
+                PasswordHistoryRule.Field(name: $0.name, value: $0.value, isHidden: $0.type == .hidden)
+            }
+            let retired = PasswordHistoryRule.retired(oldPassword: oldPassword, newPassword: newPassword, isLogin: isLogin,
+                                                      oldFields: oldFields, newFields: newFields)
+            let stamp = Self.iso8601.string(from: Date())
+            let added = try retired.map { entry -> RawPasswordHistory in
+                // The old password keeps its stored EncString, byte for byte.
+                if entry.kind == .password, let encryptedOldPassword {
+                    return RawPasswordHistory(password: encryptedOldPassword, lastUsedDate: stamp)
+                }
+                return RawPasswordHistory(password: try encryptString(entry.value, keys: keys), lastUsedDate: stamp)
+            }
+            // Untouched when nothing retires: a longer history from another client stays as it is.
+            if !added.isEmpty { history = PasswordHistoryRule.prepend(added, to: history) }
         }
 
         var (type, loginData, cardData, identityData, secureNoteData, sshKeyData) =

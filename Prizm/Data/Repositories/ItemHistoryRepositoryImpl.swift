@@ -78,8 +78,8 @@ private nonisolated final class HistoryEpoch: @unchecked Sendable {
 actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     nonisolated enum Limits {
-        static let changesPerItem = 20
-        static let maxAge: TimeInterval = 365 * 24 * 60 * 60
+        static let changesPerItem = ItemHistoryRetention.changesPerItem
+        static let maxAge: TimeInterval = ItemHistoryRetention.maxAge
         /// Bound on the serialized history, so a vault of long notes cannot grow it without end.
         static let maxTotalBytes = 4 * 1024 * 1024
         /// Longer old values (large notes, keys) are cut and flagged `truncated`.

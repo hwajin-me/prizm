@@ -112,7 +112,8 @@ nonisolated enum ItemLabelTint: Hashable {
 
 /// One label. `compact` shows only the symbol (list rows) with the text as tooltip; otherwise
 /// symbol and text in a capsule that wraps inside `DetailTagLayout`. With `action` it is a
-/// button (for example, a folder label opens the folder). Content, so no Liquid Glass.
+/// button (for example, a folder label opens the folder). A label that is a button is a
+/// control and sits on an interactive glass capsule; read-only labels are content and stay flat.
 struct ItemLabel: View {
     let kind: ItemLabelKind
     var compact = false
@@ -127,7 +128,7 @@ struct ItemLabel: View {
                 .help(kind.explanation)
                 .accessibilityLabel(kind.explanation)
         } else if let action {
-            Button(action: action) { capsule }
+            Button(action: action) { capsule.glassSurface(Capsule(), interactive: true) }
                 .buttonStyle(.plain)
                 .help("\(kind.explanation). Click to show.")
                 .accessibilityLabel(kind.explanation)

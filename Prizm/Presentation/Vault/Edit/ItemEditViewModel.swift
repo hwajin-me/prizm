@@ -125,17 +125,16 @@ final class ItemEditViewModel: ObservableObject {
     }
 
     var totpValidationError: String? {
-        guard case .login(let login) = draft.content,
-              let seed = login.totp, !seed.isEmpty else { return nil }
-        do { _ = try TOTPSeedParser.parse(seed); return nil }
-        catch { return "Enter a valid Base32 secret or otpauth://totp URI." }
+        guard case .login(let login) = draft.content else { return nil }
+        return SetupKeyValidation.error(login.totp)
     }
 
     var uriValidationError: String? {
         guard case .login(let login) = draft.content else { return nil }
         let previous: [DraftLoginURI]
         if case .login(let content) = original.content { previous = content.uris } else { previous = [] }
-        return login.uris.contains { !previous.contains($0) && !$0.uri.isEmpty && LoginLink.classify($0.uri) == .rejected }
+        return login.uris.contains { !previous.contains($0) && !$0.uri.isEmpty && !LoginURIPrefill.isUntouched($0.uri)
+            && LoginLink.classify($0.uri) == .rejected }
             ? "Enter a valid website or app link. JavaScript, data, file and OTP links are not allowed." : nil
     }
 
@@ -229,7 +228,8 @@ final class ItemEditViewModel: ObservableObject {
         guard canSave else { return }
         // Document numbers are stored as printed (grouped digits, upper-case letters). Values
         // the format does not recognise are kept as typed; warnings never block saving.
-        let savingDraft = DraftTemplateNormalizer.normalized(draft, original: original)
+        // A website row left at the "https://" it was added with is saved as no website.
+        let savingDraft = LoginURIPrefill.cleaned(DraftTemplateNormalizer.normalized(draft, original: original))
         let oldIconID = iconID(original)
         isSaving = true
         Task { @MainActor [weak self] in

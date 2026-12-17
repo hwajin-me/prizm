@@ -41,6 +41,14 @@ nonisolated struct ItemFieldChange: Identifiable, Equatable, Hashable, Sendable,
     let truncated: Bool
 }
 
+/// How long and how much local Change History is kept. Shared by the store, which enforces
+/// it, and the history window, which states it.
+nonisolated enum ItemHistoryRetention {
+    static let days = 365
+    static let changesPerItem = 20
+    static var maxAge: TimeInterval { TimeInterval(days) * 24 * 60 * 60 }
+}
+
 nonisolated enum ItemHistoryError: Error, LocalizedError, Equatable {
     case locked
 

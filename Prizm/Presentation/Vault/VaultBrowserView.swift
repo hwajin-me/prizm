@@ -289,15 +289,18 @@ struct VaultBrowserView: View {
     // MARK: - Sidebar footer
 
     /// The signed-in account (opens the account menu), then status text plus one borderless
-    /// sync control, aligned with the sidebar rows.
+    /// sync control, in one floating glass panel: it is a control layer (account menu, sync),
+    /// and the last rows scroll on under it instead of ending at a bar.
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: Spacing.rowVertical) {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
             AccountFooterView()
             sidebarSyncStatus
         }
-        .padding(.horizontal, Spacing.sidebarHorizontal)
-        .padding(.top, Spacing.rowVertical)
-        .padding(.bottom, Spacing.sidebarStatusBottom)
+        .padding(.horizontal, Spacing.rowHorizontal)
+        .padding(.vertical, Spacing.headerGap)
+        .glassSurface(RoundedRectangle(cornerRadius: ControlMetrics.sidebarFooterCornerRadius, style: .continuous))
+        .padding(.horizontal, Spacing.headerGap)
+        .padding(.bottom, Spacing.headerGap)
     }
 
     private var sidebarSyncStatus: some View {
@@ -400,10 +403,10 @@ struct VaultBrowserView: View {
                     onRenameCollection: { id, orgId, name in viewModel.renameCollection(id: id, organizationId: orgId, name: name) },
                     onDeleteCollection: { id, orgId in viewModel.deleteCollection(id: id, organizationId: orgId) }
                 )
-                // A bar, not an inset: the last rows fade out under the sync status instead of
-                // showing through its text.
+                // A bar keeps the last row reachable above the footer; the soft edge lets rows
+                // pass under the glass footer, which keeps its own text legible.
                 .safeAreaBar(edge: .bottom, spacing: Spacing.none) { sidebarFooter }
-                .scrollEdgeEffectStyle(.hard, for: .bottom)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
                 .searchable(text: $viewModel.searchQuery, isPresented: $isSearchFieldFocused,
                             placement: .sidebar, prompt: "Search vault")
                 .searchSuggestions {
@@ -714,7 +717,8 @@ struct VaultBrowserView: View {
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) {
             Button("Edit") { performMenuAction(.edit, item: item) }
-                .buttonStyle(.glassProminent)
+                // Accent glass, or the opaque prominent style with Reduce Transparency.
+                .modifier(FloatingActionStyle(prominent: true))
                 .help(permissions.blockedReason(for: .edit) ?? "Edit (⌘E)")
                 .disabled(viewModel.editSheetOpen || permissions.blockedReason(for: .edit) != nil)
                 .accessibilityIdentifier(AccessibilityID.Edit.editButton)
@@ -747,8 +751,9 @@ struct VaultBrowserView: View {
                 .font(Typography.bannerText)
                 .padding(.horizontal, Spacing.rowHorizontal)
                 .padding(.vertical, Spacing.headerGap)
-                // Content-layer feedback: a material, not glass (glass is for the toolbar layer).
-                .background(.regularMaterial, in: .capsule)
+                // A transient control floating above the content, so Liquid Glass (opaque with
+                // Reduce Transparency, `GlassSurface`).
+                .glassSurface(Capsule())
                 .padding(.bottom, Spacing.pageMargin)
                 .transition(.opacity)
                 .accessibilityHidden(true)
@@ -847,6 +852,10 @@ struct VaultBrowserView: View {
             viewModel.triggerEdit()
         case .duplicate: viewModel.duplicate(item)
         case .favorite: viewModel.toggleFavorite(item: item)
+        case .showHistory:
+            // The detail pane owns the history sheets (and the re-prompt), so it needs the item on screen.
+            viewModel.itemSelection = item
+            ItemHistoryCommands.shared.request(itemID: item.id)
         case .changeIcon, .removeIcon:
             // The detail pane's icon owns the editor, so it needs the item on screen.
             viewModel.itemSelection = item

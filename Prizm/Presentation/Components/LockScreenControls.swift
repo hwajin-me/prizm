@@ -82,19 +82,27 @@ struct LockPillField<Field: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: Spacing.headerGap) {
-            field
-                .textFieldStyle(.plain)
-                .font(Typography.lockField)
-                .disabled(isBusy)
-            submitControl
-        }
-        .padding(.leading, Spacing.lockFieldInset)
-        .padding(.trailing, Spacing.lockSubmitInset)
-        .frame(width: Spacing.lockFieldWidth, height: Spacing.lockFieldHeight)
-        .background(Color(nsColor: .textBackgroundColor), in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(borderColor, lineWidth: emphasized ? Spacing.lockFieldBorder * 2 : Spacing.lockFieldBorder)
+        // One container: the pill and its arrow are sampled together, so the arrow's glass
+        // blends into the pill instead of stacking a second translucent layer on top.
+        GlassEffectContainer(spacing: Spacing.headerGap) {
+            HStack(spacing: Spacing.headerGap) {
+                field
+                    .textFieldStyle(.plain)
+                    .font(Typography.lockField)
+                    .disabled(isBusy)
+                submitControl
+            }
+            .padding(.leading, Spacing.lockFieldInset)
+            .padding(.trailing, Spacing.lockSubmitInset)
+            .frame(width: Spacing.lockFieldWidth, height: Spacing.lockFieldHeight)
+            .glassSurface(Capsule())
+            .overlay {
+                // Glass draws its own edge; a colored ring is added only to say "focused" or
+                // "wrong password" (the error line below says it in words too).
+                if emphasized {
+                    Capsule().strokeBorder(borderColor, lineWidth: Spacing.lockFieldBorder * 2)
+                }
+            }
         }
         .controlSize(.large)
     }
@@ -107,14 +115,15 @@ struct LockPillField<Field: View>: View {
                 .accessibilityLabel("Please wait")
         } else {
             Button(action: submit) {
-                Image(systemName: "arrow.right.circle.fill")
-                    .resizable()
-                    .scaledToFit()
+                Image(systemName: "arrow.right")
+                    .font(Typography.fieldValue.weight(.semibold))
                     .frame(width: Spacing.lockSubmitSize, height: Spacing.lockSubmitSize)
-                    .foregroundStyle(canSubmit ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            // Interactive accent glass while it can submit; neutral glass (dimmed) until then.
+            .buttonBorderShape(.circle)
+            .modifier(FloatingActionStyle(prominent: canSubmit))
+            .controlSize(.small)
             .disabled(!canSubmit)
             // Return in the field submits through its onSubmit; this covers Return when the
             // arrow itself has keyboard focus.

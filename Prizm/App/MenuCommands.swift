@@ -8,6 +8,7 @@ nonisolated enum VaultMenuAction: String, CaseIterable {
     case password = "Copy Password"
     case code = "Copy One-Time Code"
     case website = "Copy Website"
+    case showHistory = "Show History"
     case edit = "Edit"
     case duplicate = "Duplicate"
     case favorite = "Favorite"
@@ -30,6 +31,8 @@ nonisolated enum VaultMenuAction: String, CaseIterable {
         case .website: KeyboardShortcut("c", modifiers: [.command, .option, .shift])
         case .edit: KeyboardShortcut("e", modifiers: .command)
         case .duplicate: KeyboardShortcut("d", modifiers: .command)
+        // ⌘Y: Safari's and Finder's History shortcut, free in Prizm.
+        case .showHistory: KeyboardShortcut("y", modifiers: .command)
         default: nil
         }
     }
@@ -40,6 +43,7 @@ nonisolated enum VaultMenuAction: String, CaseIterable {
         case .password: "key"
         case .code: "clock"
         case .website: "link"
+        case .showHistory: "clock.arrow.circlepath"
         case .edit: "pencil"
         case .duplicate: "plus.square.on.square"
         case .favorite: "star"
@@ -82,6 +86,8 @@ nonisolated enum VaultMenuAction: String, CaseIterable {
             if item.hasTOTPSeed { result.append(.code) }
             if login.uris.first.map({ !$0.uri.isEmpty }) == true { result.append(.website) }
         }
+        // Reading history changes nothing, so it is offered offline and in read-only collections.
+        result.append(.showHistory)
         if !readOnly {
             result += [.edit, .duplicate, .favorite]
             if FieldIntegrations.current[.icon].isEnabled {

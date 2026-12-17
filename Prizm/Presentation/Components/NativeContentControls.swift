@@ -102,6 +102,8 @@ struct NativeAttachmentRow: View {
     var save: (() -> Void)?
     var remove: (() -> Void)?
     var attachmentID: String?
+    @State private var isHovered = false
+    @FocusState private var actionFocused: Bool
     var body: some View {
         HStack(spacing: Spacing.headerGap) {
             ItemIcon(symbol: symbol, size: .small)
@@ -113,10 +115,14 @@ struct NativeAttachmentRow: View {
                 }
             }
             Spacer()
-            // Inline: icon-only borderless buttons, like Mail's attachment actions; the context
-            // menu repeats them with titles.
-            actions.labelStyle(.iconOnly).buttonStyle(.borderless)
-        }.contextMenu { actions }
+            // Inline: icon-only buttons, like Mail's attachment actions, on glass circles while the
+            // row is hovered (`RowGlassButtonStyle`); the context menu repeats them with titles.
+            HStack(spacing: Spacing.compactControlGap) { actions }
+                .buttonStyle(RowGlassButtonStyle(emphasized: isHovered || actionFocused))
+                .focused($actionFocused)
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu { actions }
     }
     @ViewBuilder private var actions: some View {
         if let quickLook { Button("Quick Look", systemImage: "eye", action: quickLook).help("Quick Look").accessibilityLabel("Quick Look \(name)") }

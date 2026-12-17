@@ -67,11 +67,16 @@ struct VerificationCodesListView: View {
                         ? "Logins with a one-time code setup key appear here. Scan a setup QR code in a login's editor."
                         : "No codes match your search.")
                 } actions: {
+                    // The Codes pane has no toolbar of its own (the window toolbar is already
+                    // glass), so its controls are these: creating is the primary path, importing
+                    // the secondary one.
                     if searchQuery == nil, let onCreateLogin {
                         Button("New Login…", action: onCreateLogin)
+                            .modifier(FloatingActionStyle(prominent: true))
                     }
                     if searchQuery == nil, let onImport {
                         Button("Import from Google Authenticator…", action: onImport)
+                            .modifier(FloatingActionStyle())
                     }
                 }
                 .accessibilityIdentifier(AccessibilityID.VerificationCodes.emptyState)

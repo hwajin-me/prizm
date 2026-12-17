@@ -2,12 +2,15 @@ import SwiftUI
 
 /// User-defined fields as one native row each: name, value, a section menu and a remove
 /// button, under "Custom Fields" (ungrouped) and one form section per custom field section
-/// (`CustomFieldSections`). Order changes through the row's context menu or the VoiceOver
-/// actions (Move Up/Down); sections are added, renamed, reordered (menu, VoiceOver actions or
-/// drag and drop of the section header) and deleted here. Reserved metadata, template fields
+/// (`CustomFieldSections`). Order changes by dragging a row onto another, through the row's
+/// context menu or the VoiceOver actions (Move Up/Down); sections are added, renamed,
+/// reordered (menu, VoiceOver actions or drag and drop of the section header) and deleted here. Reserved metadata, template fields
 /// and the Tags field (edited in Item Metadata) are never shown or moved.
 struct CustomFieldsEditSection: View {
     @Binding var fields: [DraftCustomField]
+    /// The item's own fields a Linked field can mirror (`LinkedFieldChoices`); empty hides
+    /// "Linked" in the Add Field menu (notes and SSH keys have none).
+    var linkTargets: [LinkedFieldId] = []
     @State private var pendingDeletion: Int?
     /// Why the last change was refused (the layout would be too large to read back).
     @State private var refusal: String?
@@ -83,7 +86,7 @@ struct CustomFieldsEditSection: View {
         let positions = indices.filter { draft.section(of: $0) == section }
         ForEach(Array(positions.enumerated()), id: \.element) { position, index in
             CustomFieldEditRow(field: fieldBinding(index),
-                               position: position + 1,
+                               position: position + 1, fieldIndex: index,
                                canMoveUp: position > 0, canMoveDown: position < positions.count - 1,
                                sections: draft.sections, section: section,
                                move: { offset in
@@ -100,8 +103,44 @@ struct CustomFieldsEditSection: View {
                                    }
                                    focusedSection = added
                                },
-                               remove: { edit { $0.removeField(index) } })
+                               remove: { edit { $0.removeField(index) } },
+                               dropField: { dragged in
+                                   edit { draft in
+                                       // Across sections the field joins the target's section first.
+                                       if draft.section(of: dragged) != section { draft.assign(dragged, to: section) }
+                                       let order = indices.filter { draft.section(of: $0) == section }
+                                       for swap in Self.reorderSwaps(moving: dragged, onto: index, order: order) {
+                                           draft.swapFields(swap.from, swap.to)
+                                       }
+                                   }
+                               })
         }
+    }
+
+    /// Adjacent swaps that carry the field at `moving` to the place of `target` within `order`
+    /// (the section's field positions, top to bottom). `swapFields` exchanges whole entries,
+    /// so each swap moves the dragged field one place and the others shift by one.
+    nonisolated static func reorderSwaps(moving: Int, onto target: Int, order: [Int]) -> [FieldSwap] {
+        guard moving != target, let from = order.firstIndex(of: moving),
+              let to = order.firstIndex(of: target) else { return [] }
+        if from < to {
+            return (from..<to).map { FieldSwap(from: order[$0], to: order[$0 + 1]) }
+        }
+        return stride(from: from, to: to, by: -1).map { FieldSwap(from: order[$0], to: order[$0 - 1]) }
+    }
+
+    nonisolated struct FieldSwap: Equatable {
+        let from: Int
+        let to: Int
+    }
+
+    /// Drag payload of a field row: its position, as text, behind a fixed prefix (distinct
+    /// from a section header's, so a field dropped on a header is not taken for a section).
+    static let fieldDragPrefix = "prizm-custom-field:"
+
+    static func draggedField(_ payload: String) -> Int? {
+        guard payload.hasPrefix(fieldDragPrefix) else { return nil }
+        return Int(payload.dropFirst(fieldDragPrefix.count))
     }
 
     /// Name changes go through the sections draft, so the field keeps its section; value
@@ -121,6 +160,15 @@ struct CustomFieldsEditSection: View {
             Button("Text", systemImage: "textformat") { add(.text, section: section) }
             Button("Hidden", systemImage: "eye.slash") { add(.hidden, section: section) }
             Button("Checkbox", systemImage: "checkmark.square") { add(.boolean, section: section) }
+            if !linkTargets.isEmpty {
+                // A Linked field shows another field of this item under its own name (Bitwarden
+                // stores only which field; the value is never copied).
+                Menu("Linked", systemImage: "link") {
+                    ForEach(linkTargets, id: \.self) { target in
+                        Button(target.displayName) { addLinked(target, section: section) }
+                    }
+                }
+            }
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -129,6 +177,12 @@ struct CustomFieldsEditSection: View {
 
     private func add(_ type: CustomFieldType, section: Int?) {
         let field = DraftCustomField(name: CustomFieldNaming.nextName(for: type, existing: fields.map(\.name)), type: type)
+        edit { $0.appendField(field, section: section) }
+    }
+
+    private func addLinked(_ target: LinkedFieldId, section: Int?) {
+        let field = DraftCustomField(CustomField(name: LinkedFieldChoices.name(for: target, existing: fields.map(\.name)),
+                                                 value: nil, type: .linked, linkedId: target))
         edit { $0.appendField(field, section: section) }
     }
 
@@ -226,6 +280,8 @@ struct CustomFieldsEditSection: View {
 private struct CustomFieldEditRow: View {
     @Binding var field: DraftCustomField
     let position: Int
+    /// Position in the item's field list; the drag payload.
+    let fieldIndex: Int
     let canMoveUp: Bool
     let canMoveDown: Bool
     /// Every section's name, and the one this field is in (nil: ungrouped).
@@ -235,6 +291,12 @@ private struct CustomFieldEditRow: View {
     let assign: (Int?) -> Void
     let assignToNewSection: () -> Void
     let remove: () -> Void
+    /// Another field (its position) was dropped on this row: move it here.
+    let dropField: (Int) -> Void
+
+    @State private var isHovered = false
+    @State private var isDropTarget = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var displayName: String { field.name.isEmpty ? "Field \(position)" : field.name }
 
@@ -242,6 +304,7 @@ private struct CustomFieldEditRow: View {
         LabeledContent {
             HStack(spacing: Spacing.headerGap) {
                 value
+                Spacer(minLength: Spacing.none)
                 Menu {
                     sectionChoices
                 } label: {
@@ -252,17 +315,40 @@ private struct CustomFieldEditRow: View {
                 .fixedSize()
                 .help("Move \(displayName) to a section")
                 .accessibilityLabel("Section for \(displayName)")
-                Button(role: .destructive, action: remove) {
-                    Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                }
-                .buttonStyle(.borderless)
-                .help("Remove \(displayName)")
-                .accessibilityLabel("Remove \(displayName)")
+                .opacity(isHovered ? 1 : RowActionOpacity.resting(contrast))
+                // Faint until the row is hovered or focused, like the detail pane's row actions;
+                // never hidden, so keyboard and VoiceOver users always reach it.
+                RowActionButton(symbol: "minus.circle", label: "Remove \(displayName)", emphasized: isHovered,
+                                action: remove)
+                    .foregroundStyle(.red)
             }
         } label: {
-            TextField("Name", text: $field.name, prompt: Text("Field name"))
-                .labelsHidden()
-                .accessibilityLabel("Name of custom field \(position)")
+            HStack(spacing: Spacing.headerGap) {
+                // Drag handle: the row itself is the drag source, the handle says so.
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .help("Drag to reorder")
+                    .accessibilityHidden(true)
+                TextField("Name", text: $field.name, prompt: Text("Field name"))
+                    .labelsHidden()
+                    .accessibilityLabel("Name of custom field \(position)")
+            }
+        }
+        .onHover { isHovered = $0 }
+        .contentShape(Rectangle())
+        .draggable(CustomFieldsEditSection.fieldDragPrefix + String(fieldIndex))
+        .dropDestination(for: String.self) { items, _ in
+            guard let dragged = items.first.flatMap(CustomFieldsEditSection.draggedField),
+                  dragged != fieldIndex else { return false }
+            dropField(dragged)
+            return true
+        } isTargeted: { isDropTarget = $0 }
+        .overlay(alignment: .top) {
+            // Where the dropped field will land.
+            if isDropTarget {
+                Rectangle().fill(Color.accentColor).frame(height: ControlMetrics.focusRingWidth)
+                    .accessibilityHidden(true)
+            }
         }
         .contextMenu {
             Button("Move Up", systemImage: "arrow.up") { move(-1) }.disabled(!canMoveUp)
@@ -302,9 +388,9 @@ private struct CustomFieldEditRow: View {
             .toggleStyle(.checkbox)
             .labelsHidden()
         case .linked:
-            Text(field.value ?? "Linked field")
+            Text(field.linkedId.map { "Linked to \($0.displayName)" } ?? "Linked field")
                 .foregroundStyle(.secondary)
-                .accessibilityLabel("\(displayName), linked field")
+                .accessibilityLabel("\(displayName), linked to \(field.linkedId?.displayName ?? "another field")")
         default:
             TextField(displayName, text: Binding(get: { field.value ?? "" }, set: { field.value = $0.isEmpty ? nil : $0 }),
                       prompt: Text("Value"))
@@ -359,5 +445,38 @@ extension Binding {
         Binding<Element>(
             get: { wrappedValue.indices.contains(index) ? wrappedValue[index] : fallback },
             set: { if wrappedValue.indices.contains(index) { wrappedValue[index] = $0 } })
+    }
+}
+
+// MARK: - Linked fields
+
+/// Which of an item's own fields a Linked custom field can mirror. Raw values follow the
+/// Bitwarden API (`LinkedFieldId`); other item types have none.
+nonisolated enum LinkedFieldChoices {
+    static func targets(for type: ItemType) -> [LinkedFieldId] {
+        switch type {
+        case .login:
+            [.loginUsername, .loginPassword]
+        case .card:
+            [.cardCardholderName, .cardNumber, .cardBrand, .cardExpMonth, .cardExpYear, .cardCode]
+        case .identity:
+            [.identityTitle, .identityFirstName, .identityMiddleName, .identityLastName, .identityFullName,
+             .identityUsername, .identityCompany, .identityEmail, .identityPhone,
+             .identityAddress1, .identityAddress2, .identityAddress3, .identityCity, .identityState,
+             .identityPostalCode, .identityCountry, .identitySsn, .identityPassportNumber,
+             .identityLicenseNumber]
+        case .secureNote, .sshKey:
+            []
+        }
+    }
+
+    /// The target's name ("Password"), numbered when taken, so the new row says what it mirrors.
+    static func name(for target: LinkedFieldId, existing: [String]) -> String {
+        let base = target.displayName
+        let taken = Set(existing)
+        guard taken.contains(base) else { return base }
+        var number = 2
+        while taken.contains("\(base) \(number)") { number += 1 }
+        return "\(base) \(number)"
     }
 }

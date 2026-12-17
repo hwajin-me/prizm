@@ -194,6 +194,10 @@ nonisolated enum RowAction: Hashable, Sendable { case reveal, copy, open }
 /// line up in one fixed-width column. Faint at rest (`RowActionOpacity`), never invisible; full
 /// strength when `emphasized` (row hovered or focused) or focused itself, with a focus ring
 /// drawn here so it shows on borderless buttons too.
+///
+/// Liquid Glass: while emphasized the action sits on a small interactive glass circle, a
+/// control floating over the row (Apple HIG, "Materials"). Hover changes only how it looks;
+/// the button is always there for the keyboard and VoiceOver.
 struct RowActionButton: View {
     let symbol: String
     /// VoiceOver label; also the tooltip unless `help` is given.
@@ -216,14 +220,15 @@ struct RowActionButton: View {
             Image(systemName: symbol)
                 .imageScale(.medium)
                 .frame(width: ControlMetrics.rowAction, height: ControlMetrics.rowAction)
-                .contentShape(Rectangle())
+                .background { RowActionGlass(visible: emphasized || isFocused) }
+                .contentShape(Circle())
         }
         .buttonStyle(.borderless)
         .focusEffectDisabled()
         .modifier(RowActionFocus(focus: focus, id: id, own: $ownFocus))
         .overlay {
             if isFocused {
-                RoundedRectangle(cornerRadius: ControlMetrics.rowActionCornerRadius, style: .continuous)
+                Circle()
                     .strokeBorder(Color.accentColor, lineWidth: ControlMetrics.focusRingWidth)
                     .accessibilityHidden(true)
             }
@@ -231,6 +236,48 @@ struct RowActionButton: View {
         .opacity(emphasized || isFocused ? 1 : RowActionOpacity.resting(contrast))
         .help(help ?? label)
         .accessibilityLabel(label)
+    }
+}
+
+/// The glass circle behind a row action. Always in the hierarchy (only its opacity changes),
+/// so hovering never inserts views or moves the button's identity; falls back to an opaque
+/// control background with Reduce Transparency (`GlassSurface`).
+struct RowActionGlass: View {
+    let visible: Bool
+    var body: some View {
+        Color.clear
+            .glassSurface(Circle(), interactive: true)
+            .opacity(visible ? 1 : 0)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Icon buttons in a row's trailing column that are not `RowActionButton`s (attachment
+/// actions): the same glass circle while the row is hovered or the button pressed.
+struct RowGlassButtonStyle: ButtonStyle {
+    var emphasized: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        RowGlassButtonBody(configuration: configuration, emphasized: emphasized)
+    }
+}
+
+/// A view, not the style itself, so it can read `isEnabled`: custom styles are not dimmed by
+/// the system when disabled (offline, read-only).
+private struct RowGlassButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let emphasized: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .imageScale(.medium)
+            // Same colors the borderless buttons had: accent, red for destructive actions.
+            .foregroundStyle(!isEnabled ? Color.secondary
+                             : configuration.role == .destructive ? Color.red : AccentStyle.text)
+            .frame(width: ControlMetrics.rowAction, height: ControlMetrics.rowAction)
+            .background { RowActionGlass(visible: isEnabled && (emphasized || configuration.isPressed)) }
+            .contentShape(Circle())
     }
 }
 

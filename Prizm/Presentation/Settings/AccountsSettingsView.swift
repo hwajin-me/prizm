@@ -12,6 +12,7 @@ struct AccountsSettingsView: View {
                     Section {
                         InlineNotice(message: message, isError: true)
                         Button("Dismiss") { model.errorMessage = nil }
+                            .modifier(FloatingActionStyle())
                     }
                 }
                 Section {
@@ -30,9 +31,11 @@ struct AccountsSettingsView: View {
                                     .foregroundStyle(.secondary)
                             } else {
                                 Button("Switch") { model.onSwitch(account.id) }
+                                    .modifier(FloatingActionStyle())
                                     .accessibilityLabel(account.switchActionLabel)
                             }
                             Button("Sign Out…") { confirmingSignOut = account }
+                                .modifier(FloatingActionStyle())
                                 .accessibilityLabel(account.signOutActionLabel)
                         }
                         .padding(.vertical, Spacing.compact)
@@ -45,7 +48,9 @@ struct AccountsSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
+                    // The pane's one forward action; per-account buttons stay neutral glass.
                     Button("Add Account…") { model.onAdd() }
+                        .modifier(FloatingActionStyle(prominent: true))
                         .disabled(model.isAddingAccount)
                 }
             }

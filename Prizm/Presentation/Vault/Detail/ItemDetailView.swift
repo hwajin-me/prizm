@@ -66,6 +66,9 @@ struct ItemDetailView: View {
     @State private var iconError: String?
     /// Set by Change History's Restore; applied after its sheet closes.
     @State private var pendingRestore: ItemHistoryViewModel.Row?
+    @State private var showsPasswordHistory = false
+    /// Set by Password History's Restore; applied after its sheet closes.
+    @State private var pendingPasswordRestore: String?
 
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -121,6 +124,9 @@ struct ItemDetailView: View {
                     typeDetailView(for: item)
                     if let attachmentError { InlineNotice(message: attachmentError, isError: true) }
                     attachmentsSection(for: item)
+                    ItemHistorySection(item: item, hasChangeHistory: itemHistory != nil,
+                                       onShowPasswordHistory: { openPasswordHistory(for: item) },
+                                       onShowChangeHistory: { openHistory(for: item) })
 
                     // A section footer, not a row: page metadata under the last card, not a card
                     // of its own.
@@ -161,7 +167,30 @@ struct ItemDetailView: View {
                         .prizmWindowChrome()
                 }
             }
-            .onChange(of: item.id) { historyModel = nil; pendingRestore = nil }
+            .onChange(of: item.id) {
+                historyModel = nil
+                pendingRestore = nil
+                showsPasswordHistory = false
+                pendingPasswordRestore = nil
+            }
+            .sheet(isPresented: $showsPasswordHistory, onDismiss: {
+                guard let password = pendingPasswordRestore else { return }
+                pendingPasswordRestore = nil
+                openEditSheet(for: item)
+                editViewModel?.restorePassword(password)
+            }) {
+                if case .login(let login) = item.content {
+                    PasswordHistoryView(item: item, entries: login.passwordHistory, onCopy: onCopy,
+                                        onRestore: canRestorePassword(item) ? { pendingPasswordRestore = $0 } : nil)
+                        .environment(\.secretGate, secretGate(for: item))
+                        .environment(\.vaultReadOnly, readOnly)
+                        .environment(\.itemEditBlockedReason, permissions(for: item).edit ? nil : ItemPermissions.readOnlyReason)
+                        .prizmWindowChrome()
+                }
+            }
+            // Item ▸ Show History (⌘Y) and the list's context menu.
+            .onChange(of: ItemHistoryCommands.shared.pending) { handleHistoryCommand(for: item) }
+            .onAppear { handleHistoryCommand(for: item) }
             .sheet(isPresented: $isEditSheetPresented, onDismiss: {
                 editViewModel = nil
                 onEditSheetChanged?(false)
@@ -274,8 +303,7 @@ struct ItemDetailView: View {
         }
     }
 
-    /// One quiet line each for Updated and Created; Change History sits on the first line's
-    /// baseline at the trailing edge.
+    /// One quiet line each for Updated and Created. Earlier values are in the History section.
     private func metadataFooter(for item: VaultItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.headerGap) {
             VStack(alignment: .leading, spacing: Spacing.compact) {
@@ -287,14 +315,6 @@ struct ItemDetailView: View {
             .lineLimit(1)
             .accessibilityElement(children: .combine)
             Spacer(minLength: Spacing.headerGap)
-            if hasHistory(item) {
-                Button("Change History…") { openHistory(for: item) }
-                    .accentLinkButton()
-                    .font(Typography.utility)
-                    .help(secretGate(for: item).isLocked
-                          ? "Verify your master password to see earlier values"
-                          : "Show earlier values of this item's fields")
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -314,10 +334,21 @@ struct ItemDetailView: View {
 
     // MARK: - Change History
 
-    private func hasHistory(_ item: VaultItem) -> Bool {
-        if itemHistory != nil { return true }
-        if case .login(let login) = item.content { return !login.passwordHistory.isEmpty }
-        return false
+    /// Restoring an earlier password reveals it and changes the item.
+    private func canRestorePassword(_ item: VaultItem) -> Bool {
+        permissions(for: item).canRestorePassword && !readOnly
+    }
+
+    /// Re-prompt items verify first, so the sheet never stacks the verification sheet.
+    private func openPasswordHistory(for item: VaultItem) {
+        guard secretGate(for: item).hiddenReason == nil else { return }
+        if secretGate(for: item).isLocked { onVerify?(item, { showsPasswordHistory = true }) } else { showsPasswordHistory = true }
+    }
+
+    /// Opens Change History when a menu asked for it while this item is shown.
+    private func handleHistoryCommand(for item: VaultItem) {
+        guard ItemHistoryCommands.shared.take(for: item.id) else { return }
+        openHistory(for: item)
     }
 
     /// Re-prompt items verify first, so the history sheet never stacks the verification sheet.
@@ -491,10 +522,7 @@ struct ItemDetailView: View {
             guard let useCase = makeEditViewModel(item).removePasskeyUseCase else { throw PasskeyError.invalidRequest }
             try await useCase.execute(itemId: item.id, credentialId: credentialID)
             onAttachmentsChanged?()
-        }, onRestorePassword: permissions(for: item).canRestorePassword ? { password in
-            openEditSheet(for: item)
-            editViewModel?.restorePassword(password)
-        } : nil)
+        })
         case .card(let c):       CardDetailView(item: item, card: c, onCopy: onCopy)
         case .identity(let i):   IdentityDetailView(item: item, identity: i, onCopy: onCopy)
         case .secureNote(let n): SecureNoteDetailView(item: item, secureNote: n, onCopy: onCopy)

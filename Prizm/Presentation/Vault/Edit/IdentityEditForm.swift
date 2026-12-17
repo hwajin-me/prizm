@@ -115,7 +115,7 @@ struct IdentityEditForm: View {
             if template == .person, let template {
                 TemplateEditSection(template: template, fields: $draft.customFields)
             }
-            CustomFieldsEditSection(fields: $draft.customFields)
+            CustomFieldsEditSection(fields: $draft.customFields, linkTargets: LinkedFieldChoices.targets(for: .identity))
         }
     }
 

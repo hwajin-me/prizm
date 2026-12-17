@@ -78,6 +78,7 @@ struct AppearanceSettingsPane: View {
                     .accessibilityLabel("Show \(option.title) in the sidebar")
                 }
                 Button("Show All") { viewModel.edit { $0.hiddenSidebarCategories = [] } }
+                    .modifier(FloatingActionStyle())
                     .disabled(viewModel.settings.hiddenSidebarCategories.isEmpty)
             } header: {
                 Text("Sidebar")
@@ -92,6 +93,8 @@ struct AppearanceSettingsPane: View {
                         $0.appearance = .system
                     }
                 }
+                // Neutral glass: a reset is never the pane's primary action.
+                .modifier(FloatingActionStyle())
                 .disabled(isDefault)
             }
         }

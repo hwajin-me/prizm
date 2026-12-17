@@ -1,0 +1,65 @@
+import AppKit
+import Combine
+import Foundation
+import os.log
+import SwiftUI
+
+extension VaultBrowserViewModel {
+    // MARK: - Recently used
+
+
+    func recordUse(_ id: String) {
+        recentItemIDs = RecentItems.recording(id, in: recentItemIDs)
+    }
+
+    func forgetRecentItems() { recentItemIDs = [] }
+
+    /// Recently used items that still exist and are not in Trash.
+    var recentItems: [VaultItem] { RecentItems.resolve(recentItemIDs, in: metadataByID) }
+
+    /// Builds the list again from the newest items, options and permissions. A large list is
+    /// built off the main actor; the previous one stays on screen until the new one is complete,
+    /// and only the newest build is published.
+    func rebuildListSections() {
+        guard let pane = listSource.pane else { return }   // nothing loaded, or locked
+        listTask?.cancel()
+        listTask = nil
+        listGeneration += 1
+        let generation = listGeneration
+        // The Codes pane has no sort or filter menu: always every code, A to Z.
+        let input = ItemListInput(source: listSource, organizations: organizations, collections: collections,
+                                  options: pane == .verificationCodes ? ItemListOptions() : listOptions)
+        // Taken here, not in the task: a lock before the task runs must shut this build out.
+        let cache = rowCache.prepare(collections: collections, configurationRevision: FieldIntegrations.revision,
+                                     itemCount: input.source.items.count)
+        guard input.source.items.count >= Self.backgroundListThreshold else {
+            publish(ItemListSnapshot(input, cache: cache))
+            return
+        }
+        listTask = Task { [weak self] in
+            guard let snapshot = await ItemListSnapshot.build(input, cache: cache),
+                  let self, generation == self.listGeneration else { return }
+            listTask = nil
+            publish(snapshot)
+        }
+    }
+
+    private func publish(_ snapshot: ItemListSnapshot) {
+        list = snapshot
+        // A running search may be about to add the selected item (just created or restored); it
+        // checks the selection itself when it ends.
+        if finishedSearchGeneration == searchGeneration { pruneHiddenSelection() }
+    }
+
+    /// Like Mail and Notes: a selected item that leaves the list (search, filter, sync, delete)
+    /// is deselected, single or multiple, so the detail pane, Item menu and bulk actions never
+    /// act on an item the user cannot see. Screens with their own list (Codes, Trash, Security
+    /// Check) check against their items, not the filtered regular list. An open editor keeps
+    /// its item so a draft is never lost.
+    func pruneHiddenSelection() {
+        guard !selectedItemIDs.isEmpty, !editSheetOpen else { return }
+        let ownList = list.pane == .verificationCodes || list.pane == .trash || list.pane == .securityCheck
+        let visible = selectedItemIDs.filter { ownList ? list.indexByID[$0] != nil : list.rowsByID[$0] != nil }
+        if visible != selectedItemIDs { selectedItemIDs = visible }
+    }
+}

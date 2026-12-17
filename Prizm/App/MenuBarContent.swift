@@ -126,13 +126,21 @@ struct MenuBarContent: View {
     }
 
     @ViewBuilder private var unlocked: some View {
-        TextField("Search vault", text: $query, prompt: Text("Search vault"))
-            .textFieldStyle(.roundedBorder)
-            .focused($focused)
-            .accessibilityLabel("Search vault")
+        // A glass search capsule, like the system search fields on macOS 26. The panel itself
+        // keeps the menu bar window's own background: glass on it would be a second layer.
+        HStack(spacing: Spacing.headerGap) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Search vault", text: $query, prompt: Text("Search vault"))
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .accessibilityLabel("Search vault")
             .onSubmit { if let current { perform(primaryAction(for: current), item: current) } }
             .onKeyPress(.downArrow) { highlighted = QuickAccessPolicy.move(highlighted, by: 1, count: entries.count); return .handled }
-            .onKeyPress(.upArrow) { highlighted = QuickAccessPolicy.move(highlighted, by: -1, count: entries.count); return .handled }
+                .onKeyPress(.upArrow) { highlighted = QuickAccessPolicy.move(highlighted, by: -1, count: entries.count); return .handled }
+        }
+        .padding(.horizontal, Spacing.rowHorizontal)
+        .padding(.vertical, Spacing.headerGap)
+        .glassSurface(Capsule())
         if entries.isEmpty && searching {
             HStack(spacing: Spacing.headerGap) {
                 ProgressView().controlSize(.small)
@@ -146,6 +154,8 @@ struct MenuBarContent: View {
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
+                    // One container, so the selection glass moves from row to row as one shape.
+                    GlassEffectContainer(spacing: Spacing.none) {
                     LazyVStack(alignment: .leading, spacing: Spacing.none) {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             if index == 0 || entries[index - 1].section != entry.section {
@@ -156,6 +166,7 @@ struct MenuBarContent: View {
                             }
                             row(entry.item, index: index, selected: index == highlighted).id(entry.id)
                         }
+                    }
                     }
                 }
                 .frame(height: ControlMetrics.quickAccessListHeight)
@@ -238,7 +249,7 @@ struct MenuBarContent: View {
                 .accessibilityLabel("Actions for \(item.name)")
         }
         .padding(.horizontal, Spacing.headerGap)
-        .background(selected ? Color.accentColor.opacity(Opacity.dropTarget(contrast)) : .clear, in: .rect(cornerRadius: Spacing.headerGap))
+        .glassRowHighlight(selected)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint(index < QuickAccessPolicy.numberedShortcuts

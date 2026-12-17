@@ -3,8 +3,8 @@ import SwiftUI
 /// The signed-in account at the bottom of the sidebar. Clicking it opens the account menu:
 /// the accounts (a check marks the active one), Add Account, Lock, Sign Out and Settings.
 ///
-/// Plain content, not Liquid Glass: it sits in the sidebar's content layer like the sync
-/// status below it.
+/// Shown inside the sidebar's floating glass footer, so it draws no surface of its own; only
+/// the pointer-hover highlight, in a system fill that sits on glass without an opaque patch.
 struct AccountFooterView: View {
     @Environment(AccountSwitcherModel.self) private var model: AccountSwitcherModel?
     @State private var confirmingSignOut: AccountSummary?
@@ -46,7 +46,7 @@ struct AccountFooterView: View {
                 }
                 .padding(.vertical, Spacing.compact)
                 .padding(.horizontal, Spacing.authHeaderGap)
-                .background(isHovering ? Color.primary.opacity(0.06) : Color.clear,
+                .background(isHovering ? AnyShapeStyle(HierarchicalShapeStyle.quaternary) : AnyShapeStyle(Color.clear),
                             in: RoundedRectangle(cornerRadius: Spacing.lockGroupCornerRadius))
                 .contentShape(Rectangle())
             }

@@ -1,0 +1,24 @@
+import AppKit
+import Combine
+import Foundation
+import os.log
+import SwiftUI
+
+extension VaultBrowserViewModel {
+    // MARK: - Toggle Favorite
+
+    func toggleFavorite(item: VaultItem) {
+        guard allowMutation() else { return }
+        Task {
+            var draft = DraftVaultItem(item)
+            draft.isFavorite.toggle()
+            do {
+                let updated = try await vault.update(draft)
+                handleItemSaved(updated)
+            } catch {
+                logger.error("Toggle favorite failed: \(error.localizedDescription, privacy: .public)")
+                actionError = error.localizedDescription
+            }
+        }
+    }
+}

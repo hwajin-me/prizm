@@ -504,6 +504,9 @@ nonisolated struct ItemPermissions: Equatable {
             restore ? nil : Self.readOnlyReason
         case .openWebsite, .username, .website, .favorite:
             nil
+        case .showHistory:
+            // Earlier secrets stay behind the item's secret gate inside the history views.
+            nil
         }
     }
 }

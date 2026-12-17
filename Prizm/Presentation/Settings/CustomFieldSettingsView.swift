@@ -90,6 +90,7 @@ private struct FieldIntegrationSection: View {
             }
             HStack {
                 Button("Save Name", action: save)
+                    .modifier(FloatingActionStyle(prominent: true))
                     .disabled(!edited || problem != nil || trimmedDraft == integration.fieldName)
                     .accessibilityLabel("Save \(feature.title) field name")
                 Button("Reset to Default") {
@@ -97,6 +98,7 @@ private struct FieldIntegrationSection: View {
                     edited = true
                     save()
                 }
+                .modifier(FloatingActionStyle())
                 .disabled(integration.fieldName == feature.defaultName)
                 .accessibilityLabel("Reset \(feature.title) field name to \(feature.defaultName)")
             }

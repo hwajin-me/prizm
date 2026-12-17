@@ -15,7 +15,10 @@ struct LoginEditForm: View {
     /// New logins offer a generated password, like a browser's strong password suggestion.
     var isCreating = false
     @Environment(\.oneTimeCodeQRDetector) private var qrDetector
+    @Environment(\.oneTimeCodeGenerator) private var codeGenerator
     @Environment(\.randomnessProvider) private var randomness
+    /// The website row to focus once it exists ("Add Website" creates it first).
+    @FocusState private var focusedURI: UUID?
 
     var body: some View {
         Group {
@@ -24,7 +27,11 @@ struct LoginEditForm: View {
                 Section("Credentials") {
                     OptionalEditFieldRow(label: "Username", value: $draft.username)
 
-                    MaskedEditFieldRow(label: "Password", value: $draft.password, generatorBinding: $draft.password)
+                    MaskedEditFieldRow(label: "Password", value: $draft.password, generatorBinding: $draft.password,
+                                       copyable: true)
+                    // Under the password, updated as it is typed: a weak one is pointed out
+                    // before it is saved, not later in Security Check.
+                    PasswordStrengthMeter(password: draft.password ?? "")
                     if isCreating, (draft.password ?? "").isEmpty, randomness != nil {
                         Button("Use Strong Password", systemImage: "key.viewfinder", action: suggestPassword)
                             .buttonStyle(.borderless)
@@ -33,7 +40,14 @@ struct LoginEditForm: View {
                 }
 
                 Section("Verification Code") {
-                    MaskedEditFieldRow(label: "Setup Key or otpauth URI", value: $draft.totp)
+                    MaskedEditFieldRow(label: "Setup Key or otpauth URI", value: $draft.totp,
+                                       onRemove: { draft.totp = nil })
+                    // Said where the key is typed, as it is typed, instead of only when saving.
+                    if let error = SetupKeyValidation.error(draft.totp) {
+                        InlineNotice(message: error, isError: true)
+                    } else if let seed = draft.totp, !seed.isEmpty, let codeGenerator {
+                        OneTimeCodePreview(seed: seed, generator: codeGenerator)
+                    }
                     if let qrDetector {
                         OneTimeCodeScanControls(detector: qrDetector) { setup in
                             // Local copies: two inout accesses to the binding would overlap.
@@ -44,9 +58,6 @@ struct LoginEditForm: View {
                             self.name?.wrappedValue = name
                         }
                     }
-                    if draft.totp?.isEmpty == false {
-                        Button("Remove TOTP Secret", role: .destructive) { draft.totp = nil }
-                    }
                 }
 
                 // Form rows draw their own separators; an explicit Divider() here renders as an empty row.
@@ -55,6 +66,7 @@ struct LoginEditForm: View {
                         if let index = draft.uris.firstIndex(where: { $0.id == uri.id }) {
                             URIEditRow(
                                 uri: $draft.uris.element(index, fallback: uri),
+                                focus: $focusedURI,
                                 canMoveUp: index > 0,
                                 canMoveDown: index < draft.uris.count - 1,
                                 showReorderButtons: draft.uris.count > 1,
@@ -73,9 +85,7 @@ struct LoginEditForm: View {
                             )
                         }
                     }
-                    Button {
-                        draft.uris.append(DraftLoginURI())
-                    } label: {
+                    Button(action: addWebsite) {
                         Label("Add Website or App", systemImage: "plus")
                             .font(Typography.fieldValue)
                             .foregroundStyle(AccentStyle.text)
@@ -93,10 +103,22 @@ struct LoginEditForm: View {
                     OptionalEditFieldRow(label: "Notes", value: $draft.notes)
                 }
 
-                CustomFieldsEditSection(fields: $draft.customFields)
+                CustomFieldsEditSection(fields: $draft.customFields, linkTargets: LinkedFieldChoices.targets(for: .login))
             }
         }
 
+    }
+
+    /// Starts the new row with "https://" and puts the cursor after it, so typing the domain
+    /// is all that is left. An untouched "https://" counts as empty (`LoginURIPrefill`).
+    private func addWebsite() {
+        let uri = DraftLoginURI(uri: LoginURIPrefill.scheme)
+        draft.uris.append(uri)
+        // The row does not exist until the next update; focus it once it does.
+        Task { @MainActor in
+            await Task.yield()
+            focusedURI = uri.id
+        }
     }
 
     /// Uses the saved generator settings and the system CSPRNG. Nothing is logged.
@@ -111,10 +133,12 @@ struct LoginEditForm: View {
 
 // MARK: - URIEditRow
 
-/// An editable row for a single LoginURI, with match-type picker, reorder, and remove controls.
+/// An editable row for a single LoginURI: the address, a compact match-type menu, reorder
+/// and remove controls.
 private struct URIEditRow: View {
 
     @Binding var uri: DraftLoginURI
+    var focus: FocusState<UUID?>.Binding
     let canMoveUp: Bool
     let canMoveDown: Bool
     let showReorderButtons: Bool
@@ -122,11 +146,18 @@ private struct URIEditRow: View {
     let onMoveDown: () -> Void
     let onRemove: () -> Void
 
-    @State private var showMatchType = false
+    @State private var isHovered = false
+    /// Cursor position, set after a prefilled "https://" so focusing the row does not select
+    /// the prefix (typing would replace it).
+    @State private var selection: TextSelection?
+
+    private var isInvalid: Bool {
+        !uri.uri.isEmpty && !LoginURIPrefill.isUntouched(uri.uri) && LoginLink.classify(uri.uri) == .rejected
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.compactControlGap) {
-            HStack {
+            HStack(spacing: Spacing.headerGap) {
                 if showReorderButtons {
                     VStack(spacing: Spacing.compactControlGap) {
                         Button(action: onMoveUp) {
@@ -134,6 +165,7 @@ private struct URIEditRow: View {
                                 .font(Typography.utility)
                         }
                         .buttonStyle(.borderless)
+                        .help("Move up")
                         .accessibilityLabel("Move up")
                         .disabled(!canMoveUp)
 
@@ -142,54 +174,101 @@ private struct URIEditRow: View {
                                 .font(Typography.utility)
                         }
                         .buttonStyle(.borderless)
+                        .help("Move down")
                         .accessibilityLabel("Move down")
                         .disabled(!canMoveDown)
                     }
                 }
 
-                EditFieldRow(label: "Website or App", text: $uri.uri)
-                    .accessibilityHint(!uri.uri.isEmpty && LoginLink.classify(uri.uri) == .rejected
+                TextField("Website or App", text: $uri.uri, selection: $selection,
+                          prompt: Text(verbatim: "https://example.com"))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .focused(focus, equals: uri.id)
+                    .accessibilityLabel("Website or App")
+                    .accessibilityHint(isInvalid
                         ? "Invalid link. Enter a supported website or app link." : "Enter a website or app link.")
 
-                Button {
-                    optionalAnimation(.easeInOut(duration: 0.2)) {
-                        showMatchType.toggle()
-                    }
-                } label: {
-                    Image(systemName: "gearshape")
-                        .foregroundStyle(showMatchType ? Color.accentColor : Color.secondary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Match type settings")
+                matchTypeMenu
 
-                Button(action: onRemove) {
-                    Image(systemName: "minus.circle.fill")
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Remove website")
+                RowActionButton(symbol: "minus.circle", label: "Remove website", emphasized: isHovered,
+                                action: onRemove)
+                    .foregroundStyle(.red)
             }
-            if !uri.uri.isEmpty && LoginLink.classify(uri.uri) == .rejected {
+            if isInvalid {
                 InlineNotice(message: "Enter a valid website or app link with a supported scheme.", isError: true)
             }
-            if showMatchType {
-
-                HStack {
-                    Text("Match Type")
-                        .font(Typography.fieldLabel)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Match Type", selection: $uri.matchType) {
-                        Text("Default").tag(URIMatchType?.none)
-                        ForEach(URIMatchType.allCases, id: \.self) { type in
-                            Text(type.displayName).tag(URIMatchType?.some(type))
-                        }
-                    }
-                    .labelsHidden()
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+        .onHover { isHovered = $0 }
+        .onChange(of: focus.wrappedValue == uri.id) { _, focused in
+            if focused && LoginURIPrefill.isUntouched(uri.uri) {
+                selection = TextSelection(insertionPoint: uri.uri.endIndex)
             }
         }
+    }
+
+    /// The current rule as a short borderless menu title ("Default", "Host"…), always in view
+    /// instead of behind a disclosure, and one click to change.
+    private var matchTypeMenu: some View {
+        let current = uri.matchType?.displayName ?? "Default"
+        return Menu {
+            Picker("Match Type", selection: $uri.matchType) {
+                Text("Default").tag(URIMatchType?.none)
+                ForEach(URIMatchType.allCases, id: \.self) { type in
+                    Text(type.displayName).tag(URIMatchType?.some(type))
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(current)
+                .font(Typography.utility)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("How this address is matched when filling")
+        .accessibilityLabel("Match type")
+        .accessibilityValue(current)
+    }
+}
+
+// MARK: - Setup key and website rules
+
+/// Inline check of a login's setup key, shared by the form and the Save rule.
+nonisolated enum SetupKeyValidation {
+    static let message = "Enter a valid Base32 secret or otpauth://totp URI."
+
+    /// Nil when the key is empty or parses; otherwise what to tell the user.
+    static func error(_ seed: String?) -> String? {
+        guard let seed, !seed.isEmpty else { return nil }
+        do {
+            _ = try TOTPSeedParser.parse(seed)
+            return nil
+        } catch {
+            // Surfaced as the message above; the parser's detail could quote the key.
+            return message
+        }
+    }
+}
+
+/// "Add Website" starts a row with "https://". A row left at just that is an empty row: it is
+/// not flagged as invalid, does not block Save, and is dropped like any empty row on save.
+nonisolated enum LoginURIPrefill {
+    static let scheme = "https://"
+
+    static func isUntouched(_ uri: String) -> Bool {
+        uri.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == scheme
+    }
+
+    /// The draft with untouched prefixes blanked, so the save path drops them.
+    static func cleaned(_ item: DraftVaultItem) -> DraftVaultItem {
+        guard case .login(var login) = item.content,
+              login.uris.contains(where: { isUntouched($0.uri) }) else { return item }
+        for index in login.uris.indices where isUntouched(login.uris[index].uri) {
+            login.uris[index].uri = ""
+        }
+        var cleaned = item
+        cleaned.content = .login(login)
+        return cleaned
     }
 }
 
