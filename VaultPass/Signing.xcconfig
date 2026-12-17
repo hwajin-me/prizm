@@ -1,0 +1,2 @@
+// Xcode Cloud manages signing. Local builds may override the team.
+#include? "LocalConfig.xcconfig"

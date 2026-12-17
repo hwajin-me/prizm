@@ -893,7 +893,7 @@
 		A323EB462968F7D5E8C83270 /* TextSendUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextSendUseCase.swift; sourceTree = "<group>"; };
 		A3B3B4BD102AAD1959A126C9 /* ItemTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemTags.swift; sourceTree = "<group>"; };
 		A4A5298FC89EFD6C31A1C30F /* TOTPCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TOTPCode.swift; sourceTree = "<group>"; };
-		A5669273488303BFBD2D6040 /* LocalConfig.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = LocalConfig.xcconfig; sourceTree = "<group>"; };
+		A5669273488303BFBD2D6040 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		A6DDE6A7666DAC56C172B6BA /* SidebarSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarSelection.swift; sourceTree = "<group>"; };
 		A739C99558BE9D39EF253D78 /* ArchiveVaultItemUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveVaultItemUseCaseImpl.swift; sourceTree = "<group>"; };
 		A89B709709AEBC2A17E3FEDD /* VaultBrowserViewModel+Folders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VaultBrowserViewModel+Folders.swift"; path = "../VaultPass/Presentation/Vault/VaultBrowserViewModel+Folders.swift"; sourceTree = "<group>"; };
@@ -2002,7 +2002,7 @@
 		F24CF917EA8FD5033759BAE0 /* VaultPass */ = {
 			isa = PBXGroup;
 			children = (
-				A5669273488303BFBD2D6040 /* LocalConfig.xcconfig */,
+				A5669273488303BFBD2D6040 /* Signing.xcconfig */,
 			);
 			path = VaultPass;
 			sourceTree = "<group>";
@@ -2909,7 +2909,7 @@
 		};
 		A4DD0E11F3C0FCC7877B88E4 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = A5669273488303BFBD2D6040 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = A5669273488303BFBD2D6040 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -2981,7 +2981,7 @@
 		};
 		B8890EBAFCBE0E90A74163B5 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = A5669273488303BFBD2D6040 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = A5669273488303BFBD2D6040 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;

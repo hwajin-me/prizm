@@ -1025,7 +1025,7 @@
 		FB2CF533CEA9D8B3CBD261C5 /* CredentialIdentitySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialIdentitySync.swift; sourceTree = "<group>"; };
 		FB71BCE9E539B384ABBE6D69 /* TOTPCodeRowView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TOTPCodeRowView.swift; sourceTree = "<group>"; };
 		7C2625078C0D045B9A6D2862 /* CountdownRingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CountdownRingView.swift; sourceTree = "<group>"; };
-		FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = LocalConfig.xcconfig; sourceTree = SOURCE_ROOT; };
+		FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = SOURCE_ROOT; };
 		FC6F985CCE22899C084BAD07 /* PasskeyAuthenticatorImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAuthenticatorImpl.swift; sourceTree = "<group>"; };
 		FE9F58929718A624C6AB4867 /* Presentation/Settings/QuickAccessShortcutSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation/Settings/QuickAccessShortcutSettings.swift; sourceTree = "<group>"; };
 		FEE3CE5476C5402F9BC3FF76 /* OrgKeyCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrgKeyCache.swift; sourceTree = "<group>"; };
@@ -1530,7 +1530,7 @@
 				4309FD0E2F68121F0031C9F4 /* VaultPassTests */,
 				434D9EBB2F670B9C00052BCB /* Products */,
 				EE1001000000000000000001 /* Frameworks */,
-				FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */,
+				FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */,
 				43FFE9FC2F8AEAE700F70508 /* Recovered References */,
 				5BBB2EB38CB526317DB6D432 /* UITests */,
 				B4170BCAC56344D6B9839EFD /* SafariExtension */,
@@ -2636,7 +2636,7 @@
 /* Begin XCBuildConfiguration section */
 		110D4FBDD20A4C679F9F4355 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = SafariExtension/SafariExtension.entitlements;
@@ -2845,7 +2845,7 @@
 		};
 		434D9EC62F670B9E00052BCB /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = VaultPass_V3;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -2904,7 +2904,7 @@
 		};
 		434D9EC72F670B9E00052BCB /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = VaultPass_V3;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -2979,7 +2979,7 @@
 		};
 		D8D82C5203A69E28E50A4627 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = CredentialProvider/CredentialProvider.entitlements;
@@ -3007,7 +3007,7 @@
 		};
 		F73B5C7ED6F64B139CBDF7D8 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = SafariExtension/SafariExtension.entitlements;
@@ -3035,7 +3035,7 @@
 		};
 		FE35EA93BF3B1775062C33E7 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* LocalConfig.xcconfig */;
+			baseConfigurationReference = FC4A8B1C2F9D34E100123456 /* Signing.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = CredentialProvider/CredentialProvider.entitlements;

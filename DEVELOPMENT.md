@@ -15,9 +15,9 @@ git clone https://github.com/hwajin-me/vaultpass.git
 cd vaultpass
 ```
 
-### LocalConfig.xcconfig (required before building)
+### LocalConfig.xcconfig (local signing)
 
-The project requires a per-developer signing config file that is not committed to the repository:
+For local signing, create a per-developer signing config file that is not committed to the repository:
 
 ```bash
 cp VaultPass/LocalConfig.xcconfig.template VaultPass/LocalConfig.xcconfig
@@ -36,7 +36,23 @@ DEVELOPMENT_TEAM = AB12CD34EF
 
 A free Apple ID ("Personal Team") works for local builds. You do not need a paid account to run the app on your own Mac.
 
-> **The build will fail without this file.** `LocalConfig.xcconfig` is git-ignored so your Team ID never appears in the repository.
+Both projects use the tracked `VaultPass/Signing.xcconfig`, which optionally includes the local file. `LocalConfig.xcconfig` is git-ignored so your Team ID never appears in the repository.
+
+## Xcode Cloud
+
+Push the shared configuration and project changes to the branch you want to build.
+In Xcode, open the project and choose Product → Xcode Cloud → Create Workflow.
+Configure each product separately.
+
+| Project | Shared scheme | First action |
+| --- | --- | --- |
+| `VaultPass/VaultPass.xcodeproj` | `VaultPass` | Build for macOS |
+| `VaultPassiOS/VaultPassiOS.xcodeproj` | `VaultPass-iOS` | Build for iOS Simulator |
+
+Select the Apple Developer team and matching app record, authorize repository
+access when prompted, and start a manual build on the pushed branch. Keep
+automatic signing enabled. No local signing file needs to be uploaded.
+See [Apple’s workflow guide](https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow).
 
 ## Building
 

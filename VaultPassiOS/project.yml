@@ -12,8 +12,8 @@ options:
   generateEmptyDirectories: false
 # Team ID comes from the git-ignored file every build already needs (DEVELOPMENT.md).
 configFiles:
-  Debug: ../VaultPass/LocalConfig.xcconfig
-  Release: ../VaultPass/LocalConfig.xcconfig
+  Debug: ../VaultPass/Signing.xcconfig
+  Release: ../VaultPass/Signing.xcconfig
 packages:
   Argon2Swift:
     path: ../LocalPackages/Argon2Swift
