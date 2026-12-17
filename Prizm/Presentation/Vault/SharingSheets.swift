@@ -203,6 +203,9 @@ struct SendEditorSheet: View {
     @State private var importing = false
     @State private var dropTargeted = false
     @State private var copied = false
+    /// What the user typed in the access-limit field; nil while it simply shows `model.limit`.
+    /// Kept apart from the model so a half-typed or invalid number never reaches it.
+    @State private var limitText: String?
 
     init(model: SendEditorModel) {
         _model = State(initialValue: model)
@@ -303,20 +306,29 @@ struct SendEditorSheet: View {
                 }
                 NativeToggle(title: "Limit the number of accesses", isOn: $model.limitEnabled)
                 if model.limitEnabled {
-                    Stepper(value: $model.limit, in: 1...1_000_000) {
-                        Text("Maximum accesses: \(model.limit)")
-                    }
+                    limitField
                 }
                 if let original = model.original {
                     LabeledContent("Accessed so far", value: "\(original.accessCount)")
                 }
-                NativeToggle(title: "Disable this Send (the link stops working)", isOn: $model.disabled)
+                // Only an existing Send has a link to switch off; a new one is simply not created.
+                if model.isEditing {
+                    NativeToggle(title: "Disable this Send (the link stops working)", isOn: $model.disabled)
+                }
+                // Dates alone hide the time zone they are read in; say it, and the limits, in words.
+                Text(SendAvailability.summary(
+                    deletion: model.deletion,
+                    expiration: model.expirationEnabled ? model.expiration : nil,
+                    limit: model.limitEnabled ? model.limit : nil))
+                    .font(Typography.fieldLabel)
+                    .secondaryText()
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(model.editBlockedReason != nil)
             if model.canEditPassword {
                 Section("Password") {
-                    SecretInput(title: model.original?.hasPassword == true ? "New password" : "Password (optional)",
-                                text: $model.password)
+                    SecretInput(title: model.original?.hasPassword == true ? "New password" : "Password",
+                                text: $model.password, isOptional: true)
                     if model.original?.hasPassword == true {
                         NativeToggle(title: "Remove the password", isOn: $model.removePassword)
                             .disabled(!model.password.isEmpty)
@@ -354,8 +366,45 @@ struct SendEditorSheet: View {
             Spacer()
             Button(model.isEditing ? "Save" : "Create Send") { model.submit() }
                 .keyboardShortcut(.defaultAction)
-                .disabled(readOnly || model.busy || model.isLoadingDetails || model.editBlockedReason != nil)
+                .disabled(readOnly || model.busy || model.isLoadingDetails || model.editBlockedReason != nil
+                          || limitTextIsInvalid)
                 .vaultMutationControl()
+        }
+    }
+
+    /// The typed limit cannot be used; Save waits so the last valid value is not saved silently.
+    private var limitTextIsInvalid: Bool {
+        guard model.limitEnabled, let limitText else { return false }
+        return SendAvailability.parseLimit(limitText) == nil
+    }
+
+    /// Typed value for large limits (the stepper alone would take thousands of clicks), with
+    /// the stepper beside it for small changes. Both edit the same `model.limit`.
+    @ViewBuilder
+    private var limitField: some View {
+        LabeledContent("Maximum accesses") {
+            HStack(spacing: Spacing.headerGap) {
+                TextField(text: Binding(
+                    get: { limitText ?? model.limit.formatted() },
+                    set: { typed in
+                        limitText = typed
+                        if let value = SendAvailability.parseLimit(typed) { model.limit = value }
+                    }), prompt: Text(verbatim: "1")) { Text("Maximum accesses") }
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: ControlMetrics.countFieldWidth)
+                    .accessibilityLabel("Maximum accesses")
+                    .onSubmit { if !limitTextIsInvalid { limitText = nil } }
+                Stepper("Maximum accesses", value: Binding(
+                    get: { model.limit },
+                    set: { model.limit = $0; limitText = nil }),
+                        in: SendAvailability.limitRange)
+                    .labelsHidden()
+            }
+        }
+        if limitTextIsInvalid {
+            InlineNotice(message: "Enter a whole number from 1 to \(SendAvailability.limitRange.upperBound.formatted()).",
+                         isError: true)
         }
     }
 
@@ -469,5 +518,56 @@ nonisolated struct DecryptedFileDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         // No `.immediate`: the system copies from disk instead of loading the whole file.
         try FileWrapper(url: url, options: [])
+    }
+}
+
+// MARK: - Send availability
+
+/// Wording and validation for a Send's availability limits, kept out of the view for testing.
+nonisolated enum SendAvailability {
+    /// Bitwarden accepts any positive count; the upper bound keeps the field and stepper sane.
+    static let limitRange = 1...1_000_000
+
+    /// "Deleted on Thu, Dec 24 at 8:47 PM (KST). Expires on …. Max 5 accesses."
+    /// The zone is named because a Send is usually opened by someone elsewhere, and a bare
+    /// time would read as theirs. The year appears only when it is not this year.
+    static func summary(deletion: Date, expiration: Date?, limit: Int?, now: Date = Date(),
+                        timeZone: TimeZone = .autoupdatingCurrent, locale: Locale = .autoupdatingCurrent) -> String {
+        var sentences = ["Deleted on \(moment(deletion, now: now, timeZone: timeZone, locale: locale))."]
+        if let expiration {
+            sentences.append("Expires on \(moment(expiration, now: now, timeZone: timeZone, locale: locale)).")
+        }
+        if let limit {
+            sentences.append(limit == 1 ? "Max 1 access." : "Max \(limit.formatted(.number.locale(locale))) accesses.")
+        }
+        return sentences.joined(separator: " ")
+    }
+
+    /// The typed access limit, or nil when it is not a whole number in `limitRange`.
+    /// The locale's grouping separator is accepted ("1,000"); anything else is refused rather
+    /// than guessed at, so "1.5" or "10x" never becomes a different limit.
+    static func parseLimit(_ text: String, locale: Locale = .autoupdatingCurrent) -> Int? {
+        var digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let grouping = locale.groupingSeparator, !grouping.isEmpty {
+            digits = digits.replacingOccurrences(of: grouping, with: "")
+        }
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), let value = Int(digits),
+              limitRange.contains(value) else { return nil }
+        return value
+    }
+
+    private static func moment(_ date: Date, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+        // The locale's own calendar, so the year check agrees with the year that is shown.
+        var calendar = locale.calendar
+        calendar.timeZone = timeZone
+        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone)
+        var dayStyle = style.weekday(.abbreviated).month(.abbreviated).day()
+        if calendar.component(.year, from: date) != calendar.component(.year, from: now) {
+            dayStyle = dayStyle.year()
+        }
+        let day = date.formatted(dayStyle)
+        let time = date.formatted(style.hour().minute())
+        let zone = date.formatted(style.timeZone(.specificName(.short)))
+        return "\(day) at \(time) (\(zone))"
     }
 }

@@ -33,7 +33,7 @@ final class CredentialExchangeViewModel: ObservableObject {
     @Published private(set) var preview: CredentialImportPreview? { didSet { updateReviewRows() } }
     @Published private(set) var reviewRows: [CredentialImportEntry] = []
     private var reviewSort = [ImportReviewComparator(key: .name)]
-    fileprivate func sortReview(_ order: [ImportReviewComparator]) { reviewSort = order; updateReviewRows() }
+    func sortReview(_ order: [ImportReviewComparator]) { reviewSort = order; updateReviewRows() }
     private func updateReviewRows() { reviewRows = (preview?.entries ?? []).sorted(using: reviewSort) }
     /// Chosen action per entry ID; see `options(for:)`.
     @Published var actions: [String: CredentialImportAction] = [:]
@@ -101,6 +101,29 @@ final class CredentialExchangeViewModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var readOnly = true
+    /// Why importing and sending are unavailable; nil while they are allowed. Kept apart from
+    /// `readOnly` so the guidance names the real cause instead of always asking to unlock.
+    @Published private(set) var accessBlock: AccessBlock? = .checking
+
+    enum AccessBlock: Equatable {
+        /// Access has not been read yet; no guidance until it is known.
+        case checking
+        case locked
+        /// No account is signed in.
+        case noAccount
+        /// Unlocked, but the vault is an offline, read-only snapshot (or is being refreshed).
+        case offline
+    }
+
+    /// Guidance for the hub when transfers are blocked, derived from `accessBlock`.
+    var accessNotice: String? {
+        switch accessBlock {
+        case nil, .checking?: nil
+        case .locked?: "Unlock your vault to import or send credentials."
+        case .noAccount?: "Sign in to an account to import or send credentials."
+        case .offline?: "This vault is offline and read-only. Connect and sync to import or send credentials."
+        }
+    }
 
     private let vault: any VaultRepository
     private let importer: any ImportCredentialsUseCase
@@ -319,7 +342,11 @@ final class CredentialExchangeViewModel: ObservableObject {
 
     // MARK: - Navigation
 
-    func refreshAccess() async { readOnly = await vault.isReadOnly() }
+    func refreshAccess() async {
+        readOnly = await vault.isReadOnly()
+        // The repository reports only "read-only"; with no stored account the cause is signing in.
+        accessBlock = readOnly ? (currentDestination() == nil ? .noAccount : .offline) : nil
+    }
 
     func open(_ mode: Mode) {
         guard !busy else { return }
@@ -838,6 +865,7 @@ final class CredentialExchangeViewModel: ObservableObject {
         appleSync?.locked()
         clear()
         readOnly = true
+        accessBlock = .locked
         isPresented = false
     }
 
@@ -868,7 +896,8 @@ final class CredentialExchangeViewModel: ObservableObject {
 struct CredentialExchangeView: View {
     @ObservedObject var viewModel: CredentialExchangeViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var sortOrder = [ImportReviewComparator(key: .name)]
+    // Internal, not private: the import review in CredentialExchangeView+Import.swift binds it.
+    @State var sortOrder = [ImportReviewComparator(key: .name)]
 
     var body: some View {
         NavigationStack {
@@ -972,276 +1001,10 @@ struct CredentialExchangeView: View {
         }
     }
 
-    // MARK: Import review
-
-    private var importReview: some View {
-        Form {
-            if let preview = viewModel.preview {
-                destinationSection(preview)
-                Section("Review items") {
-                    if preview.entries.isEmpty {
-                        ContentUnavailableView("Nothing Left to Import", systemImage: "key",
-                            description: Text("Everything selected was imported, or nothing in this transfer could be."))
-                    } else {
-                        HStack {
-                            Button("Select All") { viewModel.selection = Set(preview.entries.map(\.id)) }
-                            Button("Deselect All") { viewModel.selection = [] }
-                            Text("\(viewModel.selection.count) of \(preview.entries.count) selected").font(Typography.utility)
-                        }
-                        .disabled(viewModel.busy)
-                        Table(viewModel.reviewRows, sortOrder: Binding(get: { sortOrder }, set: { sortOrder = $0; viewModel.sortReview($0) })) {
-                            TableColumn("Import") { entry in
-                                Toggle("Import \(entry.draft.name)", isOn: selected(entry.id))
-                                    .labelsHidden().disabled(viewModel.busy)
-                            }.width(ControlMetrics.checkColumnWidth)
-                            TableColumn("Name", sortUsing: ImportReviewComparator(key: .name)) { Text($0.reviewName) }
-                            TableColumn("Status", sortUsing: ImportReviewComparator(key: .duplicate)) { entry in
-                                Text(viewModel.status(for: entry)).font(Typography.fieldLabel)
-                            }
-                            TableColumn("Action") { entry in actionPicker(entry) }
-                        }
-                        .frame(minHeight: ControlMetrics.reviewTableMinHeight)
-                    }
-                }
-                if let kept = preview.notConvertedDescription {
-                    Section("Kept as data") { Text(kept).font(Typography.fieldLabel) }
-                }
-                if preview.passkeysNeedingTransfer > 0 {
-                    Section("Passkeys to move another way") {
-                        Text("\(preview.passkeysNeedingTransfer) passkeys came without their private key, so Prizm did not create them. Move them from 1Password on iPhone or iPad to Apple Passwords, then send them from Passwords on this Mac to Prizm. Their logins are imported; the passkeys can then be added to them.")
-                            .font(Typography.fieldLabel)
-                    }
-                }
-                if preview.attachmentsNotImported > 0 {
-                    Section("Attachments") {
-                        Text("\(preview.attachmentsNotImported) attached files are not imported. Save them from the source app and add them to the items in Prizm.")
-                            .font(Typography.fieldLabel)
-                    }
-                }
-                if !preview.pending.isEmpty {
-                    Section("Not imported, or imported without some parts") {
-                        ForEach(preview.pending) { pending in
-                            LabeledContent(pending.title, value: pending.reason)
-                        }
-                    }
-                }
-                if viewModel.importedFile != nil || viewModel.fileTrashed { fileSection }
-            } else if !viewModel.busy {
-                Section("Receive through macOS") {
-                    Text("In Apple Passwords, or any app that offers to export to another app, choose the items and select Prizm. macOS hands them over directly; no file is created. Return here to review before anything is saved.")
-                    if let problem = viewModel.availabilityProblem {
-                        InlineNotice(message: problem, isError: true)
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    @ViewBuilder
-    private func destinationSection(_ preview: CredentialImportPreview) -> some View {
-        Section("Destination") {
-            if let destination = viewModel.destination {
-                LabeledContent("Server", value: destination.server)
-                LabeledContent("Account", value: destination.account)
-                Toggle("Import into this server and account", isOn: $viewModel.destinationConfirmed)
-                    .disabled(viewModel.busy)
-            }
-            Picker("Folder", selection: $viewModel.folderID) {
-                Text("No folder").tag(String?.none)
-                ForEach(viewModel.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
-            }
-            .disabled(viewModel.busy)
-            if !preview.sourceFolders.isEmpty {
-                Toggle("Recreate the \(preview.sourceFolders.count) folders from \(preview.source.displayName) instead",
-                       isOn: $viewModel.recreateSourceFolders)
-                    .disabled(viewModel.busy)
-                    .help(preview.sourceFolders.joined(separator: ", "))
-            }
-            if preview.hasTags {
-                Picker("Tags", selection: $viewModel.tagHandling) {
-                    ForEach(CredentialExchangeViewModel.TagHandling.allCases) { Text($0.title).tag($0) }
-                }
-                .disabled(viewModel.busy)
-            }
-            Picker("Vault", selection: $viewModel.organizationID) {
-                Text("Personal vault").tag(String?.none)
-                ForEach(viewModel.organizations) { organization in
-                    Text(organization.name).tag(Optional(organization.id))
-                }
-            }
-            .disabled(viewModel.busy)
-            .onChange(of: viewModel.organizationID) { _, _ in viewModel.collectionIDs = [] }
-            if let organizationID = viewModel.organizationID {
-                Text("Select at least one destination collection.").font(Typography.fieldLabel)
-                ForEach(viewModel.collections.filter { $0.organizationId == organizationID }) { collection in
-                    Toggle(collection.name, isOn: Binding(
-                        get: { viewModel.collectionIDs.contains(collection.id) },
-                        set: { selected in
-                            if selected { viewModel.collectionIDs.insert(collection.id) }
-                            else { viewModel.collectionIDs.remove(collection.id) }
-                        }
-                    ))
-                    .disabled(viewModel.busy)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func actionPicker(_ entry: CredentialImportEntry) -> some View {
-        let offered = viewModel.options(for: entry)
-        if offered.count > 1 {
-            Picker("Action for \(entry.draft.name)", selection: Binding(
-                get: { viewModel.actions[entry.id] ?? .create },
-                set: { viewModel.actions[entry.id] = $0 })) {
-                ForEach(offered, id: \.self) { action in Text(viewModel.title(for: action, in: entry)).tag(action) }
-            }
-            .labelsHidden()
-            .disabled(viewModel.busy)
-        } else {
-            Text("Add as new item").font(Typography.fieldLabel).foregroundStyle(.secondary)
-        }
-    }
-
-    private var fileSection: some View {
-        Section("The export file") {
-            if viewModel.fileTrashed {
-                Label("Moved to the Trash. Empty the Trash to remove it completely.", systemImage: "trash")
-            } else {
-                InlineNotice(message: "The export file is not encrypted: anyone who opens it can read every password. Delete it once the import is done.", isError: true)
-                Button("Move File to Trash") { viewModel.moveImportedFileToTrash() }
-                    .disabled(viewModel.busy)
-            }
-        }
-    }
-
-    // MARK: Export
-
-    private var exportSelection: some View {
-        VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            Text("macOS asks you to approve the receiving app. Attachments are not sent; passkeys need a P-256 key and SSH keys an Ed25519 or ECDSA key, otherwise they are counted after the transfer. Prizm cannot keep Apple Passwords in sync in the background, because macOS offers no public way to do it: send changed items again instead.")
-                .font(Typography.fieldLabel)
-            if let problem = viewModel.availabilityProblem { InlineNotice(message: problem, isError: true) }
-            Text(viewModel.exportSummary).accessibilityLabel("Export review: \(viewModel.exportSummary)")
-            if let notice = viewModel.nationalNumberNotice { InlineNotice(message: notice, isError: true) }
-            if viewModel.needsMasterPassword {
-                MasterPasswordPrompt(count: viewModel.selectedRepromptCount, error: viewModel.masterPasswordError,
-                                     busy: viewModel.busy, verify: { viewModel.verifyMasterPasswordAndSend($0) },
-                                     cancel: { viewModel.cancelMasterPassword() })
-            }
-            HStack {
-                TextField("Search", text: $viewModel.exportSearch).frame(maxWidth: Spacing.pickerWidth)
-                if viewModel.keepsHistory {
-                    Picker("Show", selection: $viewModel.exportFilter) {
-                        ForEach(CredentialExchangeViewModel.ExportFilter.allCases) { Text($0.title).tag($0) }
-                    }
-                    .fixedSize()
-                }
-            }
-            HStack {
-                Button("Select Shown") { viewModel.selectVisible() }
-                Button("Deselect All") { viewModel.selection = [] }
-                Text("\(viewModel.selection.count) selected, up to \(CredentialExchangeLimits.maximumExportItems.formatted()) per transfer")
-                    .font(Typography.utility)
-            }
-            .disabled(viewModel.busy)
-            List(viewModel.visibleExportItems) { item in
-                HStack {
-                    Toggle(item.name, isOn: selected(item.id))
-                        .accessibilityLabel("Send \(item.name)")
-                        .disabled(viewModel.busy)
-                    Spacer()
-                    if item.reprompt != 0 {
-                        Label("Asks for master password", systemImage: "lock").font(Typography.utility)
-                            .foregroundStyle(.secondary)
-                    }
-                    if CredentialExchangeViewModel.containsNationalNumber(item) {
-                        Text("National ID number").font(Typography.utility).foregroundStyle(.orange)
-                    }
-                    if let status = viewModel.statusLabel(item) {
-                        Text(status).font(Typography.utility).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .accessibilityLabel("Credentials available to send")
-        }
-    }
-
-    private func selected(_ id: String) -> Binding<Bool> {
+    /// Row selection shared by the import review and the export list.
+    func selected(_ id: String) -> Binding<Bool> {
         Binding(get: { viewModel.selection.contains(id) }, set: { selected in
             if selected { viewModel.selection.insert(id) } else { viewModel.selection.remove(id) }
         })
-    }
-}
-
-/// Asks once per export for the master password when re-prompt items are selected.
-/// Asks for the master password once for an action on re-prompt items. Shared by export and
-/// the Apple Passwords sync.
-struct MasterPasswordPrompt: View {
-    let count: Int
-    let error: String?
-    let busy: Bool
-    let verify: (Data) -> Void
-    let cancel: () -> Void
-    var text: String? = nil
-    var actionTitle = "Verify and Send"
-    @State private var password = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            Label(text ?? "\(count) selected \(count == 1 ? "item asks" : "items ask") for your master password before it is shared.",
-                  systemImage: "lock")
-                .font(Typography.fieldLabel)
-            HStack {
-                SecureField("Master password", text: $password)
-                    .focused($focused)
-                    .onSubmit(submit)
-                    .disabled(busy)
-                    .frame(maxWidth: Spacing.pickerWidth)
-                Button(actionTitle, action: submit).disabled(busy || password.isEmpty)
-                Button("Cancel") { password = ""; cancel() }
-            }
-            if let error { InlineNotice(message: error, isError: true) }
-        }
-        .onAppear { focused = true }
-        .onDisappear { password = "" }
-    }
-
-    private func submit() {
-        guard !password.isEmpty, !busy else { return }
-        var bytes = Data(password.utf8)
-        password = ""
-        verify(bytes)
-        bytes.wipe()
-    }
-}
-
-struct CredentialExchangePresentation: ViewModifier {
-    @ObservedObject var viewModel: CredentialExchangeViewModel
-    func body(content: Content) -> some View {
-        content
-            .sheet(isPresented: $viewModel.isPresented) { CredentialExchangeView(viewModel: viewModel) }
-            .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in viewModel.locked() }
-    }
-}
-
-nonisolated private extension CredentialImportEntry {
-    var reviewName: String { draft.name }
-    var sortStatus: String {
-        prior != nil ? "0" : isDuplicate ? "2" : origin.isArchived ? "3" : "1"
-    }
-}
-
-nonisolated fileprivate struct ImportReviewComparator: SortComparator {
-    enum Key { case name, duplicate }
-    let key: Key
-    var order: SortOrder = .forward
-    func compare(_ lhs: CredentialImportEntry, _ rhs: CredentialImportEntry) -> ComparisonResult {
-        let result = (key == .name ? lhs.reviewName : lhs.sortStatus)
-            .localizedStandardCompare(key == .name ? rhs.reviewName : rhs.sortStatus)
-        guard order == .reverse else { return result }
-        return result == .orderedAscending ? .orderedDescending : result == .orderedDescending ? .orderedAscending : .orderedSame
     }
 }

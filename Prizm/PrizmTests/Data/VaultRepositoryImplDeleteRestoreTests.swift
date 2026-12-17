@@ -91,6 +91,22 @@ final class VaultRepositoryImplDeleteRestoreTests: XCTestCase {
         XCTAssertEqual(mockAPI.lastPermanentDeletedId, "id-2")
     }
 
+    func testPermanentDeleteItem_activeItem_isRefusedWithoutCallingTheServer() async throws {
+        // An item restored (by a sync or another window) after a batch picked it must survive.
+        let item = makeLogin(id: "id-4", name: "Restored Item", isDeleted: false)
+        await sut.populate(items: [item], folders: [], organizations: [], collections: [], syncedAt: Date())
+
+        do {
+            try await sut.permanentDeleteItem(id: "id-4")
+            XCTFail("Expected VaultError.notInTrash")
+        } catch VaultError.notInTrash {
+        }
+
+        XCTAssertEqual(mockAPI.permanentDeleteCallCount, 0)
+        let active = try await sut.allItems()
+        XCTAssertEqual(active.map(\.id), ["id-4"])
+    }
+
     func testDeleteItem_apiError_doesNotUpdateCache() async throws {
         let item = makeLogin(id: "id-3", name: "Item")
         await sut.populate(items: [item], folders: [], organizations: [], collections: [], syncedAt: Date())

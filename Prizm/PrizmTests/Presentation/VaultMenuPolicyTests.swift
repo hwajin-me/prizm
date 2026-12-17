@@ -48,3 +48,14 @@ final class VaultMenuPolicyTests: XCTestCase {
         XCTAssertEqual(Set(shortcuts).count, shortcuts.count)
     }
 }
+
+final class QuickAccessReturnHintTests: XCTestCase {
+    func testTheHintNamesWhatReturnDoes() {
+        XCTAssertEqual(QuickAccessPolicy.returnTitle(for: .password, reprompt: 0), "Copy password")
+        XCTAssertEqual(QuickAccessPolicy.returnTitle(for: nil, reprompt: 0), "Open in Prizm",
+                       "items without a password open instead")
+        XCTAssertEqual(QuickAccessPolicy.returnTitle(for: .password, reprompt: 1), "Open in Prizm",
+                       "re-prompt items open to verify instead of copying")
+        XCTAssertEqual(QuickAccessPolicy.returnTitle(for: .username, reprompt: 1), "Copy username")
+    }
+}

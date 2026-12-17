@@ -837,6 +837,10 @@ actor VaultRepositoryImpl: VaultRepository {
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }
         try await accessState?.requireWritable()
         guard let item = items.first(where: { $0.id == id }) else { return }
+        // Checked under the item's lease, so a restore (here or from a sync) that finished while
+        // this call waited is seen: an active item is never deleted for good. The server would
+        // accept it, as DELETE /ciphers/{id} also removes items outside Trash.
+        guard item.isDeleted else { throw VaultError.notInTrash }
         guard item.canDelete(in: collectionStore) else { throw VaultError.readOnlyItem }
         try await apiClient.permanentDeleteCipher(id: id)
         guard generation == sessionGeneration else { throw VaultError.vaultLocked }

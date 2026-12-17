@@ -37,21 +37,19 @@ nonisolated final class GenerateTOTPCodeUseCaseImpl: PreparedTOTPCodeUseCase, Se
         let message = Data(bytes: &counter, count: MemoryLayout<UInt64>.size)
 
         let mac = crypto.hmac(config.algorithm, key: key, message: message)
-        let value = try Self.truncate(mac, digits: config.digits)
-
-        let digits = String(value)
-        let padded = String(repeating: "0", count: max(0, config.digits - digits.count)) + digits
+        // RFC 4226 §5.3 dynamic truncation, then decimal digits or Steam Guard characters.
+        let code = config.encoding.format(try Self.truncate(mac), digits: config.digits)
         return TOTPCode(
-            digits: padded,
+            digits: code,
             period: config.period,
             secondsRemaining: Int(period - (unixSeconds % period))
         )
     }
 
     /// RFC 4226 §5.3 dynamic truncation: the low 4 bits of the last byte pick an offset; the
-    /// 31 bits starting there (top bit masked so the result is never negative) are reduced
-    /// modulo 10^digits.
-    private static func truncate(_ mac: Data, digits: Int) throws -> UInt64 {
+    /// 31 bits starting there (top bit masked so the result is never negative) are the value
+    /// that `TOTPCodeEncoding.format` turns into digits or Steam Guard characters.
+    private static func truncate(_ mac: Data) throws -> UInt32 {
         let bytes = [UInt8](mac)
         guard let last = bytes.last else { throw TOTPError.invalidSecret }
         let offset = Int(last & 0x0F)
@@ -60,9 +58,7 @@ nonisolated final class GenerateTOTPCodeUseCaseImpl: PreparedTOTPCodeUseCase, Se
             | (UInt32(bytes[offset + 1]) << 16)
             | (UInt32(bytes[offset + 2]) << 8)
             |  UInt32(bytes[offset + 3])
-        var modulus: UInt64 = 1
-        for _ in 0..<digits { modulus *= 10 }
-        return UInt64(binary) % modulus
+        return binary
     }
 
     /// Overwrites `buffer` with zeros. Exposed to tests; see the best-effort note above.

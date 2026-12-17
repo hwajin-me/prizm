@@ -6,20 +6,26 @@ import SwiftUI
 ///
 /// Provides:
 /// - Empty state when no items are in trash.
-/// - Per-row context menus with "Restore" and "Delete Permanently" actions.
-/// - Confirmation alert before permanent deletion.
+/// - Multiple selection; the context menu acts on the selection (or the clicked row), like Finder.
+/// - "Empty Trash…" in the toolbar while Trash is shown.
+///
+/// Permanent deletion is only requested here; the browser confirms it with the count, so the
+/// list, the detail pane and the menus share one alert.
+///
+/// No "deleted after 30 days" note: Bitwarden purges Trash after 30 days on its own servers, but
+/// self-hosted servers (Vaultwarden) keep it unless configured, and the app cannot tell which.
 struct TrashView: View {
 
     let items:         [VaultItem]
-    @Binding var selection: VaultItem?
+    @Binding var selection: Set<String>
     let faviconLoader: FaviconLoader
-    let onRestore:          (String) async -> Void
-    /// Called to permanently delete a single trashed item (irreversible).
-    let onPermanentDelete:  (String) async -> Void
+    /// Number of items in Trash, also those a search hides; enables "Empty Trash…".
+    var trashCount = 0
+    let onRestore:          ([String]) -> Void
+    /// Asks to delete the items permanently; the caller confirms.
+    let onPermanentDelete:  ([String]) -> Void
+    let onEmptyTrash:       () -> Void
 
-    // Confirmation alert state for single-item permanent delete.
-    @State private var itemToDelete:    VaultItem? = nil
-    @State private var showDeleteAlert: Bool       = false
     @Environment(\.vaultReadOnly) private var readOnly
 
     var body: some View {
@@ -29,47 +35,49 @@ struct TrashView: View {
             } else {
                 List(items, id: \.id, selection: $selection) { item in
                     ItemRowView(item: item, faviconLoader: faviconLoader)
-                        .tag(item)
+                        .tag(item.id)
                         .listRowSeparator(.hidden)
                         .accessibilityIdentifier(AccessibilityID.ItemList.row(item.id))
-                        .contextMenu {
-                            Button("Restore", systemImage: "arrow.uturn.backward") {
-                                Task { await onRestore(item.id) }
-                            }
-                            .vaultMutationControl()
-                            Divider()
-                            Button("Delete Permanently…", systemImage: "trash", role: .destructive) {
-                                itemToDelete    = item
-                                showDeleteAlert = true
-                            }
-                            .vaultMutationControl()
-                            .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
+                }
+                // The menu gets the selection when the clicked row is in it, else just that row.
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if !ids.isEmpty {
+                        Button(Self.title("Restore", count: ids.count), systemImage: "arrow.uturn.backward") {
+                            onRestore(Array(ids))
                         }
+                        .vaultMutationControl()
+                        .accessibilityIdentifier(AccessibilityID.Trash.restoreButton)
+                        Divider()
+                        Button(Self.title("Delete Permanently", count: ids.count) + "…", systemImage: "trash", role: .destructive) {
+                            onPermanentDelete(Array(ids))
+                        }
+                        .vaultMutationControl()
+                        .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
+                    }
                 }
                 .listStyle(.inset)
                 .environment(\.defaultMinListRowHeight, ControlMetrics.listRowMinHeight)
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .onDeleteCommand {
-                    guard !readOnly, let item = selection else { return }
-                    itemToDelete = item
-                    showDeleteAlert = true
+                    guard !readOnly, !selection.isEmpty else { return }
+                    onPermanentDelete(Array(selection))
                 }
                 .accessibilityLabel("Trash")
             }
         }
-        // Confirmation alert: single permanent delete.
-        .alert(
-            "Delete Permanently?",
-            isPresented: $showDeleteAlert,
-            presenting:  itemToDelete
-        ) { item in
-            Button("Delete Permanently", role: .destructive) {
-                Task { await onPermanentDelete(item.id) }
+        .toolbar {
+            ToolbarItem {
+                Button("Empty Trash…", systemImage: "trash.slash", action: onEmptyTrash)
+                    .help("Permanently delete every item in Trash")
+                    .disabled(trashCount == 0)
+                    .vaultMutationControl()
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text("\"\(item.name)\" will be permanently deleted and cannot be recovered.")
         }
+    }
+
+    /// "Restore" for one item, "Restore 3 Items" for several, so the scope is never a surprise.
+    static func title(_ action: String, count: Int) -> String {
+        count > 1 ? "\(action) \(count) Items" : action
     }
 
     // MARK: - Empty state
@@ -81,5 +89,57 @@ struct TrashView: View {
             description: Text("Items you delete will appear here.")
         )
         .accessibilityIdentifier(AccessibilityID.Trash.emptyState)
+    }
+}
+
+/// The detail pane while several trashed items are selected: what is selected and the two
+/// actions that apply to Trash (the regular multi-selection actions do not).
+struct TrashSelectionView: View {
+    let count: Int
+    let onRestore: () -> Void
+    let onPermanentDelete: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("\(count) Items Selected", systemImage: "trash")
+        } description: {
+            Text("Restore them to your vault, or delete them permanently.")
+        } actions: {
+            Button(TrashView.title("Restore", count: count), action: onRestore)
+                .vaultMutationControl()
+            Button(TrashView.title("Delete Permanently", count: count) + "…", role: .destructive, action: onPermanentDelete)
+                .vaultMutationControl()
+        }
+    }
+}
+
+/// What a permanent deletion will remove, for its confirmation.
+nonisolated enum TrashDeletion: Equatable {
+    case items([String])
+    case everything(count: Int)
+
+    var count: Int {
+        switch self {
+        case .items(let ids): ids.count
+        case .everything(let count): count
+        }
+    }
+
+    var isEverything: Bool {
+        if case .everything = self { return true }
+        return false
+    }
+
+    var title: String {
+        switch self {
+        case .items: count == 1 ? "Delete Permanently?" : "Delete \(count) Items Permanently?"
+        case .everything: "Empty Trash?"
+        }
+    }
+
+    var message: String {
+        count == 1
+            ? "Permanently delete 1 item? This can't be undone."
+            : "Permanently delete \(count) items? This can't be undone."
     }
 }

@@ -1,0 +1,44 @@
+import SwiftUI
+
+/// Asks once per export for the master password when re-prompt items are selected.
+/// Asks for the master password once for an action on re-prompt items. Shared by export and
+/// the Apple Passwords sync.
+struct MasterPasswordPrompt: View {
+    let count: Int
+    let error: String?
+    let busy: Bool
+    let verify: (Data) -> Void
+    let cancel: () -> Void
+    var text: String? = nil
+    var actionTitle = "Verify and Send"
+    @State private var password = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            Label(text ?? "\(count) selected \(count == 1 ? "item asks" : "items ask") for your master password before it is shared.",
+                  systemImage: "lock")
+                .font(Typography.fieldLabel)
+            HStack {
+                SecureField("Master password", text: $password)
+                    .focused($focused)
+                    .onSubmit(submit)
+                    .disabled(busy)
+                    .frame(maxWidth: Spacing.pickerWidth)
+                Button(actionTitle, action: submit).disabled(busy || password.isEmpty)
+                Button("Cancel") { password = ""; cancel() }
+            }
+            if let error { InlineNotice(message: error, isError: true) }
+        }
+        .onAppear { focused = true }
+        .onDisappear { password = "" }
+    }
+
+    private func submit() {
+        guard !password.isEmpty, !busy else { return }
+        var bytes = Data(password.utf8)
+        password = ""
+        verify(bytes)
+        bytes.wipe()
+    }
+}

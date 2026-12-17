@@ -141,6 +141,10 @@
 		4B506070809000D3D4E5F607 /* EditFieldRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C607080900A10E4E5F60718 /* EditFieldRow.swift */; };
 		4B8E3DA419FA4CA2864C5C03 /* EncryptedVaultCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767E55B4F51E8F4E4EFB62BA /* EncryptedVaultCache.swift */; };
 		4DA1E195EDF25924352D0CC4 /* CredentialExchangeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F1075F87F2C74A3E1D6F04D /* CredentialExchangeView.swift */; };
+		577EAA287EAB6189A510B2AD /* CredentialExchangePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB37FACAE713D55D077BAF0F /* CredentialExchangePresentation.swift */; };
+		4AFCB6539E3DED7C94BA08FE /* MasterPasswordPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A2C950846DC6D7B7E85223E /* MasterPasswordPrompt.swift */; };
+		8B480A3AFB45FCACDDE26605 /* CredentialExchangeView+Export.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9826F445E40EE4D09A82513D /* CredentialExchangeView+Export.swift */; };
+		58A3B833960E885D5A7DE548 /* CredentialExchangeView+Import.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90591BB0024CDEF4C879A7ED /* CredentialExchangeView+Import.swift */; };
 		4E227221377B1372491CC32E /* Attachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1001000000000000000001 /* Attachment.swift */; };
 		4E5BF82A6D2540C4B3D24267 /* EncString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FBB82A6241244DD890E615C /* EncString.swift */; };
 		4F858E47E7A848E89B7D389F /* PasskeyAuthenticator.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED97D7BDD41660F5F1D9A02F /* PasskeyAuthenticator.swift */; };
@@ -532,6 +536,10 @@
 		1A2B3C4D5E6F7A8B9C0D1E2F /* CardBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardBackground.swift; sourceTree = "<group>"; };
 		1DB9D1CC32142E07A9507F74 /* TextSendUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextSendUseCase.swift; sourceTree = "<group>"; };
 		1F1075F87F2C74A3E1D6F04D /* CredentialExchangeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialExchangeView.swift; sourceTree = "<group>"; };
+		EB37FACAE713D55D077BAF0F /* CredentialExchangePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialExchangePresentation.swift; sourceTree = "<group>"; };
+		3A2C950846DC6D7B7E85223E /* MasterPasswordPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterPasswordPrompt.swift; sourceTree = "<group>"; };
+		9826F445E40EE4D09A82513D /* CredentialExchangeView+Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CredentialExchangeView+Export.swift"; sourceTree = "<group>"; };
+		90591BB0024CDEF4C879A7ED /* CredentialExchangeView+Import.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CredentialExchangeView+Import.swift"; sourceTree = "<group>"; };
 		1F40EA9BDCABC88266248C3E /* AppleSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSync.swift; sourceTree = "<group>"; };
 		212734E66AE74662AD28E6CB /* TrashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashView.swift; sourceTree = "<group>"; };
 		226B2B19933B495DB3C4BD94 /* UnlockUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlockUseCaseImpl.swift; sourceTree = "<group>"; };
@@ -1163,6 +1171,10 @@
 				F5F177A6089741F69C02E285 /* VaultBrowserViewModel.swift */,
 				E7D9916B5072420494DE6F9F /* VaultBrowserView.swift */,
 				1F1075F87F2C74A3E1D6F04D /* CredentialExchangeView.swift */,
+				EB37FACAE713D55D077BAF0F /* CredentialExchangePresentation.swift */,
+				3A2C950846DC6D7B7E85223E /* MasterPasswordPrompt.swift */,
+				9826F445E40EE4D09A82513D /* CredentialExchangeView+Export.swift */,
+				90591BB0024CDEF4C879A7ED /* CredentialExchangeView+Import.swift */,
 				2FD3789562E4917460CD5AC4 /* CredentialExchangeHubView.swift */,
 				DAEEB34D3D78664340C7FE46 /* AppleSyncView.swift */,
 				18C912B3AC32685E8541F698 /* AppleSyncViewModel.swift */,
@@ -1963,6 +1975,10 @@
 				C3DDB598E8834E85833D86FE /* VaultBrowserViewModel.swift in Sources */,
 				E17D4DA652374B49BC2CD6B1 /* VaultBrowserView.swift in Sources */,
 				4DA1E195EDF25924352D0CC4 /* CredentialExchangeView.swift in Sources */,
+				577EAA287EAB6189A510B2AD /* CredentialExchangePresentation.swift in Sources */,
+				4AFCB6539E3DED7C94BA08FE /* MasterPasswordPrompt.swift in Sources */,
+				8B480A3AFB45FCACDDE26605 /* CredentialExchangeView+Export.swift in Sources */,
+				58A3B833960E885D5A7DE548 /* CredentialExchangeView+Import.swift in Sources */,
 				1A84C664BC9C732805A6D648 /* CredentialExchangeHubView.swift in Sources */,
 				946BFD8B726CC4EEFA4409EB /* AppleSyncView.swift in Sources */,
 				23D30F0B0A7D03932A697F02 /* AppleSyncViewModel.swift in Sources */,

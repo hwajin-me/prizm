@@ -45,7 +45,8 @@ struct VaultBrowserView: View {
     @State private var sharingItem: VaultItem?
     @State private var menuCodeTask: Task<Void, Never>?
     @State private var showCreateSend = false
-    @State private var showPermanentDeleteAlert = false
+    /// A permanent deletion waiting for confirmation (Trash list, detail pane, toolbar).
+    @State private var trashDeletionPending: TrashDeletion?
     @State private var showDeleteFolderAlert = false
     @State private var folderToDelete: Folder?
     @State private var isSearchFieldFocused = false
@@ -103,10 +104,12 @@ struct VaultBrowserView: View {
         } else if viewModel.list.pane == .trash {
             TrashView(
                 items:             viewModel.displayedItems,
-                selection:         $viewModel.itemSelection,
+                selection:         $viewModel.selectedItemIDs,
                 faviconLoader:     faviconLoader,
-                onRestore:         { id in await viewModel.performRestore(id: id) },
-                onPermanentDelete: { id in await viewModel.performPermanentDelete(id: id) }
+                trashCount:        viewModel.trashCount,
+                onRestore:         { ids in restoreFromTrash(ids) },
+                onPermanentDelete: { ids in trashDeletionPending = .items(ids) },
+                onEmptyTrash:      { trashDeletionPending = .everything(count: viewModel.trashCount) }
             )
         } else if viewModel.list.pane == .verificationCodes, let makeCodesViewModel {
             VerificationCodesListView(
@@ -160,7 +163,12 @@ struct VaultBrowserView: View {
     /// The detail column. Extracted from `body` to keep the type checker fast.
     @ViewBuilder
     private var itemDetail: some View {
-        if viewModel.selectedItemIDs.count > 1 {
+        if viewModel.selectedItemIDs.count > 1, viewModel.list.pane == .trash {
+            let ids = Array(viewModel.selectedItemIDs)
+            TrashSelectionView(count: ids.count,
+                               onRestore: { restoreFromTrash(ids) },
+                               onPermanentDelete: { trashDeletionPending = .items(ids) })
+        } else if viewModel.selectedItemIDs.count > 1 {
             let selected = viewModel.selectedItems
             MultiSelectionView(
                 items: selected, folders: viewModel.folders, readOnly: viewModel.isReadOnly,
@@ -266,6 +274,12 @@ struct VaultBrowserView: View {
         }
     }
 
+    /// One item keeps the single-item path (and its log line); several go in one batch.
+    private func restoreFromTrash(_ ids: [String]) {
+        if ids.count == 1, let id = ids.first { Task { await viewModel.performRestore(id: id) } }
+        else { Task { await viewModel.restore(ids: ids) } }
+    }
+
     private func createFromTemplate(_ template: ItemTemplate) {
         viewModel.createTemplate = template
         // Identity documents are stored as identities so their fields map to Bitwarden's.
@@ -352,6 +366,12 @@ struct VaultBrowserView: View {
     // MARK: - Body
 
     var body: some View {
+        // The confirmations live in a helper: as one modifier chain the view exceeds the
+        // type checker's time limit.
+        confirmations(mainContent)
+    }
+
+    private var mainContent: some View {
         NavigationSplitView(
             sidebar: {
                 SidebarView(
@@ -374,11 +394,6 @@ struct VaultBrowserView: View {
                     onDeleteFolder: { folder in
                         folderToDelete = folder
                         showDeleteFolderAlert = true
-                    },
-                    onDropItems: { payloads, folderId in
-                        // A multi-row drag carries newline-separated IDs.
-                        let ids = payloads.flatMap { $0.split(separator: "\n").map(String.init) }
-                        viewModel.moveItemsToFolder(itemIds: ids, folderId: folderId)
                     },
                     newFolderRequest: newFolderRequest,
                     onCreateCollection: { name, orgId in viewModel.createCollection(name: name, organizationId: orgId) },
@@ -448,29 +463,6 @@ struct VaultBrowserView: View {
             Button("OK", role: .cancel) { viewModel.actionError = nil }
         } message: {
             Text(viewModel.actionError ?? "")
-        }
-        .alert("Delete Permanently?", isPresented: $showPermanentDeleteAlert) {
-            Button("Delete Permanently", role: .destructive) {
-                if let item = viewModel.itemSelection {
-                    Task { await viewModel.performPermanentDelete(id: item.id) }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("\"\(viewModel.itemSelection?.name ?? "")\" will be permanently deleted and cannot be recovered.")
-        }
-        .alert(bulkTrashPending.count == 1 ? "Move to Trash?" : "Move \(bulkTrashPending.count) Items to Trash?",
-               isPresented: Binding(get: { !bulkTrashPending.isEmpty }, set: { if !$0 { bulkTrashPending = [] } })) {
-            Button("Move to Trash", role: .destructive) {
-                let ids = bulkTrashPending
-                bulkTrashPending = []
-                // One item keeps the "select the next row" behaviour of a single delete.
-                if ids.count == 1, let id = ids.first { Task { await viewModel.performSoftDelete(id: id) } }
-                else { Task { await viewModel.moveToTrash(ids: ids) } }
-            }
-            Button("Cancel", role: .cancel) { bulkTrashPending = [] }
-        } message: {
-            Text("Items in Trash can be restored until they are deleted permanently.")
         }
         .alert("Delete Folder?", isPresented: $showDeleteFolderAlert) {
             Button("Delete Folder", role: .destructive) {
@@ -626,60 +618,107 @@ struct VaultBrowserView: View {
         .environment(\.vaultReadOnly, viewModel.isReadOnly)
     }
 
+    /// Delete-permanently, Empty Trash and Move to Trash confirmations.
+    private func confirmations(_ content: some View) -> some View {
+        content
+        .alert(trashDeletionPending?.title ?? "Delete Permanently?",
+               isPresented: Binding(get: { trashDeletionPending != nil }, set: { if !$0 { trashDeletionPending = nil } }),
+               presenting: trashDeletionPending) { deletion in
+            Button(deletion.isEverything ? "Empty Trash" : "Delete Permanently", role: .destructive) {
+                trashDeletionPending = nil
+                switch deletion {
+                case .items(let ids):
+                    if ids.count == 1, let id = ids.first { Task { await viewModel.performPermanentDelete(id: id) } }
+                    else { Task { await viewModel.permanentlyDelete(ids: ids) } }
+                case .everything:
+                    Task { await viewModel.emptyTrash() }
+                }
+            }
+            Button("Cancel", role: .cancel) { trashDeletionPending = nil }
+        } message: { deletion in
+            Text(deletion.message)
+        }
+        .alert(bulkTrashPending.count == 1 ? "Move to Trash?" : "Move \(bulkTrashPending.count) Items to Trash?",
+               isPresented: Binding(get: { !bulkTrashPending.isEmpty }, set: { if !$0 { bulkTrashPending = [] } })) {
+            Button("Move to Trash", role: .destructive) {
+                let ids = bulkTrashPending
+                bulkTrashPending = []
+                // One item keeps the "select the next row" behaviour of a single delete.
+                if ids.count == 1, let id = ids.first { Task { await viewModel.performSoftDelete(id: id) } }
+                else { Task { await viewModel.moveToTrash(ids: ids) } }
+            }
+            Button("Cancel", role: .cancel) { bulkTrashPending = [] }
+        } message: {
+            Text("Items in Trash can be restored until they are deleted permanently.")
+        }
+    }
+
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
         // Item actions sit at the trailing edge, as in Mail and Notes.
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if viewModel.selectedItemIDs.count <= 1, let item = viewModel.itemSelection {
-            let permissions = viewModel.permissions(for: item)
+            // Split into two builders: as one expression it exceeds the type checker's time limit.
             if item.isDeleted {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Restore", systemImage: "arrow.uturn.backward") {
-                        Task { await viewModel.performRestore(id: item.id) }
-                    }
-                    .disabled(!permissions.restore)
-                    .help(permissions.restore ? "Restore" : ItemPermissions.readOnlyReason)
-                    .accessibilityIdentifier(AccessibilityID.Trash.restoreButton)
-                    .vaultMutationControl()
-                }
-                ToolbarItem(placement: .destructiveAction) {
-                    Button("Delete Permanently…", systemImage: "trash", role: .destructive) {
-                        showPermanentDeleteAlert = true
-                    }
-                    .disabled(!permissions.delete)
-                    .help(permissions.delete ? "Delete Permanently" : ItemPermissions.readOnlyReason)
-                    .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
-                    .vaultMutationControl()
-                }
+                trashedItemToolbar(item)
             } else {
-                // Move to Organization and Favorite form one glass group; Edit is the prominent trailing action.
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if item.organizationId == nil {
-                        Button(VaultMenuAction.share.rawValue, systemImage: "person.2") { sharingItem = item }
-                            .help(viewModel.organizations.isEmpty ? "Join an organization to move items into it" : "Move this item into an organization")
-                            .disabled(viewModel.organizations.isEmpty)
-                            .vaultMutationControl()
-                    }
-                    Button {
-                        viewModel.toggleFavorite(item: item)
-                    } label: {
-                        Label(item.isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                              systemImage: item.isFavorite ? "star.fill" : "star")
-                    }
-                    .help(item.isFavorite ? "Remove from Favorites" : "Add to Favorites")
-                    .accessibilityValue(item.isFavorite ? "Favorite" : "Not favorite")
-                    .vaultMutationControl()
-                }
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Edit") { performMenuAction(.edit, item: item) }
-                        .buttonStyle(.glassProminent)
-                        .help(permissions.blockedReason(for: .edit) ?? "Edit (⌘E)")
-                        .disabled(viewModel.editSheetOpen || permissions.blockedReason(for: .edit) != nil)
-                        .accessibilityIdentifier(AccessibilityID.Edit.editButton)
-                        .vaultMutationControl()
-                }
+                itemToolbar(item)
             }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private func trashedItemToolbar(_ item: VaultItem) -> some ToolbarContent {
+        let permissions = viewModel.permissions(for: item)
+        ToolbarItem(placement: .primaryAction) {
+            Button("Restore", systemImage: "arrow.uturn.backward") {
+                Task { await viewModel.performRestore(id: item.id) }
+            }
+            .disabled(!permissions.restore)
+            .help(permissions.restore ? "Restore" : ItemPermissions.readOnlyReason)
+            .accessibilityIdentifier(AccessibilityID.Trash.restoreButton)
+            .vaultMutationControl()
+        }
+        ToolbarItem(placement: .destructiveAction) {
+            Button("Delete Permanently…", systemImage: "trash", role: .destructive) {
+                trashDeletionPending = .items([item.id])
+            }
+            .disabled(!permissions.delete)
+            .help(permissions.delete ? "Delete Permanently" : ItemPermissions.readOnlyReason)
+            .accessibilityIdentifier(AccessibilityID.Trash.permanentDeleteButton)
+            .vaultMutationControl()
+        }
+    }
+
+    @ToolbarContentBuilder
+    private func itemToolbar(_ item: VaultItem) -> some ToolbarContent {
+        let permissions = viewModel.permissions(for: item)
+        // Move to Organization and Favorite form one glass group; Edit is the prominent trailing action.
+        ToolbarItemGroup(placement: .primaryAction) {
+            if item.organizationId == nil {
+                Button(VaultMenuAction.share.rawValue, systemImage: "person.2") { sharingItem = item }
+                    .help(viewModel.organizations.isEmpty ? "Join an organization to move items into it" : "Move this item into an organization")
+                    .disabled(viewModel.organizations.isEmpty)
+                    .vaultMutationControl()
+            }
+            Button {
+                viewModel.toggleFavorite(item: item)
+            } label: {
+                Label(item.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                      systemImage: item.isFavorite ? "star.fill" : "star")
+            }
+            .help(item.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+            .accessibilityValue(item.isFavorite ? "Favorite" : "Not favorite")
+            .vaultMutationControl()
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(placement: .primaryAction) {
+            Button("Edit") { performMenuAction(.edit, item: item) }
+                .buttonStyle(.glassProminent)
+                .help(permissions.blockedReason(for: .edit) ?? "Edit (⌘E)")
+                .disabled(viewModel.editSheetOpen || permissions.blockedReason(for: .edit) != nil)
+                .accessibilityIdentifier(AccessibilityID.Edit.editButton)
+                .vaultMutationControl()
         }
     }
 

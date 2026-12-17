@@ -637,3 +637,128 @@ extension VaultBrowserViewModelGlobalSearchTests {
         XCTAssertEqual(sut.sidebarSelection, .allItems)
     }
 }
+
+// MARK: - Trash batches and folder drops
+
+/// Records calls; IDs in `failing` throw.
+private final class RecordingTrashUseCase: RestoreVaultItemUseCase, PermanentDeleteVaultItemUseCase {
+    var failing: Set<String> = []
+    /// IDs the repository refuses as no longer in Trash.
+    var refusing: Set<String> = []
+    /// Runs after each call, before the next one: a sync landing mid-batch.
+    var afterCall: ((String) async -> Void)?
+    private(set) var calls: [String] = []
+    func execute(id: String) async throws {
+        calls.append(id)
+        if failing.contains(id) { throw VaultError.revisionConflict }
+        if refusing.contains(id) { throw VaultError.notInTrash }
+        await afterCall?(id)
+    }
+}
+
+extension VaultBrowserViewModelGlobalSearchTests {
+
+    private func trashed(_ id: String) -> VaultItem {
+        VaultItem(id: id, name: id, isFavorite: false, isDeleted: true, creationDate: .now, revisionDate: .now,
+                  content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))
+    }
+
+    private func trashSUT(_ useCase: RecordingTrashUseCase) async -> VaultBrowserViewModel {
+        await vault.populate(items: [sampleLogin, sampleCard, trashed("t1"), trashed("t2"), trashed("t3")],
+                             folders: [], organizations: [], collections: [], syncedAt: .now)
+        let syncRepo = MockSyncTimestampRepository(storedDate: nil)
+        let model = VaultBrowserViewModel(
+            vault: vault, search: RepositorySearchVaultUseCase(vault: vault),
+            delete: StubDeleteUseCase(), permanentDelete: useCase, restore: useCase,
+            createFolder: StubCreateFolder(), renameFolder: StubRenameFolder(), deleteFolder: StubDeleteFolder(),
+            moveItem: StubMoveItem(), createCollection: StubCreateCollection(), renameCollection: StubRenameCollection(),
+            deleteCollection: StubDeleteCollection(), syncTimestamp: syncRepo,
+            getLastSyncDate: GetLastSyncDateUseCaseImpl(repository: syncRepo))
+        await model.refreshAccessMode()
+        return model
+    }
+
+    func testBatchRestoreKeepsGoingAndReportsPartialFailure() async {
+        let useCase = RecordingTrashUseCase()
+        useCase.failing = ["t2"]
+        let model = await trashSUT(useCase)
+        await model.restore(ids: ["t1", "t2", "t3"])
+        XCTAssertEqual(useCase.calls, ["t1", "t2", "t3"], "one failure does not stop the rest")
+        XCTAssertEqual(model.actionError?.hasPrefix("1 of 3 items could not be restored"), true, model.actionError ?? "")
+    }
+
+    func testBatchDeleteWithoutFailuresReportsNothing() async {
+        let useCase = RecordingTrashUseCase()
+        let model = await trashSUT(useCase)
+        await model.permanentlyDelete(ids: ["t1", "t3"])
+        XCTAssertEqual(useCase.calls, ["t1", "t3"])
+        XCTAssertNil(model.actionError)
+    }
+
+    func testABatchDeleteSkipsAnItemRestoredMeanwhile() async {
+        let useCase = RecordingTrashUseCase()
+        let model = await trashSUT(useCase)
+        let vault = self.vault!
+        let restoredT2 = VaultItem(id: "t2", name: "t2", isFavorite: false, isDeleted: false, creationDate: .now,
+                                   revisionDate: .now, content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))
+        useCase.afterCall = { id in
+            guard id == "t1" else { return }
+            await vault.populate(items: [self.trashed("t3"), restoredT2], folders: [], organizations: [],
+                                 collections: [], syncedAt: .now)
+        }
+        await model.permanentlyDelete(ids: ["t1", "t2", "t3"])
+        XCTAssertEqual(useCase.calls, ["t1", "t3"], "the restored item is never sent for permanent deletion")
+        XCTAssertEqual(model.actionError, "1 item was restored and kept.")
+    }
+
+    func testARefusalFromTheRepositoryCountsAsKept() async {
+        let useCase = RecordingTrashUseCase()
+        // The list still says "trashed", but the repository's own check under the lease wins.
+        useCase.refusing = ["t1"]
+        let model = await trashSUT(useCase)
+        await model.permanentlyDelete(ids: ["t1", "t2"])
+        XCTAssertEqual(model.actionError, "1 item was restored and kept.")
+    }
+
+    func testEmptyTrashDeletesEveryTrashedItemNotOnlyTheShownOnes() async {
+        let useCase = RecordingTrashUseCase()
+        let model = await trashSUT(useCase)
+        await model.emptyTrash()
+        XCTAssertEqual(Set(useCase.calls), ["t1", "t2", "t3"])
+    }
+
+    func testBatchActionsAreRefusedWhileReadOnly() async {
+        let useCase = RecordingTrashUseCase()
+        let model = await trashSUT(useCase)
+        model.markOfflineReadOnly()
+        await model.permanentlyDelete(ids: ["t1"])
+        XCTAssertTrue(useCase.calls.isEmpty)
+    }
+
+    func testTrashConfirmationStatesTheCount() {
+        XCTAssertEqual(TrashDeletion.items(["a", "b", "c"]).message, "Permanently delete 3 items? This can't be undone.")
+        XCTAssertEqual(TrashDeletion.items(["a"]).message, "Permanently delete 1 item? This can't be undone.")
+        XCTAssertEqual(TrashDeletion.everything(count: 5).title, "Empty Trash?")
+        XCTAssertTrue(TrashDeletion.everything(count: 5).isEverything)
+        XCTAssertEqual(TrashView.title("Restore", count: 3), "Restore 3 Items")
+        XCTAssertEqual(TrashView.title("Restore", count: 1), "Restore")
+        XCTAssertEqual(VaultBrowserViewModel.trashBatchFailureMessage(failed: 1, total: 1, verb: "deleted", reason: "Conflict."),
+                       "The item could not be deleted: Conflict.")
+    }
+
+    func testFolderDropsAcceptOnlyKnownWritableActiveItems() async {
+        await wait("the vault list loads") { sut.metadataItems.count == 2 }
+        let (accepted, rejected) = sut.folderDropIDs(["1\n2", "2", "not-an-item", "rm -rf /"])
+        XCTAssertEqual(accepted, ["1", "2"], "newline-joined multi-row drags are split, duplicates ignored")
+        XCTAssertEqual(rejected, 2)
+    }
+
+    func testAFolderDropOfOnlyUnknownTextIsRefused() async {
+        await sut.refreshAccessMode()
+        await wait("the vault list loads") { sut.metadataItems.count == 2 }
+        XCTAssertFalse(sut.dropItems(["https://example.com"], onFolder: "f"))
+        XCTAssertNil(sut.actionError)
+        XCTAssertTrue(sut.dropItems(["1", "nope"], onFolder: "f"))
+        XCTAssertEqual(sut.actionError, "1 item was not moved: it is in Trash, read-only or no longer in the vault.")
+    }
+}

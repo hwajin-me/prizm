@@ -1173,6 +1173,107 @@ final class VaultBrowserViewModel: ObservableObject {
 
     // MARK: - Delete / Restore / Empty Trash
 
+    /// Restores several trashed items. Keeps going past a failure, then reports how many did
+    /// not come back and why; refreshes once at the end.
+    func restore(ids: [String]) async {
+        await performTrashBatch(ids, verb: "restored", allowed: \.restore) { try await self.restoreUseCase.execute(id: $0) }
+    }
+
+    /// Permanently deletes several trashed items (irreversible; the caller confirms first).
+    func permanentlyDelete(ids: [String]) async {
+        await performTrashBatch(ids, verb: "deleted", allowed: \.delete,
+                                precheck: { await self.trashState(of: $0) }) { try await self.permanentDeleteUseCase.execute(id: $0) }
+    }
+
+    /// Permanently deletes everything in Trash, also items a search currently hides.
+    func emptyTrash() async {
+        guard allowMutation() else { return }
+        do {
+            let trashed = try await vault.items(for: .trash)
+            await permanentlyDelete(ids: trashed.map(\.id))
+        } catch {
+            logger.error("Empty Trash failed to list items: \(error.localizedDescription, privacy: .public)")
+            actionError = "Trash could not be emptied. \(error.localizedDescription)"
+        }
+    }
+
+    /// Number of items in Trash, for "Empty Trash…" and its confirmation.
+    var trashCount: Int { itemCounts[.trash] ?? 0 }
+
+    /// One request per item, as the server has no bulk restore or delete for single ciphers.
+    /// Items whose collection forbids the action are skipped and counted as failures.
+    private func performTrashBatch(_ ids: [String], verb: String, allowed: KeyPath<ItemPermissions, Bool>,
+                                   precheck: ((String) async -> TrashState)? = nil,
+                                   action: (String) async throws -> Void) async {
+        guard allowMutation(), !ids.isEmpty else { return }
+        var done: Set<String> = []
+        var kept = 0
+        var failures = 0
+        var firstError: String?
+        for id in ids {
+            if let item = item(withID: id), !permissions(for: item)[keyPath: allowed] {
+                failures += 1
+                firstError = firstError ?? ItemPermissions.readOnlyReason
+                continue
+            }
+            // The IDs were taken when the user confirmed; earlier requests take time, and a sync
+            // or another window may have restored or removed an item since. Look again right
+            // before its request (the repository refuses too, under the item's lease).
+            switch await precheck?(id) ?? .trashed {
+            case .trashed: break
+            case .restored: kept += 1; continue
+            case .gone: done.insert(id); continue
+            }
+            do {
+                try await action(id)
+                done.insert(id)
+            } catch VaultError.notInTrash {
+                kept += 1
+            } catch {
+                failures += 1
+                firstError = firstError ?? error.localizedDescription
+                logger.error("Trash batch action failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        logger.info("Trash batch: \(done.count, privacy: .public) \(verb, privacy: .public), \(failures, privacy: .public) failed")
+        var messages: [String] = []
+        if failures > 0 {
+            messages.append(Self.trashBatchFailureMessage(failed: failures, total: ids.count, verb: verb, reason: firstError))
+        }
+        if kept > 0 { messages.append(Self.restoredMeanwhileMessage(kept)) }
+        if !messages.isEmpty { actionError = messages.joined(separator: " ") }
+        selectedItemIDs.subtract(done)
+        if let id = itemSelection?.id, done.contains(id) { itemSelection = nil }
+        refreshItems()
+        refreshCounts()
+    }
+
+    /// Where an item stands just before a permanent deletion.
+    enum TrashState { case trashed, restored, gone }
+
+    private func trashState(of id: String) async -> TrashState {
+        do {
+            return try await vault.itemDetail(id: id).isDeleted ? .trashed : .restored
+        } catch VaultError.itemNotFound {
+            // Deleted elsewhere already: the goal is reached.
+            return .gone
+        } catch {
+            // Unknown: let the repository decide; it checks again under the item's lease.
+            logger.error("Could not re-check a trashed item: \(String(describing: type(of: error)), privacy: .public)")
+            return .trashed
+        }
+    }
+
+    nonisolated static func restoredMeanwhileMessage(_ count: Int) -> String {
+        count == 1 ? "1 item was restored and kept." : "\(count) items were restored and kept."
+    }
+
+    nonisolated static func trashBatchFailureMessage(failed: Int, total: Int, verb: String, reason: String?) -> String {
+        let count = total == 1 ? "The item could not be \(verb)" : "\(failed) of \(total) items could not be \(verb)"
+        guard let reason, !reason.isEmpty else { return count + "." }
+        return "\(count): \(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)."
+    }
+
     /// Soft-deletes `id`, moving it to Trash.
     ///
     /// On success refreshes the active list and sidebar counts. If the deleted item was
@@ -1288,6 +1389,42 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     /// `folderId` nil moves the items out of any folder.
+    /// Which dropped IDs may move to a folder: items this vault knows, not in Trash, that the
+    /// user can edit. A drop carries plain strings (any app can drag text onto a folder), and a
+    /// multi-row drag joins its IDs with newlines.
+    func folderDropIDs(_ payloads: [String]) -> (accepted: [String], rejected: Int) {
+        var seen: Set<String> = []
+        var accepted: [String] = []
+        var rejected = 0
+        for id in payloads.flatMap({ $0.split(whereSeparator: \.isNewline).map(String.init) })
+            where seen.insert(id).inserted {
+            if let item = item(withID: id), !item.isDeleted, permissions(for: item).edit {
+                accepted.append(id)
+            } else {
+                rejected += 1
+            }
+        }
+        return (accepted, rejected)
+    }
+
+    /// Handles a drop on a folder. Returns false (the drop is refused, nothing moves) when no
+    /// payload is a movable item; moves the valid ones and says how many were left out otherwise.
+    func dropItems(_ payloads: [String], onFolder folderId: String) -> Bool {
+        guard !isReadOnly else { return false }
+        let (accepted, rejected) = folderDropIDs(payloads)
+        guard !accepted.isEmpty else {
+            logger.info("Folder drop refused: no movable items")
+            return false
+        }
+        if rejected > 0 {
+            actionError = rejected == 1
+                ? "1 item was not moved: it is in Trash, read-only or no longer in the vault."
+                : "\(rejected) items were not moved: they are in Trash, read-only or no longer in the vault."
+        }
+        moveItemsToFolder(itemIds: accepted, folderId: folderId)
+        return true
+    }
+
     func moveItemsToFolder(itemIds: [String], folderId: String?) {
         guard allowMutation() else { return }
         Task {

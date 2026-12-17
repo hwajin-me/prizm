@@ -85,7 +85,7 @@ final class GenerateTOTPCodeUseCaseTests: XCTestCase {
             XCTAssertEqual(error as? TOTPError, .emptySeed)
         }
         do {
-            _ = try await sut.execute(seed: "steam://\(seed)", at: Date())
+            _ = try await sut.execute(seed: "otpauth://hotp/Acme:me?secret=\(seed)&counter=1", at: Date())
             XCTFail("expected throw")
         } catch {
             XCTAssertEqual(error as? TOTPError, .unsupportedScheme)

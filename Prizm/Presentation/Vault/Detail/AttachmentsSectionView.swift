@@ -1,3 +1,4 @@
+import os
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
@@ -38,6 +39,8 @@ struct AttachmentsSectionView: View {
     private var visibleAttachments: [Attachment] { attachments.filter { !$0.isItemIcon } }
 
     @State private var isDragTargeted = false
+    /// Why some dropped files were not added; nil when the last drop was read in full.
+    @State private var dropProblem: String?
 
     var body: some View {
         NativeDetailSection("Attachments") {
@@ -45,6 +48,7 @@ struct AttachmentsSectionView: View {
                 // No "No attachments" row: the Add button alone says it.
                 attachmentRows
                 addButton
+                if let dropProblem { dropProblemRow(dropProblem) }
             }
         }
         .overlay(dragBorder)
@@ -93,6 +97,31 @@ struct AttachmentsSectionView: View {
         .accessibilityLabel("Add Attachment")
         .accessibilityIdentifier(AccessibilityID.Attachment.addButton)
         .vaultMutationControl()
+    }
+
+    /// A dropped file the system could not hand over (e.g. a cloud file not yet downloaded)
+    /// would otherwise vanish without a word. The recovery is the open panel: it reads the
+    /// file the user picks directly, which also works after the drag session has ended.
+    private func dropProblemRow(_ message: String) -> some View {
+        HStack(spacing: Spacing.headerGap) {
+            InlineNotice(message: message, isError: true)
+            Spacer(minLength: Spacing.headerGap)
+            Button("Choose File…") {
+                dropProblem = nil
+                onAddTapped()
+            }
+            .disabled(isPicking)
+            .help("Pick the file in an open panel instead")
+            .vaultMutationControl()
+            Button {
+                dropProblem = nil
+            } label: {
+                Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss the message about unread files")
+        }
     }
 
     @ViewBuilder
@@ -185,18 +214,30 @@ private extension AttachmentsSectionView {
     /// must return `Bool` synchronously, so we accept the drop immediately and do the
     /// async extraction here.
     func extractURLs(from providers: [NSItemProvider]) {
+        dropProblem = nil
         Task {
             var urls: [URL] = []
-            for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                if let url = await loadFileURL(from: provider) {
+            var skipped: [String] = []
+            for provider in providers {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
+                   let url = await loadFileURL(from: provider) {
                     urls.append(url)
+                } else {
+                    skipped.append(provider.suggestedName ?? "")
                 }
             }
             if !urls.isEmpty {
                 onDropFiles(urls)
             }
+            if let message = AttachmentDropReport.message(skipped: skipped) {
+                // Count only: file names can say what the vault holds.
+                Self.logger.error("Dropped files unreadable: \(skipped.count, privacy: .public)")
+                dropProblem = message
+            }
         }
     }
+
+    static let logger = Logger(subsystem: "com.prizm", category: "AttachmentDrop")
 
     /// Wraps `NSItemProvider.loadItem` in an async/await continuation.
     func loadFileURL(from provider: NSItemProvider) async -> URL? {
@@ -211,5 +252,26 @@ private extension AttachmentsSectionView {
                 }
             }
         }
+    }
+}
+
+// MARK: - Drop report
+
+/// Wording for dropped files that could not be read, kept out of the view for testing.
+nonisolated enum AttachmentDropReport {
+    /// Names listed before "and N more", so a large drop does not fill the card.
+    static let listedNames = 3
+
+    /// "Couldn't read 2 files: a.pdf, b.png", or nil when nothing was skipped. Files without a
+    /// name (the source did not offer one) are counted but not listed.
+    static func message(skipped: [String]) -> String? {
+        guard !skipped.isEmpty else { return nil }
+        let head = skipped.count == 1 ? "Couldn't read 1 file" : "Couldn't read \(skipped.count) files"
+        let names = skipped.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !names.isEmpty else { return head + "." }
+        var listed = names.prefix(listedNames).joined(separator: ", ")
+        let unlisted = skipped.count - min(names.count, listedNames)
+        if unlisted > 0 { listed += " and \(unlisted) more" }
+        return "\(head): \(listed)."
     }
 }

@@ -446,6 +446,130 @@ final class ItemHistoryTests: XCTestCase {
         let changes = try await store.changes(for: "item")
         XCTAssertEqual(changes.map(\.oldValue), ["old-secret"])
     }
+
+    // MARK: - Bounded memory
+
+    private func recordOne(_ store: ItemHistoryRepositoryImpl, _ id: String) async {
+        await store.record([ItemRevisionPair(old: Self.login(id), new: Self.login(id, password: "new-\(id)", revision: 1))],
+                           source: .thisMac, collections: [])
+    }
+
+    func testHistoryIsDecryptedOnlyForTheItemAsked() async throws {
+        let (store, _) = await makeStore()
+        await recordOne(store, "a")
+        await recordOne(store, "b")
+        await store.lock()
+        let a = try await store.changes(for: "a")
+        XCTAssertEqual(a.map(\.oldValue), ["old-secret"])
+        let loaded = await store.loadedItemIDs
+        XCTAssertEqual(loaded, ["a"], "opening the history does not keep other items decrypted")
+        await recordOne(store, "c")
+        let afterRecord = await store.loadedItemIDs
+        XCTAssertEqual(afterRecord, ["a", "c"], "recording loads only the changed item")
+    }
+
+    func testDecryptedHistoriesAreLimitedToTheMostRecentlyUsed() async throws {
+        let (store, _) = await makeStore()
+        let capacity = ItemHistoryRepositoryImpl.Limits.cachedItems
+        for index in 0..<(capacity + 8) { await recordOne(store, "i\(index)") }
+        await store.lock()
+        for index in 0..<(capacity + 8) {
+            let changes = try await store.changes(for: "i\(index)")
+            XCTAssertEqual(changes.count, 1)
+        }
+        var loaded = await store.loadedItemIDs
+        XCTAssertEqual(loaded.count, capacity)
+        XCTAssertEqual(loaded.first, "i8", "the least recently used went first")
+        let evicted = try await store.changes(for: "i0")
+        XCTAssertEqual(evicted.count, 1, "an evicted item is read again from disk")
+        loaded = await store.loadedItemIDs
+        XCTAssertEqual(loaded.last, "i0")
+        XCTAssertEqual(loaded.count, capacity)
+    }
+
+    func testLockAndAccountClearForgetDecryptedHistories() async throws {
+        let (store, _) = await makeStore()
+        await recordOne(store, "a")
+        var loaded = await store.loadedItemIDs
+        XCTAssertFalse(loaded.isEmpty)
+        await store.lock()
+        loaded = await store.loadedItemIDs
+        XCTAssertTrue(loaded.isEmpty)
+        _ = try await store.changes(for: "a")
+        try await store.clear(accountID: "account-1")
+        loaded = await store.loadedItemIDs
+        XCTAssertTrue(loaded.isEmpty)
+    }
+
+    func testConsecutiveJobsForOneItemUnderALargeBacklogKeepEveryTransition() async throws {
+        // Every read of the clock is one second later, so the stored dates show processing order.
+        let clock = TestClock(Date(timeIntervalSince1970: 1_000_000_000))
+        let (store, _) = await makeStore(now: { clock.advance(1); return clock.now })
+        // A backlog well past any batching threshold, without waiting in between.
+        for index in 0..<100 {
+            store.enqueue([ItemRevisionPair(old: Self.login("other\(index)"),
+                                            new: Self.login("other\(index)", password: "x", revision: 1))],
+                          source: .thisMac, collections: [], ticket: store.ticket())
+        }
+        // A→B, B→C, C→A: merging would lose B, or (A→A) record nothing at all.
+        for (index, step) in [("a", "b"), ("b", "c"), ("c", "a")].enumerated() {
+            store.enqueue([ItemRevisionPair(old: Self.login(password: step.0, revision: Double(index)),
+                                            new: Self.login(password: step.1, revision: Double(index + 1)))],
+                          source: .thisMac, collections: [], ticket: store.ticket())
+        }
+        await store.flush()
+        let changes = try await store.changes(for: "item")
+        XCTAssertEqual(changes.map(\.oldValue), ["c", "b", "a"], "every transition is recorded, newest first")
+        let other = try await store.changes(for: "other99")
+        XCTAssertEqual(other.count, 1, "nothing in the backlog was dropped")
+    }
+}
+
+// MARK: - Bounded memory helpers
+
+final class RecentlyUsedCacheTests: XCTestCase {
+    func testEvictsTheLeastRecentlyUsed() {
+        var cache = RecentlyUsedCache<Int>(capacity: 2)
+        cache.insert(1, for: "a")
+        cache.insert(2, for: "b")
+        XCTAssertEqual(cache.value(for: "a"), 1)   // "b" is now least recent
+        cache.insert(3, for: "c")
+        XCTAssertNil(cache.value(for: "b"))
+        XCTAssertEqual(cache.keys, ["a", "c"])
+        cache.remove("a")
+        XCTAssertEqual(cache.keys, ["c"])
+        cache.removeAll()
+        XCTAssertTrue(cache.keys.isEmpty)
+    }
+}
+
+final class HistoryJobQueueTests: XCTestCase {
+    private func makeQueue() -> HistoryJobQueue<Int> { HistoryJobQueue<Int>(warnAfter: 2) }
+
+    func testKeepsOrderNeverMergesOrDropsEvenOverTheWarningSize() async {
+        let queue = makeQueue()
+        for value in 1...5 { XCTAssertTrue(queue.push(value)) }
+        XCTAssertEqual(queue.pendingCount, 5)
+        queue.finish()
+        var drained: [Int] = []
+        while let value = await queue.next() { drained.append(value) }
+        XCTAssertEqual(drained, [1, 2, 3, 4, 5])
+        XCTAssertEqual(queue.pendingCount, 0, "consumed elements are released")
+    }
+
+    func testWaitingConsumerReceivesThePushAndFinishEndsIt() async throws {
+        let queue = makeQueue()
+        async let first = queue.next()
+        // Give the consumer time to wait, then hand an element over directly.
+        try await Task.sleep(for: .milliseconds(50))
+        queue.push(1)
+        let received = await first
+        XCTAssertEqual(received, 1)
+        queue.finish()
+        let end = await queue.next()
+        XCTAssertNil(end)
+        XCTAssertFalse(queue.push(2), "nothing is accepted after finish")
+    }
 }
 
 /// A clock the tests move by hand.

@@ -20,6 +20,7 @@ struct AccountFooterView: View {
                     )) {
                         ForEach(model.accounts) { entry in
                             Text("\(entry.displayName) — \(entry.serverHost)").tag(entry.id)
+                                .accessibilityLabel(entry.accessibilityDescription)
                         }
                     }
                     .pickerStyle(.inline)
@@ -31,6 +32,7 @@ struct AccountFooterView: View {
                 Button("Sign Out of \(account.email)…", systemImage: "rectangle.portrait.and.arrow.right") {
                     confirmingSignOut = account
                 }
+                .accessibilityLabel(account.signOutActionLabel)
                 Button("Account Settings…", systemImage: "gearshape") { model.onOpenSettings() }
             } label: {
                 // The up-down chevron says the row opens a menu, as the account switcher
@@ -101,7 +103,8 @@ struct SignOutConfirmation: ViewModifier {
 
     func body(content: Content) -> some View {
         content.confirmationDialog(
-            "Sign out of \(account?.email ?? "this account")?",
+            // The server is named too: one email can be signed in on two servers.
+            "Sign out of \(account?.emailAndServer ?? "this account")?",
             isPresented: Binding(get: { account != nil }, set: { if !$0 { account = nil } }),
             presenting: account
         ) { entry in

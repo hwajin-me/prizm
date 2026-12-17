@@ -67,6 +67,7 @@ actor TextSendUseCaseImpl: TextSendUseCase {
     func create(_ draft: TextSendDraft) async throws -> TextSend {
         try await accessState.requireWritable()
         guard draft.validationMessage() == nil else { throw SharingError.invalidSendOptions }
+        let session = await crypto.sessionGeneration
         let userKeys = try await crypto.currentKeys()
         guard let webURL = await webVaultURL() else { throw APIError.baseURLNotSet }
         var seed = try Self.makeSeed()
@@ -78,6 +79,7 @@ actor TextSendUseCaseImpl: TextSendUseCase {
         let text = try EncString.encrypt(data: Data(draft.text.utf8), keys: sendKeys).toString()
         var request = try baseRequest(draft, type: .text, seed: seed, sendKeys: sendKeys, userKeys: userKeys)
         request.text = .init(text: text, hidden: draft.hideText)
+        try await requireSession(session)
         let response = try await api.createSend(request)
         let result = try map(response, userKeys: userKeys, webURL: webURL)
         logger.info("Text Send created")
@@ -91,6 +93,8 @@ actor TextSendUseCaseImpl: TextSendUseCase {
         let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size <= Self.maximumFileBytes else { throw SendError.fileTooLarge(limitBytes: Self.maximumFileBytes) }
         guard size > 0 else { throw SendError.emptyFile }
+        // Captured before the keys: a switch in between then fails the first check below.
+        let session = await crypto.sessionGeneration
         let userKeys = try await crypto.currentKeys()
         guard let webURL = await webVaultURL() else { throw APIError.baseURLNotSet }
         var seed = try Self.makeSeed()
@@ -109,6 +113,9 @@ actor TextSendUseCaseImpl: TextSendUseCase {
         var request = try baseRequest(draft, type: .file, seed: seed, sendKeys: sendKeys, userKeys: userKeys)
         request.file = .init(fileName: fileName)
         request.fileLength = blobSize
+        // Encryption suspended this call; the API client now carries whichever account is
+        // active, so the request must still belong to the account whose keys encrypted it.
+        try await requireSession(session)
         let upload = try await api.createFileSend(request)
         guard let created = upload.sendResponse, let sendId = created.id else {
             throw APIError.decodingFailed
@@ -116,6 +123,7 @@ actor TextSendUseCaseImpl: TextSendUseCase {
         do {
             guard let fileId = created.file?.id else { throw APIError.decodingFailed }
             try Task.checkCancellation()
+            try await requireSession(session)
             switch upload.fileUploadType {
             case 0:
                 try await api.uploadSendFile(sendId: sendId, fileId: fileId, encryptedFileName: fileName,
@@ -127,6 +135,13 @@ actor TextSendUseCaseImpl: TextSendUseCase {
                 throw APIError.decodingFailed
             }
         } catch {
+            // The Send was created on the original account; after a lock or switch a delete
+            // would go out with another account's credentials. Nothing is rolled back then:
+            // the empty Send stays on the original account, which can delete it after unlock.
+            guard await isCurrent(session) else {
+                logger.error("File Send upload stopped: the vault was locked or the account changed; no rollback")
+                throw VaultError.vaultLocked
+            }
             // Bitwarden clients roll back a failed file upload by deleting the Send. The
             // rollback runs in its own task so the caller's cancellation does not stop it.
             let api = self.api
@@ -160,6 +175,7 @@ actor TextSendUseCaseImpl: TextSendUseCase {
     func update(id: String, _ draft: TextSendDraft) async throws -> TextSend {
         try await accessState.requireWritable()
         guard draft.validationMessage() == nil else { throw SharingError.invalidSendOptions }
+        let session = await crypto.sessionGeneration
         let userKeys = try await crypto.currentKeys()
         guard let webURL = await webVaultURL() else { throw APIError.baseURLNotSet }
         let current = try await api.fetchSend(id: id)
@@ -197,8 +213,10 @@ actor TextSendUseCaseImpl: TextSendUseCase {
             guard let file = current.file else { throw SendError.wrongKind }
             request.file = .init(fileName: file.fileName)
         }
+        try await requireSession(session)
         var response = try await api.updateSend(id: id, request)
         if draft.removePassword, request.password == nil, current.password != nil {
+            try await requireSession(session)
             response = try await api.removeSendPassword(id: id)
         }
         let result = try map(response, userKeys: userKeys, webURL: webURL)
@@ -270,6 +288,28 @@ actor TextSendUseCaseImpl: TextSendUseCase {
     }
 
     // MARK: - Mapping
+
+    // MARK: - Session binding
+
+    /// - Security goal: a Send encrypted with one account's keys is only ever sent with that
+    ///   account's credentials. Encryption and uploads suspend; meanwhile the user can lock
+    ///   or switch accounts, and the shared API client then authenticates as the new account.
+    ///   The crypto session generation changes on every lock and unlock, so an unchanged
+    ///   generation means the same unlocked account as when the operation began.
+    /// - Not done: a request already in flight when the switch happens is not recalled; the
+    ///   check runs immediately before each request, which is the last point it can run.
+    private func requireSession(_ session: UInt64) async throws {
+        guard await isCurrent(session) else {
+            logger.error("Send operation stopped: the vault was locked or the account changed")
+            throw VaultError.vaultLocked
+        }
+    }
+
+    private func isCurrent(_ session: UInt64) async -> Bool {
+        // Every lock and every unlock advances the generation, so equality alone rules out
+        // a lock, a switch, or a lock followed by unlocking the same account again.
+        await crypto.sessionGeneration == session
+    }
 
     private func map(_ raw: RawSend, userKeys: CryptoKeys, webURL: URL) throws -> TextSend {
         guard let id = raw.id, let accessId = raw.accessId,

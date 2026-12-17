@@ -15,6 +15,16 @@ nonisolated enum QuickAccessPolicy {
     static func results(_ items: [VaultItem], unlocked: Bool) -> [VaultItem] {
         unlocked ? Array(items.prefix(limit)) : []
     }
+    /// What Return (and ⌘1–9) does for an item, as the hint says it: the primary action, or
+    /// "Open in Prizm" when there is none or the item first asks for the master password
+    /// (`perform` opens re-prompt items instead of copying their secrets).
+    static func returnTitle(for action: VaultMenuAction?, reprompt: Int) -> String {
+        guard let action, reprompt == 0 || !action.requiresVerification else { return "Open in Prizm" }
+        // "Copy Password" reads as "Copy password" in the hint line.
+        let words = action.rawValue.split(separator: " ")
+        return ([String(words.first ?? "")] + words.dropFirst().map { $0.lowercased() }).joined(separator: " ")
+    }
+
     /// Arrow keys stop at the ends instead of wrapping.
     static func move(_ index: Int, by offset: Int, count: Int) -> Int {
         guard count > 0 else { return 0 }
@@ -151,7 +161,8 @@ struct MenuBarContent: View {
                 .frame(height: ControlMetrics.quickAccessListHeight)
                 .onChange(of: highlighted) { if let current { proxy.scrollTo(current.id) } }
             }
-            Text("↑↓ Select   ↩ Copy password   ⌘1–9 Copy   ⌘↩ Open in Prizm")
+            Text(current.map { "↑↓ Select   ↩ \(returnTitle(for: $0))   ⌘1–9 By row number   ⌘↩ Open in Prizm" }
+                 ?? "↑↓ Select   ⌘↩ Open in Prizm")
                 .font(Typography.utility).foregroundStyle(.secondary)
                 .accessibilityHidden(true)
         }
@@ -230,7 +241,12 @@ struct MenuBarContent: View {
         .background(selected ? Color.accentColor.opacity(Opacity.dropTarget(contrast)) : .clear, in: .rect(cornerRadius: Spacing.headerGap))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(index < QuickAccessPolicy.numberedShortcuts ? "Command \(index + 1) copies the password" : "")
+        .accessibilityHint(index < QuickAccessPolicy.numberedShortcuts
+            ? "Command \(index + 1): \(returnTitle(for: item).lowercased())" : "")
+    }
+
+    private func returnTitle(for item: VaultItem) -> String {
+        QuickAccessPolicy.returnTitle(for: primaryAction(for: item), reprompt: item.reprompt)
     }
 
     /// Return copies the password; items without one open instead of doing nothing.

@@ -53,6 +53,79 @@ final class SyncReuseTests: XCTestCase {
         XCTAssertNil(SyncRepositoryImpl.digests(of: [try Self.cipher(), try Self.cipher()])["c1"])
     }
 
+    /// A login whose nested values (URIs, custom fields, history, unknown extras) all count.
+    private static let login: [String: Any] = [
+        "type": 1, "secureNote": NSNull(),
+        "login": ["username": "2.u==", "password": "2.p==", "totp": "2.t==",
+                  "uris": [["uri": "2.a==", "match": 0]]],
+        "fields": [["type": 1, "name": "2.fn==", "value": "2.fv==", "linkedId": NSNull()]],
+        "passwordHistory": [["password": "2.old==", "lastUsedDate": "2025-12-01T00:00:00Z"]],
+        "future": ["level": 1, "tags": ["a", "b"]],
+    ]
+
+    private static let nestedChanges: [(String, [String: Any])] = [
+        ("password", ["login": ["username": "2.u==", "password": "2.p2==", "totp": "2.t==", "uris": [["uri": "2.a==", "match": 0]]]]),
+        ("uri match", ["login": ["username": "2.u==", "password": "2.p==", "totp": "2.t==", "uris": [["uri": "2.a==", "match": 3]]]]),
+        ("custom field", ["fields": [["type": 1, "name": "2.fn==", "value": "2.fv2==", "linkedId": NSNull()]]]),
+        ("password history", ["passwordHistory": [["password": "2.old2==", "lastUsedDate": "2025-12-01T00:00:00Z"]]]),
+        ("unknown nested number", ["future": ["level": 2, "tags": ["a", "b"]]]),
+        ("unknown number as text", ["future": ["level": "1", "tags": ["a", "b"]]]),
+        ("unknown array boundary", ["future": ["level": 1, "tags": ["ab"]]]),
+    ]
+
+    func testDigest_detectsNestedChanges() throws {
+        let base = SyncRepositoryImpl.digests(of: [try Self.cipher(Self.login)])["c1"]
+        XCTAssertNotNil(base)
+        XCTAssertEqual(SyncRepositoryImpl.digests(of: [try Self.cipher(Self.login)])["c1"], base)
+        for (name, change) in Self.nestedChanges {
+            let changed = Self.login.merging(change) { _, new in new }
+            XCTAssertNotEqual(SyncRepositoryImpl.digests(of: [try Self.cipher(changed)])["c1"], base, name)
+        }
+    }
+
+    /// Unknown fields live in dictionaries whose iteration order differs between equal
+    /// values; the digest must not.
+    func testCanonicalDigest_ignoresDictionaryOrder() throws {
+        let keys = (0..<64).map { "key\($0)" }
+        var forward: [String: JSONValue] = [:]
+        for key in keys { forward[key] = .object(["inner": .string(key), "n": .int(1)]) }
+        var backward: [String: JSONValue] = [:]
+        backward.reserveCapacity(1024)
+        for key in keys.reversed() { backward[key] = .object(["n": .int(1), "inner": .string(key)]) }
+        XCTAssertEqual(try Self.canonical(forward), try Self.canonical(backward))
+    }
+
+    func testCanonicalDigest_tellsTypesAndBoundariesApart() throws {
+        let values: [(String, JSONValue)] = [
+            ("null", .null), ("false", .bool(false)), ("true", .bool(true)),
+            ("int", .int(1)), ("double", .double(1)), ("string", .string("1")),
+            ("empty string", .string("")), ("empty array", .array([])), ("empty object", .object([:])),
+            ("one string", .array([.string("ab")])), ("two strings", .array([.string("a"), .string("b")])),
+            ("object", .object(["a": .string("b")])), ("pair", .array([.string("a"), .string("b"), .null])),
+        ]
+        var seen: [Data: String] = [:]
+        for (name, value) in values {
+            let digest = try Self.canonical(value)
+            XCTAssertNil(seen[digest], "\(name) collides with \(seen[digest] ?? "")")
+            seen[digest] = name
+        }
+    }
+
+    /// Two values appended in sequence differ from the same bytes split another way.
+    func testCanonicalDigest_sequenceIsUnambiguous() throws {
+        var first = CanonicalDigest()
+        try first.append("ab"); try first.append("c")
+        var second = CanonicalDigest()
+        try second.append("a"); try second.append("bc")
+        XCTAssertNotEqual(first.finalize(), second.finalize())
+    }
+
+    private static func canonical<T: Encodable>(_ value: T) throws -> Data {
+        var digest = CanonicalDigest()
+        try digest.append(value)
+        return digest.finalize()
+    }
+
     // MARK: - Reuse through a real sync
 
     private struct Fixture {
@@ -82,8 +155,8 @@ final class SyncReuseTests: XCTestCase {
                        snapshotFile: directory.appendingPathComponent("vault.json"))
     }
 
-    private static func item(revision: String = "2026-01-01T00:00:00Z") -> VaultItem {
-        VaultItem(id: "c1", name: "Note", isFavorite: false, isDeleted: false,
+    private static func item(id: String = "c1", revision: String = "2026-01-01T00:00:00Z") -> VaultItem {
+        VaultItem(id: id, name: "Note", isFavorite: false, isDeleted: false,
                   creationDate: Date(timeIntervalSince1970: 0),
                   revisionDate: ISO8601DateFormatter().date(from: revision)!,
                   content: .secureNote(SecureNoteContent(notes: nil, customFields: [])))
@@ -108,6 +181,26 @@ final class SyncReuseTests: XCTestCase {
         try await sync(fixture, ciphers: [try Self.cipher()], decrypted: [Self.item()])
         let second = try await sync(fixture, ciphers: [try Self.cipher()], decrypted: [])
         XCTAssertEqual(second, ["c1"])
+    }
+
+    func testUnchangedVault_reusesEveryItem() async throws {
+        let ids = ["c1", "c2", "c3"]
+        let ciphers = try ids.map { try Self.cipher(Self.login.merging(["id": $0]) { _, new in new }) }
+        let fixture = await makeFixture()
+        try await sync(fixture, ciphers: ciphers, decrypted: ids.map { Self.item(id: $0) })
+        let second = try await sync(fixture, ciphers: ciphers, decrypted: [])
+        XCTAssertEqual(Set(second), Set(ids))
+    }
+
+    func testOneChangedField_decryptsOnlyThatItem() async throws {
+        let ids = ["c1", "c2", "c3"]
+        let ciphers = try ids.map { try Self.cipher(Self.login.merging(["id": $0]) { _, new in new }) }
+        var edited = Self.login.merging(Self.nestedChanges[0].1) { _, new in new }
+        edited["id"] = "c2"
+        let fixture = await makeFixture()
+        try await sync(fixture, ciphers: ciphers, decrypted: ids.map { Self.item(id: $0) })
+        let second = try await sync(fixture, ciphers: [ciphers[0], try Self.cipher(edited), ciphers[2]], decrypted: [])
+        XCTAssertEqual(Set(second), ["c1", "c3"], "the edited login was reused although its password changed")
     }
 
     func testChangedItem_isDecryptedAgain() async throws {

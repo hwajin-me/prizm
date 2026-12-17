@@ -71,7 +71,7 @@ final class PasswordGeneratorTests: XCTestCase {
         // Run multiple times with different seeds.
         for seed in [Array<UInt8>(repeating: 0, count: 256),
                      Array<UInt8>(repeating: 127, count: 256),
-                     Array<UInt8>(repeating: 255, count: 256)] {
+                     Array<UInt8>((0..<256).map { $0 % 2 == 0 ? 255 : 0 })] {
             let p = MockRandomnessProvider(seed: seed)
             let result = try generator.generatePassword(config: config, provider: p)
             XCTAssertTrue(result.contains(where: { $0.isUppercase }), "Missing uppercase in: \(result)")
@@ -97,7 +97,7 @@ final class PasswordGeneratorTests: XCTestCase {
         config.length = 128
         for seed in [Array<UInt8>(repeating: 0, count: 256),
                      Array<UInt8>(repeating: 127, count: 256),
-                     Array<UInt8>(repeating: 255, count: 256),
+                     Array<UInt8>((0..<256).map { $0 % 2 == 0 ? 255 : 0 }),
                      Array<UInt8>(0...255)] {
             let p = MockRandomnessProvider(seed: seed)
             let result = try generator.generatePassword(config: config, provider: p)
@@ -212,5 +212,39 @@ final class PasswordGeneratorTests: XCTestCase {
         let result = try generator.generatePassphrase(config: config, provider: provider)
         let words = result.components(separatedBy: config.separator)
         XCTAssertEqual(words.count, 10)
+    }
+
+    // MARK: - Unbiased selection
+
+    /// Fixed sequence of bytes, so a test can force a rejected draw.
+    private final class SequenceProvider: RandomnessProvider, @unchecked Sendable {
+        private var bytes: [UInt8]
+        init(_ bytes: [UInt8]) { self.bytes = bytes }
+        func randomBytes(count: Int) throws -> [UInt8] {
+            let out = Array(bytes.prefix(count))
+            bytes.removeFirst(min(count, bytes.count))
+            return out + Array(repeating: 0, count: count - out.count)
+        }
+    }
+
+    func testUniformIndex_rejectsDrawsInTheBiasedTail() throws {
+        // 65,536 % 26 == 16, so 0xFFFF lies in the tail that `% 26` would over-represent.
+        let provider = SequenceProvider([0xFF, 0xFF, 0x00, 0x03])
+        XCTAssertEqual(try PasswordGenerator.uniformIndex(below: 26, provider: provider), 3)
+    }
+
+    func testUniformIndex_staysInRange() throws {
+        let provider = MockRandomnessProvider()
+        for bound in [1, 2, 10, 26, 91, 7776] {
+            for _ in 0..<200 {
+                let index = try PasswordGenerator.uniformIndex(below: bound, provider: provider)
+                XCTAssertTrue((0..<bound).contains(index))
+            }
+        }
+    }
+
+    func testUniformIndex_stuckSourceThrowsInsteadOfLooping() {
+        let provider = MockRandomnessProvider(seed: [255])
+        XCTAssertThrowsError(try PasswordGenerator.uniformIndex(below: 26, provider: provider))
     }
 }

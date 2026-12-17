@@ -29,11 +29,17 @@ struct SecretInput: View {
     @Binding var text: String
     var strength: SecretStrength?
     var generate: (() -> Void)?
+    /// Whether the field may be left empty; only changes the hint inside the field.
+    var isOptional = false
     @State private var revealed = SecretVisibility.initiallyRevealed(
         visibleByDefault: AppDefaults.store.bool(forKey: SecretVisibility.defaultsKey))
     @Environment(\.scenePhase) private var phase
     @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var timeout = SecretDisplay.revealTimeoutSeconds
     @AppStorage(SecretVisibility.defaultsKey, store: AppDefaults.store) private var visibleByDefault = false
+    /// Short hint inside the empty field, like the "Required" hint of the Name row; the title is
+    /// already the row's label, so repeating it would read twice.
+    private var placeholder: String { isOptional ? "Optional" : "Required" }
+
     var body: some View {
         LabeledContent(title) {
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
@@ -41,8 +47,8 @@ struct SecretInput: View {
                     Group {
                         // LabeledContent shows the title; a Form would draw the field's own title
                         // as a second label beside it.
-                        if revealed { TextField(text: $text, prompt: Text(verbatim: "")) { Text(title) } }
-                        else { SecureField(text: $text, prompt: Text(verbatim: "")) { Text(title) } }
+                        if revealed { TextField(text: $text, prompt: Text(placeholder)) { Text(title) } }
+                        else { SecureField(text: $text, prompt: Text(placeholder)) { Text(title) } }
                     }
                     .labelsHidden()
                     .accessibilityLabel(title)

@@ -72,6 +72,8 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
     // MARK: - Upload
 
     func upload(cipherId: String, fileName: String, data: Data, cipherKey: Data) async throws -> Attachment {
+        // Captured first: the cipher key belongs to the account unlocked now (see requireSession).
+        let session = await crypto.sessionGeneration
         try await requireEditable(cipherId)
         guard data.count <= AttachmentLimits.maximumBytes else {
             throw AttachmentTransferError.tooLarge(bytes: data.count)
@@ -80,11 +82,13 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
         let encrypted = try await AttachmentBlobCrypto.encryptToFile(.data(data), fileName: fileName, keys: keys,
                                                                      crypto: crypto, scratch: scratch)
         defer { discard(encrypted.folder) }
-        return try await register(encrypted, cipherId: cipherId, fileName: fileName, plainSize: data.count, progress: nil)
+        return try await register(encrypted, cipherId: cipherId, fileName: fileName, plainSize: data.count,
+                                  progress: nil, session: session)
     }
 
     func upload(cipherId: String, fileName: String, fileURL: URL, cipherKey: Data,
                 progress: TransferProgress?) async throws -> Attachment {
+        let session = await crypto.sessionGeneration
         try await requireEditable(cipherId)
         let size: Int
         do { size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 }
@@ -96,7 +100,7 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
         defer { discard(encrypted.folder) }
         try Task.checkCancellation()
         return try await register(encrypted, cipherId: cipherId, fileName: fileName,
-                                  plainSize: size, progress: progress)
+                                  plainSize: size, progress: progress, session: session)
     }
 
     /// Encrypts and uploads a file to the Bitwarden v2 attachment endpoint.
@@ -116,7 +120,7 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
     /// 8. Update the in-memory vault cache via `VaultRepository.updateAttachments`, which also
     ///    refreshes the item's revision so the next save is not refused as a conflict.
     private func register(_ encrypted: AttachmentBlobCrypto.EncryptedFile, cipherId: String, fileName: String,
-                          plainSize: Int, progress: TransferProgress?) async throws -> Attachment {
+                          plainSize: Int, progress: TransferProgress?, session: UInt64) async throws -> Attachment {
         logger.debug("upload: starting for cipher=\(cipherId, privacy: .public) size=\(plainSize, privacy: .public)B")
 
         // Step 5: POST metadata to /v2 endpoint.
@@ -127,6 +131,8 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
             adminRequest: false
         )
         let metaResponse: AttachmentMetadataResponse
+        // Encryption suspended; another account with a same-ID cipher may be active now.
+        try await requireSession(session)
         do {
             metaResponse = try await apiClient.createAttachmentMetadata(cipherId: cipherId, body: metaRequest)
         } catch APIError.httpError(statusCode: 402, _) {
@@ -137,6 +143,7 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
         // Step 6: Upload the encrypted blob.
         do {
             try Task.checkCancellation()
+            try await requireSession(session)
             switch metaResponse.fileUploadType {
             case 0:
                 try await apiClient.uploadAttachmentBitwardenHosted(
@@ -154,7 +161,7 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
                 throw AttachmentError.downloadFailed
             }
         } catch {
-            try await rollBack(cipherId: cipherId, attachmentId: metaResponse.attachmentId, after: error)
+            try await rollBack(cipherId: cipherId, attachmentId: metaResponse.attachmentId, after: error, session: session)
         }
         logger.info("upload: blob uploaded for attachmentId=\(metaResponse.attachmentId, privacy: .public)")
 
@@ -171,7 +178,9 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
             isUploadIncomplete: false
         )
 
-        // Step 8: Patch the in-memory vault cache.
+        // Step 8: Patch the in-memory vault cache — only the originating account's: after a
+        // switch the cache holds another account's vault, possibly with a same-ID cipher.
+        try await requireSession(session)
         let currentList = (try? await vaultRepository.itemDetail(id: cipherId))?.attachments ?? []
         await vaultRepository.updateAttachments(currentList.filter { $0.id != newAttachment.id } + [newAttachment],
                                                 for: cipherId)
@@ -183,7 +192,16 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
     /// Runs in its own task so that a cancelled upload still cleans up. Registering the
     /// attachment already advanced the item's server revision, so the cache is refreshed
     /// either way; otherwise the next save of the open editor would be refused as a conflict.
-    private func rollBack(cipherId: String, attachmentId: String, after error: Error) async throws -> Never {
+    private func rollBack(cipherId: String, attachmentId: String, after error: Error,
+                          session: UInt64) async throws -> Never {
+        // The attachment was registered on the originating account. After a lock or switch,
+        // a delete would go out with another account's credentials (and could remove that
+        // account's attachment with the same ID), and the cache is that account's: nothing
+        // is rolled back. The incomplete attachment stays visible to its own account.
+        guard await isCurrent(session) else {
+            logger.error("upload: stopped for \(attachmentId, privacy: .public): the vault was locked or the account changed; no rollback")
+            throw VaultError.vaultLocked
+        }
         let apiClient = self.apiClient
         let vaultRepository = self.vaultRepository
         let removed = await Task { () -> Bool in
@@ -321,6 +339,28 @@ final class AttachmentRepositoryImpl: AttachmentTransferRepository {
     /// organization collections are all read-only (`VaultItem.canEdit(in:)`). Every write path
     /// (upload, delete, and the custom icon replace, which is an upload plus a delete) passes
     /// here. An item missing from the cache is refused too: its permissions cannot be checked.
+    // MARK: - Session binding
+
+    /// - Security goal: an attachment encrypted with one account's cipher key is registered,
+    ///   uploaded and rolled back only with that account's credentials, and only that
+    ///   account's cache is patched. Encryption and uploads suspend, and the shared API client
+    ///   follows the active account; the crypto session generation changes on every lock and
+    ///   unlock, so an unchanged generation means the same unlocked account.
+    /// - Not done: a request already in flight at the switch is not recalled; the check runs
+    ///   immediately before each request.
+    private func requireSession(_ session: UInt64) async throws {
+        guard await isCurrent(session) else {
+            logger.error("attachment upload stopped: the vault was locked or the account changed")
+            throw VaultError.vaultLocked
+        }
+    }
+
+    private func isCurrent(_ session: UInt64) async -> Bool {
+        // Every lock and every unlock advances the generation, so equality alone rules out
+        // a lock, a switch, or a lock followed by unlocking the same account again.
+        await crypto.sessionGeneration == session
+    }
+
     private func requireEditable(_ cipherId: String) async throws {
         try await accessState?.requireWritable()
         let item = try await vaultRepository.itemDetail(id: cipherId)

@@ -10,7 +10,9 @@ struct PrizmApp: App {
     @NSApplicationDelegateAdaptor(AppVisibilityController.self) private var appDelegate
     @StateObject private var container: AppContainer
     @StateObject private var rootVM:    RootViewModel
-    @StateObject private var menuGenerator = PasswordGeneratorViewModel(provider: CryptographicRandomnessProvider(), reloadBeforeGenerate: true)
+    // Built at launch but empty: it generates only when the menu's button asks for a password.
+    @StateObject private var menuGenerator = PasswordGeneratorViewModel(
+        provider: CryptographicRandomnessProvider(), reloadBeforeGenerate: true, generatesOnInit: false)
     @StateObject private var lifetime: AppLifetimeController
     @State       private var optionKeyMonitor = OptionKeyMonitor()
 

@@ -27,6 +27,22 @@ final class PasswordGeneratorViewModelTests: XCTestCase {
         XCTAssertEqual(PasswordGeneratorConfig.load(from: defaults).length, 42)
     }
 
+    func testMenuGeneratorGeneratesNothingUntilAsked() {
+        let menu = PasswordGeneratorViewModel(provider: provider, defaults: defaults, reloadBeforeGenerate: true,
+                                              generatesOnInit: false)
+        XCTAssertEqual(menu.generatedValue, "")
+        XCTAssertNil(menu.errorMessage)
+        // Nothing generated means nothing saved: the editor's stored options stay untouched.
+        XCTAssertNil(defaults.object(forKey: "pwgen.length"), "init wrote generator options")
+        menu.generate()
+        XCTAssertEqual(menu.generatedValue.count, PasswordGeneratorConfig.load(from: defaults).length)
+    }
+
+    func testEditorGeneratorStillShowsAValueAtOnce() {
+        let editor = PasswordGeneratorViewModel(provider: provider, defaults: defaults)
+        XCTAssertFalse(editor.generatedValue.isEmpty)
+    }
+
     func testClipboardLockClearsOnlyOurChange() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

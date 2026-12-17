@@ -48,7 +48,12 @@ final class PasswordGeneratorViewModel: ObservableObject {
 
     // MARK: - Init
 
-    init(provider: RandomnessProvider, defaults: UserDefaults = AppDefaults.store, reloadBeforeGenerate: Bool = false) {
+    /// - Parameter generatesOnInit: false defers the first value to the first `generate()`.
+    ///   The menu-bar generator lives as long as the app but only generates when its button
+    ///   is pressed; generating at launch cost a random draw (and, in passphrase mode, loading
+    ///   the EFF word list) for a value that `generate()` replaces before it is ever copied.
+    init(provider: RandomnessProvider, defaults: UserDefaults = AppDefaults.store, reloadBeforeGenerate: Bool = false,
+         generatesOnInit: Bool = true) {
         self.reloadBeforeGenerate = reloadBeforeGenerate
         self.provider = provider
         self.defaults = defaults
@@ -65,7 +70,7 @@ final class PasswordGeneratorViewModel: ObservableObject {
         self.capitalize = config.capitalize
         self.includeNumber = config.includeNumber
         isInitializing = false
-        generate()
+        if generatesOnInit { generate() }
     }
 
 

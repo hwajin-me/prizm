@@ -62,8 +62,8 @@ final class TOTPSeedParserTests: XCTestCase {
         }
     }
 
-    func test_steamAndHotp_throwUnsupportedScheme() {
-        XCTAssertThrowsError(try TOTPSeedParser.parse("steam://\(secretBase32)")) {
+    func test_hotpAndUnknownSchemes_throwUnsupportedScheme() {
+        XCTAssertThrowsError(try TOTPSeedParser.parse("xyz://\(secretBase32)")) {
             XCTAssertEqual($0 as? TOTPError, .unsupportedScheme)
         }
         XCTAssertThrowsError(try TOTPSeedParser.parse("otpauth://hotp/Acme:me?secret=\(secretBase32)&counter=1")) {

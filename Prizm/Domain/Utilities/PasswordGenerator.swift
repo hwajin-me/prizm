@@ -53,33 +53,21 @@ struct PasswordGenerator {
 
         let pool = sets.flatMap { $0 }
 
-        // Note: `byte % count` introduces slight modulo bias when count doesn't evenly
-        // divide 256 (max ~0.4% for typical pool sizes). Acceptable for password generation;
-        // matches Bitwarden's own approach.
-
         // 1. Pick one random character from each enabled set (guarantee).
         var result: [Character] = []
         for set in sets {
-            let byte = try provider.randomBytes(count: 1)[0]
-            let index = Int(byte) % set.count
-            result.append(set[index])
+            result.append(set[try Self.uniformIndex(below: set.count, provider: provider)])
         }
 
         // 2. Fill remaining slots from the full pool.
         let remaining = length - result.count
-        if remaining > 0 {
-            let bytes = try provider.randomBytes(count: remaining)
-            for byte in bytes {
-                let index = Int(byte) % pool.count
-                result.append(pool[index])
-            }
+        for _ in 0..<max(0, remaining) {
+            result.append(pool[try Self.uniformIndex(below: pool.count, provider: provider)])
         }
 
         // 3. Fisher-Yates shuffle using provider bytes.
-        let shuffleBytes = try provider.randomBytes(count: result.count)
         for i in stride(from: result.count - 1, through: 1, by: -1) {
-            let j = Int(shuffleBytes[i]) % (i + 1)
-            result.swapAt(i, j)
+            result.swapAt(i, try Self.uniformIndex(below: i + 1, provider: provider))
         }
 
         return String(result)
@@ -94,13 +82,9 @@ struct PasswordGenerator {
         let wordList = Self.effWordList
         guard !wordList.isEmpty else { return "" }
 
-        // Select random words. Use 2 bytes per word for better distribution over 7776 words.
-        let wordBytes = try provider.randomBytes(count: wordCount * 2)
         var words: [String] = []
-        for i in 0..<wordCount {
-            let value = (Int(wordBytes[i * 2]) << 8) | Int(wordBytes[i * 2 + 1])
-            let index = value % wordList.count
-            var word = wordList[index]
+        for _ in 0..<wordCount {
+            var word = wordList[try Self.uniformIndex(below: wordList.count, provider: provider)]
             if config.capitalize {
                 word = word.prefix(1).uppercased() + word.dropFirst()
             }
@@ -109,12 +93,46 @@ struct PasswordGenerator {
 
         // Append a random digit to one randomly chosen word if requested.
         if config.includeNumber {
-            let extraBytes = try provider.randomBytes(count: 2)
-            let wordIndex = Int(extraBytes[0]) % words.count
-            let digit = Int(extraBytes[1]) % 10
+            let wordIndex = try Self.uniformIndex(below: words.count, provider: provider)
+            let digit = try Self.uniformIndex(below: 10, provider: provider)
             words[wordIndex] += String(digit)
         }
 
         return words.joined(separator: config.separator)
+    }
+}
+
+// MARK: - Unbiased selection
+
+/// The randomness source kept returning values in the rejected range.
+enum PasswordGeneratorError: Error, Equatable {
+    case randomnessExhausted
+}
+
+extension PasswordGenerator {
+
+    /// Draws attempts before giving up on a source. Each draw is rejected with probability
+    /// below 1/2 (in practice under 0.1% for these bounds), so a healthy CSPRNG never gets here;
+    /// a stuck source fails loudly instead of hanging the generator.
+    private static let maxDraws = 64
+
+    /// Returns a uniformly distributed index in `0..<bound`.
+    ///
+    /// Security goal: every character and word is equally likely. `random % bound` over-weights
+    /// the low values whenever `bound` doesn't divide the source range (e.g. 3,328 of the 7,776
+    /// EFF words would get 9 of 65,536 values instead of 8), which leaks entropy.
+    /// Algorithm: rejection sampling over 16-bit draws — values at or above the largest multiple
+    /// of `bound` are discarded and redrawn, so the remaining range divides evenly.
+    static func uniformIndex(below bound: Int, provider: RandomnessProvider) throws -> Int {
+        precondition(bound > 0 && bound <= 1 << 16, "bound must fit a 16-bit draw")
+        if bound == 1 { return 0 }
+        let range = 1 << 16
+        let limit = range - range % bound
+        for _ in 0..<maxDraws {
+            let bytes = try provider.randomBytes(count: 2)
+            let value = Int(bytes[0]) << 8 | Int(bytes[1])
+            if value < limit { return value % bound }
+        }
+        throw PasswordGeneratorError.randomnessExhausted
     }
 }

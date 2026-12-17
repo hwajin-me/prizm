@@ -287,6 +287,8 @@ enum ControlMetrics {
     static var largeTypeCell: CGFloat { InterfaceAppearance.points(44) }
     /// One- or two-character inputs (password separator).
     static var shortFieldWidth: CGFloat { InterfaceAppearance.points(60) }
+    /// Count fields (e.g. a Send's access limit): wide enough for "1,000,000" at body size.
+    static var countFieldWidth: CGFloat { InterfaceAppearance.points(96) }
     /// Monogram tile corner radius, proportional to the 26 pt list icon.
     static var monogramCornerRadius: CGFloat { InterfaceAppearance.points(6) }
 }

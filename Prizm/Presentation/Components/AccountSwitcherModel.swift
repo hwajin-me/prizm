@@ -72,6 +72,12 @@ struct AccountAvatar: View {
 
 /// Spoken description of an account, shared by the footer, unlock screen and Settings.
 extension AccountSummary {
+    /// "name@example.com on vault.example.com": the email alone does not identify an account,
+    /// since one email can be signed in on two servers.
+    var emailAndServer: String { "\(email) on \(serverHost)" }
+    var switchActionLabel: String { "Switch to \(emailAndServer)" }
+    var signOutActionLabel: String { "Sign out of \(emailAndServer)" }
+
     var accessibilityDescription: String {
         name.map { "\($0), \(email), \(serverHost)" } ?? "\(email), \(serverHost)"
     }

@@ -22,6 +22,30 @@ final class CredentialExchangeViewModelTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testHubNoticeNamesWhatActuallyBlocksTransfers() async {
+        let vault = MockVaultRepository()
+        let model = CredentialExchangeViewModel(vault: vault, importer: PreviewFixture(entries: []),
+            exporter: ExportFailureFixture(), create: CreateVaultItemUseCaseImpl(repository: vault),
+            destination: { CredentialExchangeDestination(server: "vault.example", account: "user@example.com", scope: "scope") })
+        // Not known yet: say nothing rather than guess.
+        XCTAssertNil(model.accessNotice)
+        // Unlocked but offline: the notice must not ask to unlock.
+        vault.offlineReadOnly = true
+        await model.refreshAccess()
+        XCTAssertEqual(model.accessNotice, "This vault is offline and read-only. Connect and sync to import or send credentials.")
+        vault.offlineReadOnly = false
+        await model.refreshAccess()
+        XCTAssertNil(model.accessNotice)
+        model.locked()
+        XCTAssertEqual(model.accessNotice, "Unlock your vault to import or send credentials.")
+
+        let signedOut = CredentialExchangeViewModel(vault: vault, importer: PreviewFixture(entries: []),
+            exporter: ExportFailureFixture(), create: CreateVaultItemUseCaseImpl(repository: vault))
+        vault.offlineReadOnly = true
+        await signedOut.refreshAccess()
+        XCTAssertEqual(signedOut.accessNotice, "Sign in to an account to import or send credentials.")
+    }
+
     func testReviewExcludesDuplicatesAndCreatesOnlySelectedDestination() async {
         let vault = MockVaultRepository()
         let first = draft("First")

@@ -165,6 +165,8 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
     nonisolated(unsafe) var lastFileSendRequest: RawSend?
     nonisolated(unsafe) var fileSendUploadType = 0
     nonisolated(unsafe) var uploadSendFileShouldThrow: Error?
+    /// Runs after a file Send was created, before the upload (e.g. to switch accounts there).
+    nonisolated(unsafe) var afterCreateFileSend: (@Sendable () async -> Void)?
     nonisolated(unsafe) var lastUploadedSendBlob: Data?
     nonisolated(unsafe) var lastUploadedSendFileName: String?
     nonisolated(unsafe) var sendDownloadRequests: [(accessId: String, fileId: String, passwordHash: String?)] = []
@@ -209,6 +211,7 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         stored.file?.id = "file-id"
         stored.file?.size = send.fileLength.map(String.init)
         sends.append(stored)
+        await afterCreateFileSend?()
         return SendFileUploadResponse(url: "https://blob.example/upload", fileUploadType: fileSendUploadType,
                                       sendResponse: stored)
     }
@@ -523,10 +526,14 @@ actor MockPrizmAPIClient: PrizmAPIClientProtocol {
         _modify { yield &locked_lastAttachmentMetadataRequest.value }
     }
 
+    /// Runs after attachment metadata was registered, before the blob upload (e.g. to switch accounts).
+    nonisolated(unsafe) var afterCreateAttachmentMetadata: (@Sendable () async -> Void)?
+
     func createAttachmentMetadata(cipherId: String, body: AttachmentMetadataRequest) async throws -> AttachmentMetadataResponse {
         createAttachmentMetadataCallCount += 1
         lastAttachmentMetadataRequest = body
         if let err = createAttachmentMetadataShouldThrow { throw err }
+        await afterCreateAttachmentMetadata?()
         return createAttachmentMetadataResponse ?? AttachmentMetadataResponse(
             attachmentId: "att-123",
             url: "https://cdn.example.com/upload-signed",

@@ -23,7 +23,6 @@ struct SidebarView: View {
     var onCreateFolder: ((String) -> Void)?
     var onRenameFolder: ((String, String) -> Void)?  // (id, newName)
     var onDeleteFolder: ((Folder) -> Void)?
-    var onDropItems: (([String], String) -> Void)?   // (itemIds, folderId)
     /// Incremented by File > New Folder (⇧⌘N); starts the inline name field.
     var newFolderRequest: Int = 0
 
@@ -206,7 +205,7 @@ struct SidebarView: View {
                     renameText: $renameText,
                     isRenameFocused: $isRenameFocused,
                     onDeleteFolder: { onDeleteFolder?($0) },
-                    onDropItems: { ids, fid in onDropItems?(ids, fid) },
+                    onDropItems: { ids, fid in sendViewModel.dropItems(ids, onFolder: fid) },
                     onRenameFolder: { id, name in onRenameFolder?(id, name) }
                 )
             }
@@ -317,7 +316,8 @@ private struct FolderTreeRow: View {
     @Binding var renameText: String
     @FocusState.Binding var isRenameFocused: Bool
     var onDeleteFolder: (Folder) -> Void
-    var onDropItems: ([String], String) -> Void
+    /// Drag payloads and the folder ID; false refuses the drop (see `VaultBrowserViewModel.dropItems`).
+    var onDropItems: ([String], String) -> Bool
     var onRenameFolder: ((String, String) -> Void)?
 
     var body: some View {
@@ -404,7 +404,7 @@ private struct FolderRowLabel: View {
     let count: Int
     var onRename: () -> Void
     var onDelete: () -> Void
-    var onDrop: ([String]) -> Void
+    var onDrop: ([String]) -> Bool
 
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isDropTargeted = false
@@ -420,9 +420,9 @@ private struct FolderRowLabel: View {
                 Button("Delete Folder", role: .destructive) { onDelete() }.vaultMutationControl()
             }
             .dropDestination(for: String.self) { itemIds, _ in
+                // Only known, writable items are accepted; anything else is refused, not "moved".
                 guard !itemIds.isEmpty else { return false }
-                onDrop(itemIds)
-                return true
+                return onDrop(itemIds)
             } isTargeted: { targeted in
                 isDropTargeted = targeted
             }

@@ -612,27 +612,40 @@ actor SyncRepositoryImpl: SyncRepository {
     /// Digest of everything the server sent for each cipher: ciphertext, key, revision,
     /// folder, collections, attachments and permissions. `RawCipher`'s encoder leaves out
     /// the response-only fields (`edit`, `viewPassword`, `permissions`, ...), so they are
-    /// hashed separately. A duplicated ID gets no digest (never reused).
+    /// hashed separately. A duplicated ID gets no digest (never reused), nor does a cipher
+    /// that fails to encode.
+    ///
+    /// Every cipher is hashed on every sync, changed or not: an equal revision date cannot
+    /// skip it, because a collection or permission change (`edit`, `viewPassword`) arrives
+    /// on an otherwise untouched cipher, and SyncReuseTests holds a folder change
+    /// to the same rule. `CanonicalDigest` keeps that full comparison cheap.
     static func digests(of ciphers: [RawCipher]) -> [String: Data] {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        var digest = CanonicalDigest()
         var result: [String: Data] = [:]
+        result.reserveCapacity(ciphers.count)
         var duplicates: Set<String> = []
         for cipher in ciphers {
             let responseOnly = cipher.unknown.filter { RawCipher.responseOnlyKeys.contains($0.key) }
-            guard let encoded = try? encoder.encode(cipher),
-                  let extra = try? encoder.encode(responseOnly) else { duplicates.insert(cipher.id); continue }
-            var hash = SHA256()
-            hash.update(data: encoded)
-            hash.update(data: Data([0]))
-            hash.update(data: extra)
-            if result.updateValue(Data(hash.finalize()), forKey: cipher.id) != nil {
+            do {
+                try digest.append(cipher)
+                try digest.append(responseOnly)
+            } catch {
+                // Without a digest the cipher is simply decrypted again; the type alone is
+                // logged because the error may describe cipher contents.
+                digest.reset()
+                digestLogger.error("Cipher fingerprint failed; decrypting it again: \(String(describing: type(of: error)), privacy: .public)")
+                duplicates.insert(cipher.id)
+                continue
+            }
+            if result.updateValue(digest.finalize(), forKey: cipher.id) != nil {
                 duplicates.insert(cipher.id)
             }
         }
         for id in duplicates { result[id] = nil }
         return result
     }
+
+    nonisolated private static let digestLogger = Logger(subsystem: "com.prizm", category: "SyncRepository")
 
     private func makeReuseBase(accountID: String?, cryptoGeneration: UInt64, vaultGeneration: UInt64,
                                keyGeneration: UInt64) async -> ReuseBase? {
@@ -696,4 +709,252 @@ actor SyncRepositoryImpl: SyncRepository {
 nonisolated struct OrganizationKeyChange: Sendable, Equatable, Identifiable {
     let id: String
     let name: String
+}
+
+// MARK: - Canonical digest
+
+/// SHA-256 over a canonical, type-tagged binary form of `Encodable` values: the cipher
+/// fingerprint behind decryption reuse.
+///
+/// Why not `JSONEncoder` with `.sortedKeys`: on every sync it built a JSON tree per cipher,
+/// escaped every ciphertext string and sorted keys with Foundation's string comparison, even
+/// when nothing had changed. This walks the same `Encodable` conformance (so a field added to
+/// `RawCipher` is covered without touching this code) but only copies bytes.
+///
+/// Canonical form: every value starts with a tag byte; strings carry their UTF-8 length,
+/// containers their element count, so concatenated values cannot be confused ("ab" vs "a","b").
+/// Object keys are written in sorted order, because `[String: JSONValue]` (unknown fields)
+/// iterates in an order that differs between equal dictionaries. Doubles are hashed by bit
+/// pattern, so values JSON would print the same (0.0 and -0.0) may differ: that only costs a
+/// decryption, never a stale reuse.
+///
+/// The digest is compared within one process only (`DecryptionMemo` is never persisted), so
+/// it need not be stable across app versions; SHA-256 keeps a server from making two
+/// different ciphers collide, which `Hasher` (64-bit, seeded per launch) would not.
+nonisolated struct CanonicalDigest {
+    private var bytes: [UInt8] = []
+
+    init() { bytes.reserveCapacity(2048) }
+
+    /// Appends one complete value. Values are self-delimiting, so appending several hashes
+    /// their sequence unambiguously.
+    mutating func append<T: Encodable>(_ value: T) throws {
+        let node = CanonicalNode()
+        try value.encode(to: CanonicalEncoder(node: node))
+        node.write(into: &bytes)
+    }
+
+    /// The digest of everything appended; empties the buffer (keeping its capacity) for reuse.
+    mutating func finalize() -> Data {
+        defer { bytes.removeAll(keepingCapacity: true) }
+        return Data(SHA256.hash(data: bytes))
+    }
+
+    /// Drops what was appended, e.g. the first half of a value pair whose second half failed.
+    mutating func reset() { bytes.removeAll(keepingCapacity: true) }
+}
+
+/// One encoded value. Scalars are stored inline in their container; only nested containers
+/// and values encoded through a generic `encode<T>` get a node of their own.
+private nonisolated final class CanonicalNode {
+    enum Scalar {
+        case null, bool(Bool), int(Int64), uint(UInt64), double(Double), string(String)
+        case node(CanonicalNode)
+    }
+    enum Kind { case empty, single(Scalar), array, object }
+
+    var kind: Kind = .empty
+    var items: [Scalar] = []
+    var fields: [String: Scalar] = [:]
+
+    private enum Tag {
+        static let empty: UInt8 = 0, null: UInt8 = 1, falseValue: UInt8 = 2, trueValue: UInt8 = 3
+        static let int: UInt8 = 4, uint: UInt8 = 5, double: UInt8 = 6, string: UInt8 = 7
+        static let array: UInt8 = 8, object: UInt8 = 9
+    }
+
+    /// A second keyed container on the same encoder (as `RawCipher` opens for its unknown
+    /// fields) adds to the same object, like `JSONEncoder`.
+    func becomeObject() { if case .object = kind { return }; kind = .object; fields = [:] }
+    func becomeArray() { if case .array = kind { return }; kind = .array; items = [] }
+
+    /// Encodes `value` and returns it as a scalar when it was one (a `String` reached through
+    /// a generic call), so no node stays behind for it.
+    static func scalar<T: Encodable>(_ value: T) throws -> Scalar {
+        let child = CanonicalNode()
+        try value.encode(to: CanonicalEncoder(node: child))
+        if case .single(let scalar) = child.kind { return scalar }
+        return .node(child)
+    }
+
+    func write(into out: inout [UInt8]) {
+        switch kind {
+        case .empty:
+            out.append(Tag.empty)
+        case .single(let scalar):
+            Self.write(scalar, into: &out)
+        case .array:
+            out.append(Tag.array)
+            Self.write(UInt64(items.count), into: &out)
+            for item in items { Self.write(item, into: &out) }
+        case .object:
+            out.append(Tag.object)
+            Self.write(UInt64(fields.count), into: &out)
+            for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+                Self.write(key, into: &out)
+                Self.write(value, into: &out)
+            }
+        }
+    }
+
+    private static func write(_ scalar: Scalar, into out: inout [UInt8]) {
+        switch scalar {
+        case .null: out.append(Tag.null)
+        case .bool(let value): out.append(value ? Tag.trueValue : Tag.falseValue)
+        case .int(let value): out.append(Tag.int); write(UInt64(bitPattern: value), into: &out)
+        case .uint(let value): out.append(Tag.uint); write(value, into: &out)
+        case .double(let value): out.append(Tag.double); write(value.bitPattern, into: &out)
+        case .string(let value): out.append(Tag.string); write(value, into: &out)
+        case .node(let node): node.write(into: &out)
+        }
+    }
+
+    private static func write(_ string: String, into out: inout [UInt8]) {
+        write(UInt64(string.utf8.count), into: &out)
+        out.append(contentsOf: string.utf8)
+    }
+
+    private static func write(_ value: UInt64, into out: inout [UInt8]) {
+        withUnsafeBytes(of: value.littleEndian) { out.append(contentsOf: $0) }
+    }
+}
+
+/// `codingPath` stays empty: it only labels errors, and tracking it would allocate a path per
+/// field for a digest that never reports one.
+private nonisolated struct CanonicalEncoder: Encoder {
+    let node: CanonicalNode
+    var codingPath: [any CodingKey] { [] }
+    var userInfo: [CodingUserInfoKey: Any] { [:] }
+
+    func container<Key: CodingKey>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key> {
+        node.becomeObject()
+        return KeyedEncodingContainer(CanonicalKeyedContainer<Key>(node: node))
+    }
+
+    func unkeyedContainer() -> any UnkeyedEncodingContainer {
+        node.becomeArray()
+        return CanonicalUnkeyedContainer(node: node)
+    }
+
+    func singleValueContainer() -> any SingleValueEncodingContainer {
+        CanonicalSingleContainer(node: node)
+    }
+}
+
+private nonisolated struct CanonicalKeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtocol {
+    let node: CanonicalNode
+    var codingPath: [any CodingKey] { [] }
+
+    private func set(_ scalar: CanonicalNode.Scalar, _ key: Key) { node.fields[key.stringValue] = scalar }
+
+    mutating func encodeNil(forKey key: Key) throws { set(.null, key) }
+    mutating func encode(_ value: Bool, forKey key: Key) throws { set(.bool(value), key) }
+    mutating func encode(_ value: String, forKey key: Key) throws { set(.string(value), key) }
+    mutating func encode(_ value: Double, forKey key: Key) throws { set(.double(value), key) }
+    mutating func encode(_ value: Float, forKey key: Key) throws { set(.double(Double(value)), key) }
+    mutating func encode(_ value: Int, forKey key: Key) throws { set(.int(Int64(value)), key) }
+    mutating func encode(_ value: Int8, forKey key: Key) throws { set(.int(Int64(value)), key) }
+    mutating func encode(_ value: Int16, forKey key: Key) throws { set(.int(Int64(value)), key) }
+    mutating func encode(_ value: Int32, forKey key: Key) throws { set(.int(Int64(value)), key) }
+    mutating func encode(_ value: Int64, forKey key: Key) throws { set(.int(value), key) }
+    mutating func encode(_ value: UInt, forKey key: Key) throws { set(.uint(UInt64(value)), key) }
+    mutating func encode(_ value: UInt8, forKey key: Key) throws { set(.uint(UInt64(value)), key) }
+    mutating func encode(_ value: UInt16, forKey key: Key) throws { set(.uint(UInt64(value)), key) }
+    mutating func encode(_ value: UInt32, forKey key: Key) throws { set(.uint(UInt64(value)), key) }
+    mutating func encode(_ value: UInt64, forKey key: Key) throws { set(.uint(value), key) }
+    mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws { set(try CanonicalNode.scalar(value), key) }
+
+    mutating func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type,
+                                                        forKey key: Key) -> KeyedEncodingContainer<NestedKey> {
+        CanonicalEncoder(node: child(key)).container(keyedBy: keyType)
+    }
+
+    mutating func nestedUnkeyedContainer(forKey key: Key) -> any UnkeyedEncodingContainer {
+        CanonicalEncoder(node: child(key)).unkeyedContainer()
+    }
+
+    mutating func superEncoder() -> any Encoder { CanonicalEncoder(node: child(name: "super")) }
+    mutating func superEncoder(forKey key: Key) -> any Encoder { CanonicalEncoder(node: child(key)) }
+
+    private func child(_ key: Key) -> CanonicalNode { child(name: key.stringValue) }
+    private func child(name: String) -> CanonicalNode {
+        let child = CanonicalNode()
+        node.fields[name] = .node(child)
+        return child
+    }
+}
+
+private nonisolated struct CanonicalUnkeyedContainer: UnkeyedEncodingContainer {
+    let node: CanonicalNode
+    var codingPath: [any CodingKey] { [] }
+    var count: Int { node.items.count }
+
+    private func add(_ scalar: CanonicalNode.Scalar) { node.items.append(scalar) }
+
+    mutating func encodeNil() throws { add(.null) }
+    mutating func encode(_ value: Bool) throws { add(.bool(value)) }
+    mutating func encode(_ value: String) throws { add(.string(value)) }
+    mutating func encode(_ value: Double) throws { add(.double(value)) }
+    mutating func encode(_ value: Float) throws { add(.double(Double(value))) }
+    mutating func encode(_ value: Int) throws { add(.int(Int64(value))) }
+    mutating func encode(_ value: Int8) throws { add(.int(Int64(value))) }
+    mutating func encode(_ value: Int16) throws { add(.int(Int64(value))) }
+    mutating func encode(_ value: Int32) throws { add(.int(Int64(value))) }
+    mutating func encode(_ value: Int64) throws { add(.int(value)) }
+    mutating func encode(_ value: UInt) throws { add(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt8) throws { add(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt16) throws { add(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt32) throws { add(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt64) throws { add(.uint(value)) }
+    mutating func encode<T: Encodable>(_ value: T) throws { add(try CanonicalNode.scalar(value)) }
+
+    mutating func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type) -> KeyedEncodingContainer<NestedKey> {
+        CanonicalEncoder(node: child()).container(keyedBy: keyType)
+    }
+
+    mutating func nestedUnkeyedContainer() -> any UnkeyedEncodingContainer {
+        CanonicalEncoder(node: child()).unkeyedContainer()
+    }
+
+    mutating func superEncoder() -> any Encoder { CanonicalEncoder(node: child()) }
+
+    private func child() -> CanonicalNode {
+        let child = CanonicalNode()
+        node.items.append(.node(child))
+        return child
+    }
+}
+
+private nonisolated struct CanonicalSingleContainer: SingleValueEncodingContainer {
+    let node: CanonicalNode
+    var codingPath: [any CodingKey] { [] }
+
+    private func set(_ scalar: CanonicalNode.Scalar) { node.kind = .single(scalar) }
+
+    mutating func encodeNil() throws { set(.null) }
+    mutating func encode(_ value: Bool) throws { set(.bool(value)) }
+    mutating func encode(_ value: String) throws { set(.string(value)) }
+    mutating func encode(_ value: Double) throws { set(.double(value)) }
+    mutating func encode(_ value: Float) throws { set(.double(Double(value))) }
+    mutating func encode(_ value: Int) throws { set(.int(Int64(value))) }
+    mutating func encode(_ value: Int8) throws { set(.int(Int64(value))) }
+    mutating func encode(_ value: Int16) throws { set(.int(Int64(value))) }
+    mutating func encode(_ value: Int32) throws { set(.int(Int64(value))) }
+    mutating func encode(_ value: Int64) throws { set(.int(value)) }
+    mutating func encode(_ value: UInt) throws { set(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt8) throws { set(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt16) throws { set(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt32) throws { set(.uint(UInt64(value))) }
+    mutating func encode(_ value: UInt64) throws { set(.uint(value)) }
+    mutating func encode<T: Encodable>(_ value: T) throws { set(try CanonicalNode.scalar(value)) }
 }

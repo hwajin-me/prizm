@@ -61,8 +61,8 @@ struct CredentialExchangeHubView: View {
         }
         .formStyle(.grouped)
         .overlay(alignment: .bottom) {
-            if viewModel.readOnly {
-                InlineNotice(message: "Unlock a writable, online vault to import or send credentials.")
+            if viewModel.readOnly, let notice = viewModel.accessNotice {
+                InlineNotice(message: notice)
             }
         }
     }

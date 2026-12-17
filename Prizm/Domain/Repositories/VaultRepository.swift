@@ -134,6 +134,9 @@ nonisolated enum VaultError: Error, LocalizedError {
     case readOnlyItem
     /// A chosen destination collection is read-only for this user.
     case readOnlyCollection
+    /// Permanent deletion of an item that is not (or no longer) in Trash, for example one
+    /// restored by a sync while a batch was running. Only trashed items are ever deleted for good.
+    case notInTrash
 
     var errorDescription: String? {
         switch self {
@@ -151,6 +154,8 @@ nonisolated enum VaultError: Error, LocalizedError {
             return "You can view this item but not change it. Its collections are read-only for you."
         case .readOnlyCollection:
             return "You can't add items to a read-only collection. Choose a collection you can edit."
+        case .notInTrash:
+            return "This item is no longer in Trash, so it was not deleted."
         }
     }
 }

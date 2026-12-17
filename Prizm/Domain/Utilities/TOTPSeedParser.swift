@@ -5,7 +5,10 @@ import Foundation
 /// Accepted forms (FR-008):
 /// - a plain base32 secret (RFC 4648 §6), case-insensitive, spaces and `=` padding ignored;
 /// - an `otpauth://totp/...` link with optional `secret`, `algorithm`, `digits`, `period`
-///   query parameters (Google Authenticator "Key URI Format").
+///   query parameters (Google Authenticator "Key URI Format");
+/// - a Steam Guard seed: Bitwarden's `steam://<base32 secret>`, or an `otpauth://totp` link
+///   with `encoder=steam` or issuer `Steam`. Steam Guard is RFC 6238 with HMAC-SHA1 and a
+///   30 s period, shown as 5 characters (`TOTPCodeEncoding.steam`).
 ///
 /// Anything else is rejected rather than coerced to defaults: silently showing a wrong code
 /// would be worse than showing "unavailable" in a password manager.
@@ -21,7 +24,10 @@ nonisolated enum TOTPSeedParser {
         if trimmed.lowercased().hasPrefix("otpauth://") {
             return try parseKeyURI(trimmed)
         }
-        // Any other scheme (e.g. Bitwarden's `steam://`) is not RFC 6238.
+        if trimmed.lowercased().hasPrefix(steamScheme) {
+            return steamConfiguration(secret: try decodeBase32(String(trimmed.dropFirst(steamScheme.count))))
+        }
+        // Any other scheme is not a TOTP seed we can read.
         if trimmed.contains("://") { throw TOTPError.unsupportedScheme }
 
         return TOTPConfiguration(
@@ -37,6 +43,14 @@ nonisolated enum TOTPSeedParser {
     private static let defaultDigits = 6
     private static let defaultPeriod = 30
     private static let allowedDigits = 6...8
+    private static let steamScheme = "steam://"
+
+    /// Steam Guard fixes everything but the secret; parameters that say otherwise in a
+    /// Steam link are ignored rather than producing a code Steam would not accept.
+    private static func steamConfiguration(secret: Data, period: Int = defaultPeriod) -> TOTPConfiguration {
+        TOTPConfiguration(secret: secret, algorithm: .sha1, digits: TOTPCodeEncoding.steamDigits,
+                          period: period, encoding: .steam)
+    }
 
     // MARK: - otpauth:// links
 
@@ -51,6 +65,12 @@ nonisolated enum TOTPSeedParser {
 
         guard let rawSecret = value("secret") else { throw TOTPError.invalidSecret }
         let secret = try decodeBase32(rawSecret)
+
+        // Steam Guard links (e.g. from Steam Desktop Authenticator exports) mark themselves
+        // with `encoder=steam` or the Steam issuer.
+        if value("encoder")?.lowercased() == "steam" || value("issuer")?.lowercased() == "steam" {
+            return steamConfiguration(secret: secret)
+        }
 
         let algorithm: TOTPHashAlgorithm
         switch value("algorithm")?.uppercased() {

@@ -117,7 +117,7 @@ struct UnlockView: View {
             Menu {
                 ForEach(accounts.others) { other in
                     Button("\(other.displayName) — \(other.serverHost)") { accounts.onSwitch(other.id) }
-                        .accessibilityLabel("Switch to \(other.accessibilityDescription)")
+                        .accessibilityLabel(other.switchActionLabel)
                 }
                 if !accounts.others.isEmpty { Divider() }
                 Button("Add Account…", systemImage: "person.badge.plus") { accounts.onAdd() }
@@ -126,6 +126,7 @@ struct UnlockView: View {
                     Button("Sign Out of \(active.email)…", systemImage: "rectangle.portrait.and.arrow.right") {
                         confirmingSignOut = active
                     }
+                    .accessibilityLabel(active.signOutActionLabel)
                 }
             } label: {
                 HStack(spacing: Spacing.authHeaderGap) {

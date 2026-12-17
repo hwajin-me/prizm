@@ -71,7 +71,8 @@ private nonisolated final class HistoryEpoch: @unchecked Sendable {
 ///   written before any item file, and a file that cannot be read back is deleted, so a crash
 ///   never leaves history that is partly readable under two keys. Version 1 (`history.json`,
 ///   the whole history in one file) is migrated on first open and then removed.
-/// - Decrypted history lives in memory only while unlocked; `lock()` drops it.
+/// - Decrypted history lives in memory only while unlocked, and only for the `Limits.cachedItems`
+///   most recently used items; `lock()` drops it.
 /// - Intentionally NOT done: the history is never uploaded, and no value, item name or field
 ///   name is ever logged. A failure to record is logged and dropped; it never fails a save.
 actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
@@ -88,6 +89,10 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         static let itemFileExtension = "history"
         /// Version 1: the whole history in one file.
         static let legacyFileName = "history.json"
+        /// Decrypted item histories kept in memory (`loaded`).
+        static let cachedItems = 32
+        /// Pending recordings that are logged as a backlog (once per crossing).
+        static let backlogWarning = 256
     }
 
     /// Version 1 payload, read only for migration.
@@ -121,6 +126,14 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         case barrier(CheckedContinuation<Void, Never>)
     }
 
+    /// Metadata of one stored change, kept for every item while open: enough to apply the age,
+    /// per-item and total-size limits without holding any old value in memory.
+    private nonisolated struct ChangeStub {
+        let id: UUID
+        let date: Date
+        let size: Int
+    }
+
     private nonisolated struct Opened {
         let epoch: UInt64
         let accountID: String
@@ -128,7 +141,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         let fileKey: Data
         let wrappedKey: String
         let nameKey: Data
-        var changes: [String: [ItemFieldChange]]
+        /// Every item with history, without values. Decrypted changes live only in `loaded`.
+        var index: [String: [ChangeStub]]
     }
 
     private let logger = Logger(subsystem: "com.prizm", category: "ItemHistory")
@@ -140,10 +154,14 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
     nonisolated let recordingEnabled: @Sendable () -> Bool
 
     private var opened: Opened?
+    /// Decrypted histories of recently viewed or changed items. Memory no longer grows with the
+    /// whole vault's history: other items are decrypted from disk on demand. Emptied whenever
+    /// `opened` ends (lock, sign-out, account switch, wipe).
+    private var loaded = RecentlyUsedCache<[ItemFieldChange]>(capacity: Limits.cachedItems)
     /// Bumped by `invalidate()`, `lock()` and `clearAll()`; work from before is abandoned.
     private nonisolated let epoch = HistoryEpoch()
     /// Single consumer, so recordings are applied in the order they were enqueued.
-    private nonisolated let jobs: AsyncStream<Job>.Continuation
+    private nonisolated let jobs: HistoryJobQueue<Job>
 
     init(crypto: any PrizmCryptoService,
          location: any EncryptedVaultCacheLocation = ItemHistoryLocation(),
@@ -155,11 +173,15 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         self.accountID = accountID
         self.recordingEnabled = recordingEnabled
         self.now = now
-        let (stream, continuation) = AsyncStream<Job>.makeStream()
-        self.jobs = continuation
+        let jobs = HistoryJobQueue<Job>(warnAfter: Limits.backlogWarning)
+        self.jobs = jobs
         Task { [weak self] in
-            for await job in stream {
-                guard let self else { return }
+            while let job = await jobs.next() {
+                guard let self else {
+                    // A flush waiting on a released repository must not hang.
+                    if case .barrier(let continuation) = job { continuation.resume() }
+                    continue
+                }
                 await self.run(job)
             }
         }
@@ -167,17 +189,20 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     deinit { jobs.finish() }
 
+    /// IDs of the decrypted histories held in memory, least recently used first. For tests.
+    var loadedItemIDs: [String] { loaded.keys }
+
     // MARK: - ItemHistoryRepository
 
     func changes(for itemID: String) async throws -> [ItemFieldChange] {
         guard try await open() else { throw ItemHistoryError.locked }
-        return (opened?.changes[itemID] ?? []).sorted { $0.date > $1.date }
+        return try history(for: itemID).sorted { $0.date > $1.date }
     }
 
     func clear(itemID: String) async throws {
         guard try await open() else { throw ItemHistoryError.locked }
-        guard opened?.changes.removeValue(forKey: itemID) != nil else { return }
-        try persist([itemID])
+        guard opened?.index[itemID] != nil else { return }
+        try persist([itemID: []])
     }
 
     /// Deletes one account's history (its sign-out); other accounts keep theirs.
@@ -187,7 +212,7 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         if isCurrent {
             // Abandon queued work so nothing is written back into the deleted directory.
             epoch.bump()
-            opened = nil
+            close()
         }
         let directory = try location.directory
             .appendingPathComponent(Self.directoryName(for: accountID), isDirectory: true)
@@ -198,7 +223,7 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     func clearAll() async throws {
         epoch.bump()
-        opened = nil
+        close()
         let directory = try location.directory
         if FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
@@ -210,7 +235,7 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
     /// Drops the decrypted history. Called when the vault locks.
     func lock() {
         epoch.bump()
-        opened = nil
+        close()
     }
 
     /// Synchronous part of a lock: tickets taken before this call are refused from now on.
@@ -219,16 +244,17 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
     /// A ticket for revision pairs made now.
     nonisolated func ticket() -> ItemHistoryTicket { epoch.ticket }
 
-    /// Queues a recording without waiting. Applied strictly in call order.
+    /// Queues a recording without waiting. Applied strictly in call order and never merged or
+    /// dropped: merging A→B with B→C would lose B, a value the history must keep.
     nonisolated func enqueue(_ pairs: [ItemRevisionPair], source: ItemFieldChange.Source, collections: [OrgCollection],
                              removedItemIDs: [String] = [], ticket: ItemHistoryTicket) {
-        jobs.yield(.record(ticket, pairs, source, collections, removedItemIDs))
+        jobs.push(.record(ticket, pairs, source, collections, removedItemIDs))
     }
 
     /// Returns once everything enqueued before this call has been applied.
     func flush() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            jobs.yield(.barrier(continuation))
+            if !jobs.push(.barrier(continuation)) { continuation.resume() }
         }
     }
 
@@ -273,22 +299,21 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         }
         guard !additions.isEmpty || !removedItemIDs.isEmpty else { return }
         do {
-            guard try await open(), ticket.epoch == epoch.current, var state = opened, state.epoch == ticket.epoch,
+            guard try await open(), ticket.epoch == epoch.current, let state = opened, state.epoch == ticket.epoch,
                   ticket.account == nil || ticket.account == state.accountID else {
                 logger.info("Item history not recorded: vault locked or session changed")
                 return
             }
-            var touched = Set<String>()
-            for id in removedItemIDs where state.changes.removeValue(forKey: id) != nil {
-                touched.insert(id)
+            var updates: [String: [ItemFieldChange]] = [:]
+            for id in removedItemIDs where state.index[id] != nil {
+                updates[id] = []
             }
             for (id, list) in additions {
-                state.changes[id, default: []].append(contentsOf: list)
-                touched.insert(id)
+                // The item's earlier changes are read now, on demand, and stay in the cache.
+                updates[id] = try history(for: id) + list
             }
-            guard !touched.isEmpty else { return }
-            opened = state
-            try persist(touched)
+            guard !updates.isEmpty else { return }
+            try persist(updates)
         } catch {
             logger.error("Item history not recorded: \(String(describing: type(of: error)), privacy: .public)")
         }
@@ -296,7 +321,17 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     // MARK: - Storage
 
+    /// Ends the open history and forgets every decrypted change.
+    private func close() {
+        opened = nil
+        loaded.removeAll()
+    }
+
     /// Opens (or creates) the current account's history. False while locked or signed out.
+    ///
+    /// Opening reads each item file once, one at a time, to apply the age and per-item limits
+    /// and to build `Opened.index`; the decrypted values are released right after, so only
+    /// items that are viewed or changed stay decrypted (`loaded`).
     private func open() async throws -> Bool {
         let started = epoch.current
         guard await crypto.isUnlocked, let account = try await accountID() else { return false }
@@ -307,6 +342,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         // Every await above may have raced a lock or another open.
         guard started == epoch.current, await crypto.sessionGeneration == generation else { return false }
         if let opened, opened.epoch == started, opened.accountID == account, opened.cryptoGeneration == generation { return true }
+        // A history of another account, session or key generation must not leave plaintext behind.
+        close()
 
         let root = try location.directory
         let directory = root.appendingPathComponent(Self.directoryName(for: account), isDirectory: true)
@@ -354,11 +391,8 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
             }
         }
 
-        var changes: [String: [ItemFieldChange]] = [:]
         let writesKeyFile = keyInfo == nil
-        if let keyInfo {
-            changes = readItemFiles(in: itemsURL, account: account, fileKey: keyInfo.fileKey, nameKey: keyInfo.nameKey)
-        } else {
+        if keyInfo == nil {
             // Item files are only readable with the key file that named them.
             if fileManager.fileExists(atPath: itemsURL.path) { try fileManager.removeItem(at: itemsURL) }
             let fileKey = try legacyKey?.fileKey ?? crypto.generateAttachmentKey()
@@ -367,64 +401,84 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
             keyInfo = (fileKey, wrappedKey, nameKey)
         }
         guard let key = keyInfo else { return false }
-        // Merge, not replace: a migration interrupted by a crash runs again over files it wrote.
-        for (id, list) in legacy {
-            let known = Set((changes[id] ?? []).map(\.id))
-            changes[id, default: []].append(contentsOf: list.filter { !known.contains($0.id) })
-        }
 
-        let candidate = Opened(epoch: started, accountID: account, cryptoGeneration: generation, fileKey: key.fileKey,
-                               wrappedKey: key.wrappedKey, nameKey: key.nameKey, changes: changes)
+        var candidate = Opened(epoch: started, accountID: account, cryptoGeneration: generation, fileKey: key.fileKey,
+                               wrappedKey: key.wrappedKey, nameKey: key.nameKey, index: [:])
         // The key file names every item file; only once it is on disk may the history be used,
         // otherwise item files written now could never be read again. On failure `opened`
         // stays nil and the next call retries from the start.
-        if writesKeyFile { try writeKeyFile(for: candidate) }
+        if writesKeyFile {
+            try writeKeyFile(for: candidate)
+        } else {
+            candidate.index = try indexItemFiles(in: itemsURL, state: candidate)
+        }
         opened = candidate
         epoch.bind(account, epoch: started)
-        let pruned = pruneAll()
-        try persist(pruned.union(legacy.keys))
+        // Merge, not replace: a migration interrupted by a crash runs again over files it wrote.
+        var migrated: [String: [ItemFieldChange]] = [:]
+        for (id, list) in legacy {
+            let existing = try history(for: id)
+            let known = Set(existing.map(\.id))
+            migrated[id] = existing + list.filter { !known.contains($0.id) }
+        }
+        // Also applies the total-size limit to what was read.
+        try persist(migrated)
         if fileManager.fileExists(atPath: legacyURL.path) { try fileManager.removeItem(at: legacyURL) }
         return true
     }
 
-    /// Reads every item file; files that cannot be decrypted or do not belong here are deleted.
-    private func readItemFiles(in itemsURL: URL, account: String, fileKey: Data,
-                               nameKey: Data) -> [String: [ItemFieldChange]] {
+    /// Reads every item file once, one at a time: applies the age and per-item limits (rewriting
+    /// files that shrank) and returns the metadata index. Files that cannot be decrypted or do
+    /// not belong here are deleted. No decrypted value outlives the loop iteration.
+    private func indexItemFiles(in itemsURL: URL, state: Opened) throws -> [String: [ChangeStub]] {
         let fileManager = FileManager.default
         guard let files = try? fileManager.contentsOfDirectory(at: itemsURL, includingPropertiesForKeys: nil) else { return [:] }
-        var changes: [String: [ItemFieldChange]] = [:]
+        var index: [String: [ChangeStub]] = [:]
         for file in files {
-            do {
-                let payload = try JSONDecoder().decode(ItemPayload.self,
-                                                       from: crypto.decryptData(Data(contentsOf: file), attachmentKey: fileKey))
-                guard payload.accountID == account,
-                      file.lastPathComponent == Self.itemFileName(for: payload.itemID, nameKey: nameKey) else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                changes[payload.itemID] = payload.changes
-            } catch {
-                logger.error("Item history file unreadable; removing it: \(String(describing: type(of: error)), privacy: .public)")
-                do { try fileManager.removeItem(at: file) } catch {
-                    logger.error("Unreadable item history file could not be removed: \(String(describing: type(of: error)), privacy: .public)")
-                }
+            guard let payload = readItemFile(file, state: state, expectedItemID: nil) else { continue }
+            let kept = pruned(payload.changes)
+            if kept.count != payload.changes.count {
+                try writeItemFile(payload.itemID, changes: kept, state: state)
             }
+            if !kept.isEmpty { index[payload.itemID] = kept.map(Self.stub) }
         }
-        return changes
+        return index
     }
 
-    /// Applies the per-item and age limits to every item. Returns the items that changed.
-    private func pruneAll() -> Set<String> {
-        guard var state = opened else { return [] }
-        var changed = Set<String>()
-        for (id, list) in state.changes {
-            let kept = pruned(list)
-            if kept.count != list.count {
-                changed.insert(id)
-                state.changes[id] = kept.isEmpty ? nil : kept
-            }
+    /// The item's changes: from the cache, else decrypted from its file (then cached).
+    private func history(for itemID: String) throws -> [ItemFieldChange] {
+        if let cached = loaded.value(for: itemID) { return cached }
+        guard var state = opened, state.index[itemID] != nil else { return [] }
+        let url = try itemsDirectory(for: state).appendingPathComponent(Self.itemFileName(for: itemID, nameKey: state.nameKey))
+        guard let payload = readItemFile(url, state: state, expectedItemID: itemID) else {
+            // Deleted as unreadable: forget it so the limits do not count it.
+            state.index[itemID] = nil
+            opened = state
+            return []
         }
-        opened = state
-        return changed.union(enforceTotalSize())
+        loaded.insert(payload.changes, for: itemID)
+        return payload.changes
+    }
+
+    /// Decrypts and checks one item file; deletes it when it is unreadable or misplaced.
+    private func readItemFile(_ file: URL, state: Opened, expectedItemID: String?) -> ItemPayload? {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: file.path) else { return nil }
+        do {
+            let payload = try JSONDecoder().decode(ItemPayload.self,
+                                                   from: crypto.decryptData(Data(contentsOf: file), attachmentKey: state.fileKey))
+            guard payload.accountID == state.accountID, expectedItemID == nil || payload.itemID == expectedItemID,
+                  file.lastPathComponent == Self.itemFileName(for: payload.itemID, nameKey: state.nameKey) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return payload
+        } catch {
+            logger.error("Item history file unreadable; removing it: \(String(describing: type(of: error)), privacy: .public)")
+            do { try fileManager.removeItem(at: file) } catch {
+                logger.error("Unreadable item history file could not be removed: \(String(describing: type(of: error)), privacy: .public)")
+            }
+            return nil
+        }
     }
 
     private func pruned(_ list: [ItemFieldChange]) -> [ItemFieldChange] {
@@ -434,26 +488,23 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         return kept
     }
 
-    /// Drops the oldest changes across all items while the history is over `maxTotalBytes`.
-    /// Returns the items that lost changes.
-    private func enforceTotalSize() -> Set<String> {
-        guard var state = opened else { return [] }
-        var total = state.changes.values.reduce(0) { $0 + $1.reduce(0) { $0 + Self.estimatedSize($1) } }
-        guard total > Limits.maxTotalBytes else { return [] }
-        let oldestFirst = state.changes.values.flatMap { $0 }.sorted { $0.date < $1.date }
-        var drop: Set<UUID> = []
-        var affected = Set<String>()
-        for change in oldestFirst where total > Limits.maxTotalBytes {
-            drop.insert(change.id)
-            affected.insert(change.itemID)
-            total -= Self.estimatedSize(change)
+    /// The oldest changes, across all items, that must go to bring the history under
+    /// `maxTotalBytes`, by item. Uses the index only; nothing is decrypted to decide.
+    private func overBudget() -> [String: Set<UUID>] {
+        guard let state = opened else { return [:] }
+        var total = state.index.values.reduce(0) { $0 + $1.reduce(0) { $0 + $1.size } }
+        guard total > Limits.maxTotalBytes else { return [:] }
+        let oldestFirst = state.index.flatMap { id, stubs in stubs.map { (id, $0) } }.sorted { $0.1.date < $1.1.date }
+        var drop: [String: Set<UUID>] = [:]
+        for (id, stub) in oldestFirst where total > Limits.maxTotalBytes {
+            drop[id, default: []].insert(stub.id)
+            total -= stub.size
         }
-        for id in affected {
-            let kept = (state.changes[id] ?? []).filter { !drop.contains($0.id) }
-            state.changes[id] = kept.isEmpty ? nil : kept
-        }
-        opened = state
-        return affected
+        return drop
+    }
+
+    nonisolated private static func stub(_ change: ItemFieldChange) -> ChangeStub {
+        ChangeStub(id: change.id, date: change.date, size: estimatedSize(change))
     }
 
     nonisolated private static func estimatedSize(_ change: ItemFieldChange) -> Int {
@@ -470,6 +521,10 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
         return directory
     }
 
+    private func itemsDirectory(for state: Opened) throws -> URL {
+        try accountDirectory(for: state).appendingPathComponent(Limits.itemsDirectoryName, isDirectory: true)
+    }
+
     private func writeKeyFile(for state: Opened) throws {
         let plaintext = try JSONEncoder().encode(KeyPayload(accountID: state.accountID, nameKey: state.nameKey))
         let envelope = Envelope(version: 2, wrappedKey: state.wrappedKey,
@@ -478,28 +533,44 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
                        to: accountDirectory(for: state).appendingPathComponent(Limits.keyFileName))
     }
 
-    /// Applies the limits to `itemIDs`, then rewrites only the item files that changed.
-    private func persist(_ itemIDs: Set<String>) throws {
-        guard !itemIDs.isEmpty, var state = opened else { return }
-        for id in itemIDs {
-            guard let list = state.changes[id] else { continue }
-            let kept = pruned(list)
-            state.changes[id] = kept.isEmpty ? nil : kept
-        }
-        opened = state
-        let dirty = itemIDs.union(enforceTotalSize())
-        guard let current = opened else { return }
-        let items = try accountDirectory(for: current).appendingPathComponent(Limits.itemsDirectoryName, isDirectory: true)
+    /// One encrypted file per item; an empty list deletes the file.
+    private func writeItemFile(_ itemID: String, changes: [ItemFieldChange], state: Opened) throws {
+        let items = try itemsDirectory(for: state)
         try FileManager.default.createDirectory(at: items, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
-        for id in dirty {
-            let url = items.appendingPathComponent(Self.itemFileName(for: id, nameKey: current.nameKey))
-            guard let list = current.changes[id], !list.isEmpty else {
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-                continue
-            }
-            let plaintext = try JSONEncoder().encode(ItemPayload(accountID: current.accountID, itemID: id, changes: list))
-            try Self.write(crypto.encryptData(plaintext, attachmentKey: current.fileKey), to: url)
+        let url = items.appendingPathComponent(Self.itemFileName(for: itemID, nameKey: state.nameKey))
+        guard !changes.isEmpty else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            return
+        }
+        let plaintext = try JSONEncoder().encode(ItemPayload(accountID: state.accountID, itemID: itemID, changes: changes))
+        try Self.write(crypto.encryptData(plaintext, attachmentKey: state.fileKey), to: url)
+    }
+
+    /// Stores new change lists (empty = delete): applies the per-item and age limits, then the
+    /// total-size limit across items (reading on demand only the items that lose changes),
+    /// and rewrites only the files that changed.
+    private func persist(_ updates: [String: [ItemFieldChange]]) throws {
+        guard var state = opened else { return }
+        var dirty: [String: [ItemFieldChange]] = [:]
+        for (id, list) in updates {
+            let kept = pruned(list)
+            dirty[id] = kept
+            state.index[id] = kept.isEmpty ? nil : kept.map(Self.stub)
+        }
+        opened = state
+        for (id, drop) in overBudget() {
+            let list = try dirty[id] ?? history(for: id)
+            let kept = list.filter { !drop.contains($0.id) }
+            dirty[id] = kept
+            guard var current = opened else { return }
+            current.index[id] = kept.isEmpty ? nil : kept.map(Self.stub)
+            opened = current
+        }
+        guard let current = opened else { return }
+        for (id, list) in dirty {
+            try writeItemFile(id, changes: list, state: current)
+            if list.isEmpty { loaded.remove(id) } else { loaded.insert(list, for: id) }
         }
     }
 
@@ -525,5 +596,134 @@ actor ItemHistoryRepositoryImpl: ItemHistoryRepository {
 
     nonisolated static func directoryName(for accountID: String) -> String {
         SHA256.hash(data: Data(accountID.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: - Bounded memory helpers
+
+/// A small least-recently-used map. Linear bookkeeping: capacities here are a few dozen.
+nonisolated struct RecentlyUsedCache<Value> {
+    let capacity: Int
+    private var values: [String: Value] = [:]
+    /// Least recently used first.
+    private(set) var keys: [String] = []
+
+    init(capacity: Int) { self.capacity = max(1, capacity) }
+
+    mutating func value(for key: String) -> Value? {
+        guard let value = values[key] else { return nil }
+        touch(key)
+        return value
+    }
+
+    mutating func insert(_ value: Value, for key: String) {
+        values[key] = value
+        touch(key)
+        while keys.count > capacity { values[keys.removeFirst()] = nil }
+    }
+
+    mutating func remove(_ key: String) {
+        values[key] = nil
+        keys.removeAll { $0 == key }
+    }
+
+    mutating func removeAll() {
+        values.removeAll()
+        keys.removeAll()
+    }
+
+    private mutating func touch(_ key: String) {
+        keys.removeAll { $0 == key }
+        keys.append(key)
+    }
+}
+
+/// FIFO with a single consumer that never drops or merges an element (each recording keeps
+/// its own old value). Consumed elements are released at once; a backlog over `warnAfter`
+/// is logged once per crossing.
+///
+/// Lock-protected (not an actor) so `push` stays synchronous and keeps call order exactly,
+/// like the `AsyncStream` it replaces.
+nonisolated final class HistoryJobQueue<Element: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Consumed slots are set to nil so their plaintext items are released at once.
+    private var buffer: [Element?] = []
+    private var head = 0
+    private var waiter: CheckedContinuation<Element?, Never>?
+    private var finished = false
+    private var warned = false
+    private let warnAfter: Int
+    private let logger = Logger(subsystem: "com.prizm", category: "ItemHistory")
+
+    init(warnAfter: Int) {
+        self.warnAfter = warnAfter
+    }
+
+    var pendingCount: Int { lock.withLock { buffer.count - head } }
+
+    private nonisolated enum PushOutcome {
+        case refused
+        case handOver(CheckedContinuation<Element?, Never>)
+        case queued(warnBacklog: Int?)
+    }
+
+    /// False once finished; the element was not queued.
+    @discardableResult
+    func push(_ element: Element) -> Bool {
+        let outcome: PushOutcome = lock.withLock {
+            if finished { return .refused }
+            if let waiter {
+                self.waiter = nil
+                return .handOver(waiter)
+            }
+            buffer.append(element)
+            let backlog = buffer.count - head
+            if backlog > warnAfter, !warned {
+                warned = true
+                return .queued(warnBacklog: backlog)
+            }
+            if backlog <= warnAfter / 2 { warned = false }
+            return .queued(warnBacklog: nil)
+        }
+        switch outcome {
+        case .refused: return false
+        case .handOver(let waiter): waiter.resume(returning: element)
+        case .queued(let backlog):
+            if let backlog { logger.error("Item history backlog: \(backlog, privacy: .public) recordings pending") }
+        }
+        return true
+    }
+
+    /// The next element in order, or nil once finished and empty.
+    func next() async -> Element? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Element?, Never>) in
+            let ready: Element?? = lock.withLock {
+                if head < buffer.count {
+                    let element = buffer[head]
+                    buffer[head] = nil
+                    head += 1
+                    // Compact once the consumed prefix dominates, so the array does not grow forever.
+                    if head > 64, head * 2 > buffer.count {
+                        buffer.removeFirst(head)
+                        head = 0
+                    }
+                    if buffer.count - head <= warnAfter / 2 { warned = false }
+                    return .some(element)
+                }
+                if finished { return .some(nil) }
+                waiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+
+    func finish() {
+        let waiter: CheckedContinuation<Element?, Never>? = lock.withLock {
+            finished = true
+            defer { self.waiter = nil }
+            return self.waiter
+        }
+        waiter?.resume(returning: nil)
     }
 }

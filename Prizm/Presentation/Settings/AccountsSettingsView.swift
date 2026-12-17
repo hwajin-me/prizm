@@ -30,10 +30,10 @@ struct AccountsSettingsView: View {
                                     .foregroundStyle(.secondary)
                             } else {
                                 Button("Switch") { model.onSwitch(account.id) }
-                                    .accessibilityLabel("Switch to \(account.email)")
+                                    .accessibilityLabel(account.switchActionLabel)
                             }
                             Button("Sign Out…") { confirmingSignOut = account }
-                                .accessibilityLabel("Sign out of \(account.email)")
+                                .accessibilityLabel(account.signOutActionLabel)
                         }
                         .padding(.vertical, Spacing.compact)
                     }
