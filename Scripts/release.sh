@@ -26,7 +26,8 @@
 #   BUILD_NUMBER=<n>               override CFBundleVersion
 set -euo pipefail
 cd "$(dirname "$0")/.."
-REPO="$(pwd)"
+PROJECT_ROOT="$(pwd)"
+REPO=hwajin-me/prizm
 
 . Scripts/team-id.sh
 PROFILE_DIR="${PROFILE_DIR:-$HOME/Library/Application Support/PrizmRelease}"
@@ -38,8 +39,8 @@ SIGN_ONLY="${SIGN_ONLY:-0}"
 NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
 APP_ID="us.myong.prizm"
 EXT_ID="$APP_ID.credential-provider"
-BUILD="$REPO/.build/release"
-DIST="$REPO/dist"
+BUILD="$PROJECT_ROOT/.build/release"
+DIST="$PROJECT_ROOT/dist"
 
 fail() { echo "✗ $*" >&2; exit 1; }
 
@@ -221,6 +222,21 @@ mkdir -p "$DIST"
 ZIP="$DIST/Prizm-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
+SIZE=$(stat -f%z "$ZIP")
+SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
+python3 - "$DIST/update.json" "$VERSION" "$REPO" "$SIZE" "$SHA" <<'PYMANIFEST'
+import json, sys
+path, version, repo, size, sha = sys.argv[1:]
+asset = f"Prizm-{version}.zip"
+release = dict(tag_name=f"v{version}", draft=False, prerelease=False, body="",
+               html_url=f"https://github.com/{repo}/releases/tag/v{version}",
+               assets=[dict(name=asset, size=int(size),
+                            browser_download_url=f"https://github.com/{repo}/releases/download/v{version}/{asset}",
+                            digest=f"sha256:{sha}")])
+with open(path, "w") as output:
+    output.write(json.dumps(release, indent=2) + "\n")
+PYMANIFEST
+
 # publish-release.sh uses this to refuse a zip that does not match the sources.
 if [ "$SOURCE_TREE" = "$(git rev-parse 'HEAD^{tree}')" ] && [ -z "$(git status --porcelain)" ]; then
     echo "$SOURCE_TREE" > "$ZIP.commit"

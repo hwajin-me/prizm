@@ -1,3 +1,4 @@
+#if !APP_STORE
 import CryptoKit
 import Darwin
 import Foundation
@@ -156,7 +157,12 @@ nonisolated final class GitHubSoftwareUpdateService: SoftwareUpdateService {
            until.timeIntervalSince(started) <= SoftwareUpdatePolicy.maximumRetryDelay {
             throw UpdateError.rateLimited(until: until)
         }
-        let url = includePrereleases ? SoftwareUpdatePolicy.releasesListURL : SoftwareUpdatePolicy.latestReleaseURL
+        let url = includePrereleases ? SoftwareUpdatePolicy.releasesListURL : SoftwareUpdatePolicy.stableManifestURL
+        return try await fetchRelease(url: url, current: current, includePrereleases: includePrereleases)
+    }
+
+    private func fetchRelease(url: URL, current: SemanticVersion,
+                              includePrereleases: Bool) async throws -> UpdateCheckResult {
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue(SoftwareUpdatePolicy.userAgent(current), forHTTPHeaderField: "User-Agent")
@@ -182,6 +188,11 @@ nonisolated final class GitHubSoftwareUpdateService: SoftwareUpdateService {
             }
             body = stored.body
         case .notFound:
+            // Only older releases lack the manifest; other failures must retain backoff semantics.
+            if url == SoftwareUpdatePolicy.stableManifestURL {
+                return try await fetchRelease(url: SoftwareUpdatePolicy.latestReleaseURL,
+                                              current: current, includePrereleases: false)
+            }
             cache.store(nil)
             cache.retryAfter = nil
             return .noReleasePublished
@@ -962,3 +973,5 @@ nonisolated enum ZipCentralDirectory {
         UInt32(bytes[index]) | UInt32(bytes[index + 1]) << 8 | UInt32(bytes[index + 2]) << 16 | UInt32(bytes[index + 3]) << 24
     }
 }
+
+#endif

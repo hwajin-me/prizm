@@ -63,7 +63,9 @@ struct SettingsView: View {
     var settingsSync: SettingsSyncViewModel?
     var credentialExchange: CredentialExchangeViewModel?
     var exchangeEnabled = false
+    #if !APP_STORE
     var softwareUpdate: SoftwareUpdateViewModel?
+    #endif
     var quickAccessStatus: QuickAccessShortcutStatus?
     var navigation: SettingsNavigation?
     /// Local item change history; nil hides "Clear All Change History…".
@@ -73,10 +75,17 @@ struct SettingsView: View {
     @StateObject private var localNavigation = SettingsNavigation()
 
     var body: some View {
+        #if APP_STORE
+        SettingsSplitView(authRepository: authRepository, settingsSync: settingsSync,
+                          credentialExchange: credentialExchange, exchangeEnabled: exchangeEnabled,
+                          quickAccessStatus: quickAccessStatus,
+                          itemHistory: itemHistory, navigation: navigation ?? localNavigation)
+        #else
         SettingsSplitView(authRepository: authRepository, settingsSync: settingsSync,
                           credentialExchange: credentialExchange, exchangeEnabled: exchangeEnabled,
                           softwareUpdate: softwareUpdate, quickAccessStatus: quickAccessStatus,
                           itemHistory: itemHistory, navigation: navigation ?? localNavigation)
+        #endif
     }
 }
 
@@ -85,7 +94,9 @@ private struct SettingsSplitView: View {
     let settingsSync: SettingsSyncViewModel?
     let credentialExchange: CredentialExchangeViewModel?
     let exchangeEnabled: Bool
+    #if !APP_STORE
     let softwareUpdate: SoftwareUpdateViewModel?
+    #endif
     let quickAccessStatus: QuickAccessShortcutStatus?
     let itemHistory: (any ItemHistoryRepository)?
     @ObservedObject var navigation: SettingsNavigation
@@ -112,7 +123,11 @@ private struct SettingsSplitView: View {
     }
 
     private var panes: [SettingsNavigation.Pane] {
+        #if APP_STORE
+        SettingsNavigation.Pane.allCases.filter { $0 != .updates }
+        #else
         SettingsNavigation.Pane.allCases.filter { $0 != .updates || softwareUpdate != nil }
+        #endif
     }
 
     var body: some View {
@@ -212,9 +227,13 @@ private struct SettingsSplitView: View {
                 }
             }
         case .updates:
+            #if !APP_STORE
             if let softwareUpdate {
                 SoftwareUpdatePane(viewModel: softwareUpdate, settingsSync: settingsSync)
             }
+            #else
+            EmptyView()
+            #endif
         }
     }
 }

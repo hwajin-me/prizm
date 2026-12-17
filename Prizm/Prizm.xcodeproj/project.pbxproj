@@ -569,6 +569,7 @@
 		FF2EF3C8C4E55834A338F9EE /* VaultContextResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 332623B291EA01D3578C544C /* VaultContextResolver.swift */; };
 		68091E4DB7B5D9100C5AF2F0 /* SafariInlineMenuPreference.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6AF6DD42F119C3D0097F749 /* SafariInlineMenuPreference.swift */; };
 		FF0FFCD0FDD849318EBBFF77 /* FaviconLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50445584AD814B6EBD971FDA /* FaviconLoader.swift */; };
+		5944C4ED42F74194BFF0551B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 453BEB3952954285853B573D /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1032,6 +1033,7 @@
 		FF00112233445566778899AA /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		E977B535B710335F7F8DF1DB /* GlassSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassSurface.swift; sourceTree = "<group>"; };
 		FF4C9E6345FDBF00E74915F0 /* RankedSearchVaultUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RankedSearchVaultUseCaseImpl.swift; sourceTree = "<group>"; };
+		453BEB3952954285853B573D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -1719,6 +1721,7 @@
 		B4170BCAC56344D6B9839EFD /* SafariExtension */ = {
 			isa = PBXGroup;
 			children = (
+				453BEB3952954285853B573D /* PrivacyInfo.xcprivacy */,
 				02B3A12D8FF9EE9C13F35FA8 /* SafariSignInDriver.swift */,
 				CDAA0E25C143A73C52D78207 /* SafariSignInRules.swift */,
 				45F9F4CDA28D07BB41CC20A3 /* SafariPageSnapshot.swift */,
@@ -1995,6 +1998,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5944C4ED42F74194BFF0551B /* PrivacyInfo.xcprivacy in Resources */,
 				5435BA74A8967E246ADC707B /* public_suffix_list.dat in Resources */,
 				F1B1B31E52474B3D96FC4D25 /* Resources/prizm-page.js in Resources */,
 				7B31F909DD7145259CF6DF86 /* Resources/ToolbarItemIcon.pdf in Resources */,

@@ -1,3 +1,4 @@
+#if !APP_STORE
 import Foundation
 
 // MARK: - Version
@@ -284,7 +285,9 @@ nonisolated protocol SoftwareUpdateService: Sendable {
 // MARK: - Policy
 
 nonisolated enum SoftwareUpdatePolicy {
-    static let latestReleaseURL = URL(string: "https://api.github.com/repos/hwajin-me/prizm/releases/latest")!
+    static let repository = "hwajin-me/prizm"
+    static let stableManifestURL = URL(string: "https://github.com/\(repository)/releases/latest/download/update.json")!
+    static let latestReleaseURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     /// The signed, zipped app is far below this; anything larger is not ours.
     static let maximumArchiveBytes = 200 * 1024 * 1024
     static let maximumUnpackedBytes: Int64 = 600 * 1024 * 1024
@@ -300,7 +303,7 @@ nonisolated enum SoftwareUpdatePolicy {
     /// The code-signing and bundle identifier every Prizm release carries.
     static let bundleIdentifier = "us.myong.prizm"
     /// Recent releases, pre-releases included, for users who opted in.
-    static let releasesListURL = URL(string: "https://api.github.com/repos/hwajin-me/prizm/releases?per_page=20")!
+    static let releasesListURL = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=20")!
 
     /// Generic: the app and version only, no account, device or install identifier.
     static func userAgent(_ version: SemanticVersion) -> String { "Prizm/\(version.core)" }
@@ -462,3 +465,5 @@ nonisolated struct UpdateCheckSchedule: Equatable, Sendable {
         retryAfter = deadline
     }
 }
+
+#endif

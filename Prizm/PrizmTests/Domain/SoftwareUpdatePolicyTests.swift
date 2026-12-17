@@ -1,3 +1,4 @@
+#if !APP_STORE
 import XCTest
 @testable import Prizm
 
@@ -215,3 +216,5 @@ final class SoftwareUpdateArchiveTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: a.appendingPathComponent("marker")), Data("b".utf8), "a failed swap changes nothing")
     }
 }
+
+#endif

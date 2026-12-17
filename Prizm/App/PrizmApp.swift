@@ -84,12 +84,14 @@ struct PrizmApp: App {
                 Button("About Prizm") {
                     openWindow(id: "about")
                 }
+                #if !APP_STORE
                 Button("Check for Updates…") {
                     container.settingsNavigation.pane = .updates
                     openSettings()
                     NSApp.activate(ignoringOtherApps: true)
                     container.softwareUpdate.checkNow()
                 }
+                #endif
             }
 
             // ⌘Q keeps Prizm running in the background (auto-lock, sync, Quick Access);
@@ -156,6 +158,21 @@ struct PrizmApp: App {
         }.menuBarExtraStyle(.window)
 
         Settings {
+            #if APP_STORE
+            SettingsView(authRepository: container.authRepository,
+                         settingsSync: container.settingsSyncViewModel,
+                         credentialExchange: container.credentialExchange,
+                         exchangeEnabled: rootVM.isVaultUnlocked && !rootVM.vaultBrowserVM.isReadOnly,
+                         quickAccessStatus: container.quickAccessStatus,
+                         navigation: container.settingsNavigation,
+                         itemHistory: container.itemHistory)
+
+                .environment(rootVM.accountSwitcher)
+                .environment(container.vaultContextsSettings)
+                .environment(\.usernameGeneration, container.usernameGeneration)
+                .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
+                .prizmWindowChrome()
+            #else
             SettingsView(authRepository: container.authRepository,
                          settingsSync: container.settingsSyncViewModel,
                          credentialExchange: container.credentialExchange,
@@ -169,6 +186,7 @@ struct PrizmApp: App {
                 .environment(\.usernameGeneration, container.usernameGeneration)
                 .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
                 .prizmWindowChrome()
+            #endif
         }
         .windowStyle(.hiddenTitleBar)
     }

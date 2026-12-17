@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stable update checks use a quota-free release CDN feed, with compatibility for older releases.
+
 - Fix: deleting an attachment, or creating, renaming or deleting a folder or collection, while
   switching accounts could send the change with the other account's session or update its cache.
 - Fix: a Send's text stayed in memory after it was created, closed or the vault locked, and

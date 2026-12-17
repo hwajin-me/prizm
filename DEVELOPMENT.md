@@ -213,3 +213,12 @@ when syncing, rather than during dependency construction. Tokens, vault keys,
 KDF parameters and encrypted keys are never cached by this metadata cache.
 Cache entries are invalidated on writes/deletes. The backend entitlement probe
 remains one add/delete pair at service initialization, independent of these reads.
+
+## App Store build
+
+For a future Mac App Store archive, use `Prizm/AppStore.xcconfig` as the base
+configuration (it includes `LocalConfig.xcconfig`) or add `APP_STORE` to the Swift
+active compilation conditions. This excludes the self-updater and its UI. No
+App Store scheme or configuration is created yet. The owner must configure App
+Store signing and capabilities, supply the export compliance answer and privacy
+policy URL, and complete the app information and submission in App Store Connect.

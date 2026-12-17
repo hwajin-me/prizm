@@ -44,7 +44,9 @@ final class AppContainer: ObservableObject {
     let settingsSyncRepository: SettingsSyncRepositoryImpl
     let settingsSyncViewModel: SettingsSyncViewModel
     let metadataIconLoader = MetadataIconLoader()
+    #if !APP_STORE
     let softwareUpdate: SoftwareUpdateViewModel
+    #endif
     /// Settings › Vault Contexts. Organizations come from the active, unlocked vault.
     let vaultContextsSettings: VaultContextsSettingsModel
     let settingsNavigation = SettingsNavigation()
@@ -101,6 +103,7 @@ final class AppContainer: ObservableObject {
 
     /// Update checks use their own ephemeral session; the save panel is the user's
     /// approval to write outside the sandbox container.
+    #if !APP_STORE
     static func makeSoftwareUpdate(session: URLSession? = nil) -> SoftwareUpdateViewModel {
         let service = session.map { GitHubSoftwareUpdateService(session: $0) } ?? GitHubSoftwareUpdateService()
         let model = SoftwareUpdateViewModel(service: service,
@@ -118,6 +121,8 @@ final class AppContainer: ObservableObject {
         model.reveal = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
         return model
     }
+
+    #endif
 
     static func makeSettingsStore() -> any SettingsKeyValueStore {
         isRunningTests ? InMemorySettingsStore() : UbiquitousSettingsStore()
@@ -180,7 +185,9 @@ final class AppContainer: ObservableObject {
         let settings = SettingsSyncRepositoryImpl(store: stores.settings, defaults: stores.defaults)
         self.settingsSyncRepository = settings
         self.settingsSyncViewModel = SettingsSyncViewModel(repository: settings)
+        #if !APP_STORE
         self.softwareUpdate = Self.makeSoftwareUpdate(session: stores.network)
+        #endif
         let api           = PrizmAPIClientImpl(session: stores.network ?? .shared, scratch: stores.scratch)
         let crypto        = PrizmCryptoServiceImpl()
         let keychain      = stores.keychain

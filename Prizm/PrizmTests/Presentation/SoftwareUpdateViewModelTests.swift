@@ -1,3 +1,4 @@
+#if !APP_STORE
 import XCTest
 @testable import Prizm
 
@@ -454,3 +455,5 @@ final class SoftwareUpdateViewModelTests: XCTestCase {
         XCTAssertFalse(SoftwareUpdateViewModel.isInApplicationsFolder(URL(fileURLWithPath: "/Applications/Utilities/Prizm.app")))
     }
 }
+
+#endif

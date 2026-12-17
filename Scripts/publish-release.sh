@@ -47,12 +47,32 @@ spctl --assess --type execute "$APP" || fail "Gatekeeper rejects the app."
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION" ] || fail "The zip holds another version."
 SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
 
+# Validate before publishing so CDN clients receive the exact notarized archive.
+python3 - "dist/update.json" "$ZIP" "$VERSION" "$REPO" <<'PYMANIFEST'
+import hashlib, json, pathlib, sys
+manifest, archive, version, repo = sys.argv[1:]
+release = json.loads(pathlib.Path(manifest).read_text())
+archive = pathlib.Path(archive)
+hasher = hashlib.sha256()   # Chunked: works on the system Python 3.9 too (no file_digest).
+with archive.open("rb") as source:
+    for chunk in iter(lambda: source.read(1 << 20), b""):
+        hasher.update(chunk)
+digest = "sha256:" + hasher.hexdigest()
+expected = dict(name=archive.name, size=archive.stat().st_size, digest=digest,
+                browser_download_url=f"https://github.com/{repo}/releases/download/v{version}/{archive.name}")
+if (release.get("tag_name") != f"v{version}" or release.get("draft") is not False
+        or release.get("prerelease") is not False
+        or release.get("html_url") != f"https://github.com/{repo}/releases/tag/v{version}"
+        or release.get("assets") != [expected]):
+    raise SystemExit("update.json does not match the release archive; rebuild it.")
+PYMANIFEST
+
 echo "▸ Pushing main and creating ${TAG}…"
 git push origin HEAD:main
 ARGS=(--repo "$REPO" --target "$(git rev-parse HEAD)" --title "Prizm $VERSION")
 if [ -n "${NOTES_FILE:-}" ]; then ARGS+=(--notes-file "$NOTES_FILE"); else ARGS+=(--generate-notes); fi
 [ "${DRAFT:-0}" != 1 ] || ARGS+=(--draft)
-gh release create "$TAG" "$ZIP" "${ARGS[@]}"
+gh release create "$TAG" "$ZIP" "dist/update.json" "${ARGS[@]}"
 if [ "${DRAFT:-0}" = 1 ]; then
     echo "✓ Draft created. After publishing it: Scripts/update-cask.sh $VERSION $SHA, then commit and push."
     exit 0

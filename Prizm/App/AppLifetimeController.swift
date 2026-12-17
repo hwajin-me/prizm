@@ -198,7 +198,9 @@ final class AppLifetimeController: ObservableObject {
     /// Hourly look at a once-a-day schedule: `checkIfDue` compares wall-clock dates, so a
     /// Mac that slept through the due time checks soon after waking.
     private func startUpdateChecks() {
+        #if !APP_STORE
         container.softwareUpdate.removeLeftovers()
+        #endif
         updateTimer = Timer.publish(every: 60 * 60, tolerance: 5 * 60, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.checkForUpdatesIfDue() }
         firstUpdateCheck = Task { [weak self] in
@@ -209,7 +211,9 @@ final class AppLifetimeController: ObservableObject {
     }
 
     private func checkForUpdatesIfDue() {
+        #if !APP_STORE
         container.softwareUpdate.checkIfDue(enabled: container.settingsSyncViewModel.settings.automaticUpdateChecks)
+        #endif
     }
 
     deinit { monitor.cancel() }

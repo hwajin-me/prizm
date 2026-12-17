@@ -1,3 +1,4 @@
+#if !APP_STORE
 import SwiftUI
 
 /// The Updates pane: version, manual and daily checks, and the download hand-off.
@@ -198,3 +199,5 @@ private struct AutomaticUpdateToggle: View {
         ))
     }
 }
+
+#endif

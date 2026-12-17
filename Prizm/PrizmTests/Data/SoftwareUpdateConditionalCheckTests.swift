@@ -1,3 +1,4 @@
+#if !APP_STORE
 import XCTest
 import os
 @testable import Prizm
@@ -108,10 +109,59 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
         XCTAssertNil(requests[0].value(forHTTPHeaderField: "If-None-Match"))
         XCTAssertEqual(requests[1].value(forHTTPHeaderField: "If-None-Match"), "\"r1\"")
         for request in requests {
+            XCTAssertEqual(request.url, SoftwareUpdatePolicy.stableManifestURL)
             XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "Prizm/1.0.4", "a generic agent only")
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
             XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
         }
+    }
+
+    func testManifestSuccessUsesRepositoryCDNURL() async throws {
+        ReleaseServer.handler = { _ in (200, [:], Self.json(Self.release("v1.1.0"))) }
+        _ = try await makeService().check(current: current, includePrereleases: false)
+        XCTAssertEqual(ReleaseServer.requests.map(\.url), [SoftwareUpdatePolicy.stableManifestURL])
+    }
+
+    func testManifest404FallsBackOnceToAPI() async throws {
+        ReleaseServer.handler = { request in
+            request.url == SoftwareUpdatePolicy.stableManifestURL
+                ? (404, [:], Data()) : (200, [:], Self.json(Self.release("v1.1.0")))
+        }
+        _ = try await makeService().check(current: current, includePrereleases: false)
+        XCTAssertEqual(ReleaseServer.requests.map(\.url),
+                       [SoftwareUpdatePolicy.stableManifestURL, SoftwareUpdatePolicy.latestReleaseURL])
+    }
+
+    func testManifestAndAPIBoth404StopAfterOneFallback() async throws {
+        ReleaseServer.handler = { _ in (404, [:], Data()) }
+        let result = try await makeService().check(current: current, includePrereleases: false)
+        XCTAssertEqual(result, .noReleasePublished)
+        XCTAssertEqual(ReleaseServer.requests.count, 2)
+    }
+
+    func testStableManifestRejectsDraftPrereleaseAndMalformedTag() async throws {
+        var draft = Self.release("v1.1.0")
+        draft["draft"] = true
+        for release in [draft, Self.release("v1.1.0", prerelease: true), Self.release("invalid")] {
+            let body = Self.json(release)
+            ReleaseServer.handler = { _ in (200, [:], body) }
+            let result = try await makeService().check(current: current, includePrereleases: false)
+            XCTAssertEqual(result, .noReleasePublished)
+        }
+    }
+
+    func testRepositoryURLsAndRedirectHosts() {
+        let repo = SoftwareUpdatePolicy.repository
+        XCTAssertEqual(SoftwareUpdatePolicy.stableManifestURL.absoluteString,
+                       "https://github.com/\(repo)/releases/latest/download/update.json")
+        XCTAssertEqual(SoftwareUpdatePolicy.latestReleaseURL.absoluteString,
+                       "https://api.github.com/repos/\(repo)/releases/latest")
+        XCTAssertEqual(SoftwareUpdatePolicy.releasesListURL.absoluteString,
+                       "https://api.github.com/repos/\(repo)/releases?per_page=20")
+        for host in ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] {
+            XCTAssertTrue(SoftwareUpdatePolicy.isTrustedDownloadURL(URL(string: "https://\(host)/asset")))
+        }
+        XCTAssertFalse(SoftwareUpdatePolicy.isTrustedDownloadURL(URL(string: "https://example.com/asset")))
     }
 
     func testA304WithoutAStoredReleaseIsAnError() async {
@@ -145,7 +195,7 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
         let list = Self.json([Self.release("v1.2.0-beta.1", prerelease: true), Self.release("v1.1.0")])
         let latest = Self.json(Self.release("v1.1.0"))
         ReleaseServer.handler = { request in
-            request.url?.path.hasSuffix("/releases/latest") == true ? (200, [:], latest) : (200, [:], list)
+            request.url == SoftwareUpdatePolicy.stableManifestURL ? (200, [:], latest) : (200, [:], list)
         }
         let service = makeService()
         let final = try await service.check(current: current, includePrereleases: false)
@@ -153,6 +203,7 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
         XCTAssertEqual(release.version.description, "1.1.0")
 
         let opted = try await service.check(current: current, includePrereleases: true)
+        XCTAssertEqual(ReleaseServer.requests.last?.url, SoftwareUpdatePolicy.releasesListURL)
         guard case .available(let beta) = opted else { return XCTFail("expected the beta") }
         XCTAssertEqual(beta.version.description, "1.2.0-beta.1")
         XCTAssertEqual(beta.archiveURL.lastPathComponent, "Prizm-1.2.0-beta.1.zip")
@@ -174,3 +225,5 @@ final class SoftwareUpdateConditionalCheckTests: XCTestCase {
         XCTAssertEqual(update.version.description, "1.1.0", "only the well-formed tag")
     }
 }
+
+#endif

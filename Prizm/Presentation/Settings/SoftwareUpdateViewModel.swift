@@ -1,3 +1,4 @@
+#if !APP_STORE
 import Combine
 import AppKit
 import Foundation
@@ -387,3 +388,5 @@ final class SoftwareUpdateViewModel: ObservableObject {
         Task.detached { service.discard(app) }
     }
 }
+
+#endif

@@ -1,3 +1,4 @@
+#if !APP_STORE
 import XCTest
 @testable import Prizm
 
@@ -198,3 +199,5 @@ final class SoftwareUpdateVerificationTests: XCTestCase {
         XCTAssertFalse(GitHubSoftwareUpdateService.isPermissionError(POSIXError(.EIO)))
     }
 }
+
+#endif
