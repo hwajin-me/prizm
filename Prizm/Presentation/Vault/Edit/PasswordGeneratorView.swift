@@ -6,6 +6,8 @@ struct PasswordGeneratorView: View {
 
     @ObservedObject var viewModel: PasswordGeneratorViewModel
     @Binding var targetValue: String?
+    /// False where there is no field to fill (the iOS generator screen): only Copy is offered.
+    var showsUseButton = true
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var revealTimeout = SecretDisplay.revealTimeoutSeconds
@@ -148,7 +150,13 @@ struct PasswordGeneratorView: View {
                     .accessibilityIdentifier(AccessibilityID.Generator.preview)
             }
             Spacer()
-            Toggle("Reveal generated value", isOn: $revealed).toggleStyle(.button)
+            Toggle("Reveal generated value", systemImage: revealed ? "eye.slash" : "eye", isOn: $revealed)
+                .toggleStyle(.button)
+                #if os(macOS)
+                .labelStyle(.titleOnly)
+                #else
+                .labelStyle(.iconOnly)
+                #endif
             Button {
                 viewModel.generate()
             } label: {
@@ -167,6 +175,7 @@ struct PasswordGeneratorView: View {
     @ViewBuilder
     private var actionRow: some View {
         Group {
+            // Touch targets of at least 44 points on iOS.
             HStack {
                 Button("Copy") {
                     viewModel.copyToClipboard()
@@ -178,16 +187,21 @@ struct PasswordGeneratorView: View {
 
                 Spacer()
 
-                Button(viewModel.mode == .password ? "Use Password" : "Use Passphrase") {
-                    targetValue = viewModel.generatedValue
-                    dismiss()
+                if showsUseButton {
+                    Button(viewModel.mode == .password ? "Use Password" : "Use Passphrase") {
+                        targetValue = viewModel.generatedValue
+                        dismiss()
+                    }
+                    .disabled(viewModel.errorMessage != nil)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier(AccessibilityID.Generator.useButton)
                 }
-                .disabled(viewModel.errorMessage != nil)
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier(AccessibilityID.Generator.useButton)
             }
         }
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
     }
 
     // MARK: - Helpers

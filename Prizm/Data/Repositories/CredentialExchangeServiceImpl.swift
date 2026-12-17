@@ -1,4 +1,8 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import AuthenticationServices
 import Foundation
 import os
@@ -86,7 +90,12 @@ final class CredentialExchangeServiceImpl: CredentialExchangeService {
         }.value
         try Task.checkCancellation()
         guard !mapped.account.items.isEmpty else { throw CredentialExchangeError.noSelection }
-        guard let anchor = NSApp.keyWindow ?? NSApp.mainWindow else { throw CredentialExchangeError.unavailable }
+        #if canImport(AppKit)
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        #else
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        #endif
+        guard let anchor = window else { throw CredentialExchangeError.unavailable }
         do {
             let manager = ASCredentialExportManager(presentationAnchor: anchor)
             let options = try await manager.requestExport(for: "us.myong.prizm.credential-provider")
@@ -307,6 +316,7 @@ nonisolated enum CredentialExchangeAvailability {
 
     /// Reads this process's own entitlements (Security framework, public API).
     private static func hasCapability() -> Bool {
+        #if os(macOS)
         var code: SecCode?
         guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else { return false }
         var staticCode: SecStaticCode?
@@ -315,5 +325,9 @@ nonisolated enum CredentialExchangeAvailability {
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let values = (information as? [String: Any])?[kSecCodeInfoEntitlementsDict as String] as? [String: Any] else { return false }
         return values[capability] as? Bool == true
+        #else
+        // iOS has no SecCode API; without the capability the system refuses the request itself.
+        return true
+        #endif
     }
 }

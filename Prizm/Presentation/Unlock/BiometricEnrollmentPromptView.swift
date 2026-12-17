@@ -49,10 +49,14 @@ struct BiometricEnrollmentPromptView: View {
             }
         }
         .padding(Spacing.authCardPadding)
-        .frame(width: Spacing.authCardWidth)
+        .frame(maxWidth: Spacing.authCardWidth)
     }
 
     // MARK: - Copy
+
+    private static var changeDetail: String {
+        LAContext().biometryType == .faceID ? "" : " — a fingerprint was added or removed"
+    }
 
     private var heading: String {
         switch reason {
@@ -68,7 +72,7 @@ struct BiometricEnrollmentPromptView: View {
         case .firstTime:
             return "You can also enable this in Settings at any time."
         case .reEnrollAfterInvalidation:
-            return "Your \(biometryName) settings changed — a fingerprint was added or removed. For your security, Prizm disabled \(biometryName) unlock. Would you like to re-enable it?"
+            return "Your \(biometryName) settings changed\(Self.changeDetail). For your security, Prizm disabled \(biometryName) unlock. Would you like to re-enable it?"
         }
     }
 

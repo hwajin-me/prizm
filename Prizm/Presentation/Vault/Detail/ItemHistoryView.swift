@@ -132,7 +132,7 @@ nonisolated enum ItemHistoryList {
             ItemHistoryViewModel.Row(
                 id: change.id.uuidString, fieldKey: change.fieldKey, label: change.label, value: change.oldValue,
                 change: change.change, concealed: change.concealed, date: change.date,
-                source: change.source == .thisMac ? "Changed on this Mac" : "Changed on another device",
+                source: change.source == .thisMac ? "Changed on \(DeviceWording.thisDevice)" : "Changed on another device",
                 truncated: change.truncated)
         }
         // The synced password history repeats passwords this Mac may already have recorded.
@@ -179,7 +179,7 @@ nonisolated enum ItemHistoryList {
 struct ItemHistoryView: View {
     /// States the real retention (`ItemHistoryRetention`), which the store enforces.
     static var emptyDescription: String {
-        "No changes recorded on this Mac yet. Changes made here are kept for \(ItemHistoryRetention.days) days."
+        "No changes recorded on \(DeviceWording.thisDevice) yet. Changes made here are kept for \(ItemHistoryRetention.days) days."
     }
 
     @ObservedObject var model: ItemHistoryViewModel
@@ -202,7 +202,7 @@ struct ItemHistoryView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                 } footer: {
-                    Text("Change history is kept only on this Mac. Password history syncs with your vault.")
+                    Text("Change history is kept only on \(DeviceWording.thisDevice). Password history syncs with your vault.")
                 }
                 if let error = model.errorMessage { InlineNotice(message: error, isError: true) }
                 if model.groups.isEmpty, !model.isLoading {
@@ -224,7 +224,7 @@ struct ItemHistoryView: View {
                 ToolbarItem(placement: .destructiveAction) {
                     Button("Clear History…", role: .destructive) { confirmsClear = true }
                         .disabled(!model.canClear)
-                        .help("Delete this item's change history on this Mac")
+                        .help("Delete this item's change history on \(DeviceWording.thisDevice)")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -239,7 +239,7 @@ struct ItemHistoryView: View {
             Button("Clear History", role: .destructive) { Task { await model.clearLocalHistory() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Earlier values recorded on this Mac are deleted. Password history is part of the item and stays.")
+            Text("Earlier values recorded on \(DeviceWording.thisDevice) are deleted. Password history is part of the item and stays.")
         }
     }
 

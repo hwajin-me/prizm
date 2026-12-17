@@ -1,5 +1,11 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+import UniformTypeIdentifiers
+#endif
 
+#if canImport(AppKit)
 /// The pasteboard every copy action writes to.
 ///
 /// Tests get a private one: the general pasteboard belongs to whoever is using the Mac, and
@@ -20,6 +26,32 @@ protocol SecretPasteboardWriting: AnyObject {
 }
 
 extension NSPasteboard: SecretPasteboardWriting {}
+#else
+@MainActor
+enum AppPasteboard {
+    static let general: UIPasteboard = AppDefaults.isTesting ? .withUniqueName() : .general
+}
+
+/// The pasteboard operations `SecretClipboard` needs on iOS; tests pass a fake.
+@MainActor
+protocol SecretPasteboardWriting: AnyObject {
+    var changeCount: Int { get }
+    /// `expires` is enforced by the system, so the value disappears on time even while Prizm
+    /// is suspended and its own timer cannot run. Nil keeps it until something else is copied.
+    func setSecret(_ value: String, expires: Date?)
+    func clearContents()
+}
+
+extension UIPasteboard: SecretPasteboardWriting {
+    func setSecret(_ value: String, expires: Date?) {
+        // `.localOnly` keeps the value off Universal Clipboard, like `.currentHostOnly` on macOS.
+        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+        if let expires { options[.expirationDate] = expires }
+        setItems([[UTType.utf8PlainText.identifier: value]], options: options)
+    }
+    func clearContents() { items = [] }
+}
+#endif
 
 /// When a copied secret is removed from the clipboard again.
 nonisolated struct SecretClipboardPolicy: Equatable, Sendable {
@@ -71,11 +103,17 @@ final class SecretClipboard {
     func copy(_ value: String, timeout: Duration? = nil) {
         clearTask?.cancel()
         clearTask = nil
+        #if canImport(AppKit)
         // Replaces `clearContents()`: same new change count (the ownership check below relies
         // on it), but the contents stay on this Mac instead of syncing via Handoff.
         pasteboard.prepareForNewContents(with: .currentHostOnly)
         pasteboard.setString(value, forType: .string)
         pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        #else
+        let lifetime = timeout ?? policy.clearAfter
+        pasteboard.setSecret(value, expires: policy.clearsAutomatically
+            ? Date().addingTimeInterval(TimeInterval(lifetime.components.seconds)) : nil)
+        #endif
         guard policy.clearsAutomatically else {
             ownedChangeCount = nil
             return

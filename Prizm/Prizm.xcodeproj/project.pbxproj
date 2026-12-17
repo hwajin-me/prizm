@@ -46,6 +46,7 @@
 		EFB2AB5DB9304DA96604FDD3 /* AccountSwitcherModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A950C4779BAC3BCC63B223B2 /* AccountSwitcherModel.swift */; };
 		A089693F9EE742402C31A9F1 /* LockScreenControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E794E262A5F4DD21A045799E /* LockScreenControls.swift */; };
 		9C6A203BC9F5FCEDB42EC7F6 /* AccountFooterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12809752A04D999C327E77BD /* AccountFooterView.swift */; };
+		44A3C53197319D2F57B765BB /* AccountRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CE4915A9DBA0A3E73512E71 /* AccountRow.swift */; };
 		16D15F5A4BE7F5DFC1138899 /* AppPasteboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B82A6D9A561EFC0F309E70B9 /* AppPasteboard.swift */; };
 		1700A20210887C3820C0CB28 /* Data/Keychain/BiometricKeychainServiceImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16229ED9EF5043E1AC7EC30D /* Data/Keychain/BiometricKeychainServiceImpl.swift */; };
 		18620E5D4C5EEDD5435FAE00 /* SafariSignInDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02B3A12D8FF9EE9C13F35FA8 /* SafariSignInDriver.swift */; };
@@ -190,6 +191,7 @@
 		5D7ED3B7BCFCF1599BE1AC47 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F8789F7099DA11BD44734751 /* Cocoa.framework */; };
 		5E059676E08B66F3DA10EA0E /* Presentation/Settings/BiometricUnlockToggleViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C2A3F663C37BEDCE1DF8343 /* Presentation/Settings/BiometricUnlockToggleViewModel.swift */; };
 		5E156D00F22BB11BDFB32585 /* OneTimeCodeScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D760459B1563C63BA633F596 /* OneTimeCodeScanner.swift */; };
+		567593EF28095A61A36D6AF3 /* OneTimeCodeSetupModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 224FB2A94F36806D466F0B0D /* OneTimeCodeSetupModel.swift */; };
 		5EF546D645F149C4A1162540 /* SafariItemIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 620D67BBF7E047E693526033 /* SafariItemIndex.swift */; };
 		5F3E8D2A1B9C47E6A0F5D2B8 /* PermanentDeleteVaultItemUseCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A4F9E3B2C0D58F7B1A6E3C9 /* PermanentDeleteVaultItemUseCase.swift */; };
 		AEF183566B24D563D3609454 /* PasswordProtectedExportCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E693FE558160912B9B7F107 /* PasswordProtectedExportCrypto.swift */; };
@@ -208,6 +210,7 @@
 		27B1D776620B2A3751D1E381 /* SafariShortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B2F5FCEB44E999C12CB5B33 /* SafariShortcut.swift */; };
 		5F8CB5CB98717000B9F4890B /* SafariInlineMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A41C03C6B82232C300EA7E8 /* SafariInlineMenu.swift */; };
 		6204B895256D6D8F26B2F10A /* Presentation/Settings/SettingsSyncViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 263ADC0184DCC58CD9756B92 /* Presentation/Settings/SettingsSyncViewModel.swift */; };
+		18261088C1EC2780420476CD /* Presentation/Settings/SettingsDurationFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED4455BC58F093DF3D34C97F /* Presentation/Settings/SettingsDurationFormatter.swift */; };
 		626827FFC9A96AAF0426E3C5 /* HotKeyShortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47BDF300863B8C5180AC571A /* HotKeyShortcut.swift */; };
 		62866D5A9D28DBD5B9274BE7 /* AuthenticatorImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E23B0128CE4D2671E6CEF48A /* AuthenticatorImportView.swift */; };
 		6381FFB97828FAE18C5FF9C4 /* SharingSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88BFF5017A9227A1884AF4D1 /* SharingSheets.swift */; };
@@ -225,6 +228,7 @@
 		6BBF455C2A72C1C88FFD8A02 /* ItemMetadataIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ED74E738C7B919BAB4C9419 /* ItemMetadataIcon.swift */; };
 		6BC435AC224A556CA273FFCA /* MenuBarContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E416DDA165B512E9F582CD49 /* MenuBarContent.swift */; };
 		6D7080900A1B20F5F6071829 /* LoginEditForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E8090A01B2C300607182930 /* LoginEditForm.swift */; };
+		F588C412E896DC670C9F36F5 /* LoginEditRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F605FBF485AEF5880680AB2 /* LoginEditRules.swift */; };
 		3E81DE4C4FDD75B2107B7174 /* UsernameGenerateMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D313C4BAB7F5850ED0878A /* UsernameGenerateMenu.swift */; };
 		6DD3309A6BDCC64F854D8C9E /* RawFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C2BEABB748471395CEC2C6 /* RawFolder.swift */; };
 		6DEB0B09CA7069BAF3C5AEF2 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00112233445566778899AA /* DesignSystem.swift */; };
@@ -359,7 +363,9 @@
 		7FE1282DA467AC094BCE6438 /* VaultFileUseCasesImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30DFD10D0542BD34F196942E /* VaultFileUseCasesImpl.swift */; };
 		B03B7DFE20A72789B4814229 /* OnePasswordImportUseCaseImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 930C44D7E5547CC0226C4BE7 /* OnePasswordImportUseCaseImpl.swift */; };
 		B0BF20F4FBF1772735DF4CC9 /* WiFiQRCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = E684059C59553C9A22961E0F /* WiFiQRCode.swift */; };
+		49A7FF1E1B146994DBC496AA /* PlatformImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13D867C4C5940DE841D93A37 /* PlatformImage.swift */; };
 		B11759DE56D34E4199773C2D /* FieldRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E105187F1E54E0E91E82B14 /* FieldRowView.swift */; };
+		82D58FCD21D7F401EA18A9F4 /* SecretGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86B8E1D8577F9A887FA9293C /* SecretGate.swift */; };
 		E570CCEFD0F44335D41B9B18 /* FieldDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 837831FDD2C8B3554F94C094 /* FieldDrag.swift */; };
 		B1335B23AD5F4D1CB28E3F19 /* About/AboutViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEBF74B2F57C4B2D9FAA790B /* About/AboutViewModel.swift */; };
 		B1C2D3E4F5A64791B2C3D4E5 /* SyncTimestampRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C4D5E6F74891A2B3C4D5 /* SyncTimestampRepository.swift */; };
@@ -428,6 +434,8 @@
 		C3DDB598E8834E85833D86FE /* VaultBrowserViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5F177A6089741F69C02E285 /* VaultBrowserViewModel.swift */; };
 		CBCFF6F9D5BC9ED86068B324 /* VaultBrowserViewModel+Undo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C029E6C400C021649BC6EB8 /* VaultBrowserViewModel+Undo.swift */; };
 		8E7947E0F8E7AF7F9CF188A9 /* RemovalUndo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7646AE6E61F71A578139F4AA /* RemovalUndo.swift */; };
+		0CEC9FE62F5F923D804DDDD2 /* VaultMutationControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC534C0DA905B8FF1BCBF75B /* VaultMutationControl.swift */; };
+		112E1A9DCA7E75030750A972 /* VaultMenuAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10AD4F141CEEB5FC1B35C653 /* VaultMenuAction.swift */; };
 		29A94C425BA8645B75BA4965 /* OrganizationPolicyState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0809FF5D595C5D0B2A2950DB /* OrganizationPolicyState.swift */; };
 		DA69389AC1934842B0AA1BCA /* VaultBrowserViewModel+Trash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15A6F3BC9F0BF55AFA527034 /* VaultBrowserViewModel+Trash.swift */; };
 		0972F5F05FFE520D8D919582 /* VaultBrowserViewModel+Archive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14439676BC72F4CE0058F49 /* VaultBrowserViewModel+Archive.swift */; };
@@ -518,6 +526,7 @@
 		EE11223344556677889900BB /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00112233445566778899AA /* DesignSystem.swift */; };
 		14D6C7234BDD773C5FB362C2 /* GlassSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = E977B535B710335F7F8DF1DB /* GlassSurface.swift */; };
 		EFFF154C350840322112BB82 /* NativeControlLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD6F42DDAA8DD4AB1C93C94 /* NativeControlLogic.swift */; };
+		67043E951FC9F583CBED7F16 /* DeviceWording.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE93C77367231BE58229C34D /* DeviceWording.swift */; };
 		F0F34AA024004FDF87259CEC /* SyncResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15F3A553820942CF9B3935FD /* SyncResponse.swift */; };
 		F0FB623252C64DB1F6F21A59 /* CipherMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E5C8073B744BF79C30A5E1 /* CipherMapper.swift */; };
 		668ADA180297D2C0BB04A30C /* EquivalentDomainsMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF66AF94FD4AB77BBBCCB24A /* EquivalentDomainsMapper.swift */; };
@@ -538,6 +547,8 @@
 		FA19185E4A9BDE6B896D4D98 /* NativeContentControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEF015EC56E4D592B9C47C23 /* NativeContentControls.swift */; };
 		FA9A7BD8EC01F10FF12C49CE /* ItemIconEditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34507968AD7058031B2313BB /* ItemIconEditorModel.swift */; };
 		FACE00000000000000000001 /* AppLifetimeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FACE00000000000000000002 /* AppLifetimeController.swift */; };
+		44070399CB8A778B43C008D8 /* SecurityPrompts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14E1D9C9786FB3F5149ED768 /* SecurityPrompts.swift */; };
+		9D135B30EBC3823ECBFB3134 /* RootViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D151DBC0C1603632A3B48E9 /* RootViewModel.swift */; };
 		FCDAB06FF8AC49E09BEE22BF /* SafariPopoverModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 640A35F43ECA4FCF9507C1BB /* SafariPopoverModel.swift */; };
 		607FBA0D1B47BA9D0EB5FC35 /* SafariPopoverAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5F5851B89C5F5468EFC2C5 /* SafariPopoverAppearance.swift */; };
 		61AD872A380D18706CB08E96 /* SafariRowIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01D82BFC1EAB774DFFB558E3 /* SafariRowIcon.swift */; };
@@ -658,6 +669,7 @@
 		257FAE34CC064783806B6A5C /* LoginUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginUseCase.swift; sourceTree = "<group>"; };
 		25F06BFFFB169DF86C05992B /* PendingPasskeyChangeQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingPasskeyChangeQueue.swift; sourceTree = "<group>"; };
 		263ADC0184DCC58CD9756B92 /* Presentation/Settings/SettingsSyncViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation/Settings/SettingsSyncViewModel.swift; sourceTree = "<group>"; };
+		ED4455BC58F093DF3D34C97F /* Presentation/Settings/SettingsDurationFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation/Settings/SettingsDurationFormatter.swift; sourceTree = "<group>"; };
 		26BC006B6790D4C6DEE00D4E /* PhoneNumber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNumber.swift; sourceTree = "<group>"; };
 		26E29F8A3C0FD4454467FAAC /* SafariSignInFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariSignInFlow.swift; sourceTree = "<group>"; };
 		2A2777C0AA51976095C89ACD /* ItemLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemLabel.swift; sourceTree = "<group>"; };
@@ -666,6 +678,7 @@
 		9A39D22CBBE030D2ACC7DBCD /* VaultFileTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultFileTransfer.swift; sourceTree = "<group>"; };
 		2CA4D5E4086CF9415DE476B4 /* CredentialExchange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialExchange.swift; sourceTree = "<group>"; };
 		2DD6F42DDAA8DD4AB1C93C94 /* NativeControlLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeControlLogic.swift; sourceTree = "<group>"; };
+		FE93C77367231BE58229C34D /* DeviceWording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceWording.swift; sourceTree = "<group>"; };
 		2ED74E738C7B919BAB4C9419 /* ItemMetadataIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMetadataIcon.swift; sourceTree = "<group>"; };
 		2FD3789562E4917460CD5AC4 /* CredentialExchangeHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialExchangeHubView.swift; sourceTree = "<group>"; };
 		307CC948198C75F635BE0B89 /* ItemHistoryRepositoryImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemHistoryRepositoryImpl.swift; sourceTree = "<group>"; };
@@ -678,6 +691,7 @@
 		3C24E8E3FF1BF9AB0FA0E33F /* AttachmentIconService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentIconService.swift; sourceTree = "<group>"; };
 		3D7BAEBAFBA84808BD80CA71 /* Presentation/Settings/BiometricUnlockToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation/Settings/BiometricUnlockToggle.swift; sourceTree = "<group>"; };
 		3E105187F1E54E0E91E82B14 /* FieldRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FieldRowView.swift; sourceTree = "<group>"; };
+		86B8E1D8577F9A887FA9293C /* SecretGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretGate.swift; sourceTree = "<group>"; };
 		837831FDD2C8B3554F94C094 /* FieldDrag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FieldDrag.swift; sourceTree = "<group>"; };
 		3F3EE781EFDADCD6F77B41AA /* AppleSyncPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSyncPlanner.swift; sourceTree = "<group>"; };
 		3FBB82A6241244DD890E615C /* EncString.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EncString.swift; sourceTree = "<group>"; };
@@ -775,6 +789,7 @@
 		7C40EE0279BE41BE97FC5942 /* ItemDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemDetailView.swift; sourceTree = "<group>"; };
 		7D25874A14B2430FB85D7DC9 /* VaultRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultRepository.swift; sourceTree = "<group>"; };
 		7E8090A01B2C300607182930 /* LoginEditForm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginEditForm.swift; sourceTree = "<group>"; };
+		8F605FBF485AEF5880680AB2 /* LoginEditRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginEditRules.swift; sourceTree = "<group>"; };
 		C0D313C4BAB7F5850ED0878A /* UsernameGenerateMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsernameGenerateMenu.swift; sourceTree = "<group>"; };
 		7E8F9A0B1C2D3E4F5A6B7C8D /* KeychainService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainService.swift; sourceTree = "<group>"; };
 		81DBDEAA0270497F84F76A29 /* SyncProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncProgressView.swift; sourceTree = "<group>"; };
@@ -881,6 +896,7 @@
 		A950C4779BAC3BCC63B223B2 /* AccountSwitcherModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSwitcherModel.swift; sourceTree = "<group>"; };
 		E794E262A5F4DD21A045799E /* LockScreenControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockScreenControls.swift; sourceTree = "<group>"; };
 		12809752A04D999C327E77BD /* AccountFooterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountFooterView.swift; sourceTree = "<group>"; };
+		9CE4915A9DBA0A3E73512E71 /* AccountRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountRow.swift; sourceTree = "<group>"; };
 		B82A6D9A561EFC0F309E70B9 /* AppPasteboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPasteboard.swift; sourceTree = "<group>"; };
 		B87116D7EFD143826502738A /* OneTimeCodeQR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OneTimeCodeQR.swift; sourceTree = "<group>"; };
 		BB2233445566778899001122 /* OptionKeyMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OptionKeyMonitor.swift; sourceTree = "<group>"; };
@@ -919,6 +935,7 @@
 		D7044163F8FD4199B4925DD2 /* SidebarSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarSelection.swift; sourceTree = "<group>"; };
 		D74AB8686FF289E18FB752FE /* AppleSyncStateStoreImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSyncStateStoreImpl.swift; sourceTree = "<group>"; };
 		D760459B1563C63BA633F596 /* OneTimeCodeScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OneTimeCodeScanner.swift; sourceTree = "<group>"; };
+		224FB2A94F36806D466F0B0D /* OneTimeCodeSetupModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OneTimeCodeSetupModel.swift; sourceTree = "<group>"; };
 		D7C2BEABB748471395CEC2C6 /* RawFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RawFolder.swift; sourceTree = "<group>"; };
 		D8005F5242B0A29496EEB0C2 /* SafeZipArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeZipArchive.swift; sourceTree = "<group>"; };
 		D84348BFDB1232C1DBF6F24A /* CheckBreachedPasswordsUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheckBreachedPasswordsUseCaseImpl.swift; sourceTree = "<group>"; };
@@ -937,6 +954,7 @@
 		E4F5A6B7C8D94893E5F6A7B8 /* SyncTimestampRepositoryImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncTimestampRepositoryImpl.swift; sourceTree = "<group>"; };
 		E5BCB0AB2B854EF8984BC629 /* SafariFillPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariFillPlanner.swift; sourceTree = "<group>"; };
 		E684059C59553C9A22961E0F /* WiFiQRCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiQRCode.swift; sourceTree = "<group>"; };
+		13D867C4C5940DE841D93A37 /* PlatformImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformImage.swift; sourceTree = "<group>"; };
 		E7C45D097668EB8BD6FF6600 /* GitHubSoftwareUpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubSoftwareUpdateService.swift; sourceTree = "<group>"; };
 		E7D9916B5072420494DE6F9F /* VaultBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultBrowserView.swift; sourceTree = "<group>"; };
 		E819470C1E544509A3DDD52F /* PrizmAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrizmAPIClient.swift; sourceTree = "<group>"; };
@@ -977,6 +995,8 @@
 		F5F177A6089741F69C02E285 /* VaultBrowserViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultBrowserViewModel.swift; sourceTree = "<group>"; };
 		2C029E6C400C021649BC6EB8 /* VaultBrowserViewModel+Undo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Undo.swift"; sourceTree = "<group>"; };
 		7646AE6E61F71A578139F4AA /* RemovalUndo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemovalUndo.swift; sourceTree = "<group>"; };
+		BC534C0DA905B8FF1BCBF75B /* VaultMutationControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultMutationControl.swift; sourceTree = "<group>"; };
+		10AD4F141CEEB5FC1B35C653 /* VaultMenuAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultMenuAction.swift; sourceTree = "<group>"; };
 		0809FF5D595C5D0B2A2950DB /* OrganizationPolicyState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizationPolicyState.swift; sourceTree = "<group>"; };
 		15A6F3BC9F0BF55AFA527034 /* VaultBrowserViewModel+Trash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Trash.swift"; sourceTree = "<group>"; };
 		C14439676BC72F4CE0058F49 /* VaultBrowserViewModel+Archive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultBrowserViewModel+Archive.swift"; sourceTree = "<group>"; };
@@ -999,6 +1019,8 @@
 		F8789F7099DA11BD44734751 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
 		F95EFA050DE64617AC5076CD /* CustomFieldsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomFieldsSection.swift; sourceTree = "<group>"; };
 		FACE00000000000000000002 /* AppLifetimeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifetimeController.swift; sourceTree = "<group>"; };
+		14E1D9C9786FB3F5149ED768 /* SecurityPrompts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityPrompts.swift; sourceTree = "<group>"; };
+		4D151DBC0C1603632A3B48E9 /* RootViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootViewModel.swift; sourceTree = "<group>"; };
 		FB2CF533CEA9D8B3CBD261C5 /* CredentialIdentitySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialIdentitySync.swift; sourceTree = "<group>"; };
 		FB71BCE9E539B384ABBE6D69 /* TOTPCodeRowView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TOTPCodeRowView.swift; sourceTree = "<group>"; };
 		7C2625078C0D045B9A6D2862 /* CountdownRingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CountdownRingView.swift; sourceTree = "<group>"; };
@@ -1105,6 +1127,8 @@
 				A8ABEDF96D6E20E6F345FECF /* MenuCommands.swift */,
 				AAA19AFA083B4F68B51A0102 /* SafariAppBridge.swift */,
 				FACE00000000000000000002 /* AppLifetimeController.swift */,
+				14E1D9C9786FB3F5149ED768 /* SecurityPrompts.swift */,
+				4D151DBC0C1603632A3B48E9 /* RootViewModel.swift */,
 				69A70E6D741DFA4595E8FC92 /* AppVisibilityController.swift */,
 				C339B8CCF5C5C4E1F3D8A6D8 /* QuickAccessHotKey.swift */,
 				4309FCE72F6809A40031C9F4 /* AppContainer.swift */,
@@ -1297,6 +1321,7 @@
 				F0E5C8073B744BF79C30A5E1 /* CipherMapper.swift */,
 				BF66AF94FD4AB77BBBCCB24A /* EquivalentDomainsMapper.swift */,
 				E684059C59553C9A22961E0F /* WiFiQRCode.swift */,
+				13D867C4C5940DE841D93A37 /* PlatformImage.swift */,
 				6CA5EB63B4F6EF9A329369EE /* PasskeyCredentialMapper.swift */,
 				440F51D8BCB6B4DAC3A06BA4 /* CredentialExchangeMapper.swift */,
 				9F7DC3CC0D8524A462A6503F /* OnePasswordExportMapper.swift */,
@@ -1379,6 +1404,8 @@
 				F5F177A6089741F69C02E285 /* VaultBrowserViewModel.swift */,
 				2C029E6C400C021649BC6EB8 /* VaultBrowserViewModel+Undo.swift */,
 				7646AE6E61F71A578139F4AA /* RemovalUndo.swift */,
+				BC534C0DA905B8FF1BCBF75B /* VaultMutationControl.swift */,
+				10AD4F141CEEB5FC1B35C653 /* VaultMenuAction.swift */,
 				0809FF5D595C5D0B2A2950DB /* OrganizationPolicyState.swift */,
 				15A6F3BC9F0BF55AFA527034 /* VaultBrowserViewModel+Trash.swift */,
 				C14439676BC72F4CE0058F49 /* VaultBrowserViewModel+Archive.swift */,
@@ -1466,15 +1493,18 @@
 				CEF015EC56E4D592B9C47C23 /* NativeContentControls.swift */,
 				F7EBD6395982CA6E71F135F9 /* NativeInputControls.swift */,
 				2DD6F42DDAA8DD4AB1C93C94 /* NativeControlLogic.swift */,
+				FE93C77367231BE58229C34D /* DeviceWording.swift */,
 				F8197007AA7E412D96A52B14 /* MaskedFieldView.swift */,
 				BB2233445566778899001122 /* OptionKeyMonitor.swift */,
 				3E105187F1E54E0E91E82B14 /* FieldRowView.swift */,
+				86B8E1D8577F9A887FA9293C /* SecretGate.swift */,
 				837831FDD2C8B3554F94C094 /* FieldDrag.swift */,
 				2A2777C0AA51976095C89ACD /* ItemLabel.swift */,
 				94AA68DDB9EAB7DC7553884C /* URIRowView.swift */,
 				87629CFF5CFE4B4FA41EFC3C /* FaviconView.swift */,
 				B82A6D9A561EFC0F309E70B9 /* AppPasteboard.swift */,
 				12809752A04D999C327E77BD /* AccountFooterView.swift */,
+				9CE4915A9DBA0A3E73512E71 /* AccountRow.swift */,
 				E794E262A5F4DD21A045799E /* LockScreenControls.swift */,
 				A950C4779BAC3BCC63B223B2 /* AccountSwitcherModel.swift */,
 				3C24E8E3FF1BF9AB0FA0E33F /* AttachmentIconService.swift */,
@@ -1535,6 +1565,7 @@
 				B3F1B796BB1158235E985D9A /* Presentation/Watchtower/SecurityCheckViewModel.swift */,
 				FEF16CF8CAFB7DC99B89F06C /* Presentation/Watchtower/SecurityCheckView.swift */,
 				263ADC0184DCC58CD9756B92 /* Presentation/Settings/SettingsSyncViewModel.swift */,
+				ED4455BC58F093DF3D34C97F /* Presentation/Settings/SettingsDurationFormatter.swift */,
 				B2299931A39F1EB8BFE320F4 /* Presentation/Settings/CustomFieldSettingsView.swift */,
 				FE9F58929718A624C6AB4867 /* Presentation/Settings/QuickAccessShortcutSettings.swift */,
 				9B3612F5D2A73538C5CDED0C /* Presentation/Settings/SoftwareUpdateSettingsView.swift */,
@@ -1606,8 +1637,10 @@
 				34507968AD7058031B2313BB /* ItemIconEditorModel.swift */,
 				5C607080900A10E4E5F60718 /* EditFieldRow.swift */,
 				7E8090A01B2C300607182930 /* LoginEditForm.swift */,
+				8F605FBF485AEF5880680AB2 /* LoginEditRules.swift */,
 				C0D313C4BAB7F5850ED0878A /* UsernameGenerateMenu.swift */,
 				D760459B1563C63BA633F596 /* OneTimeCodeScanner.swift */,
+				224FB2A94F36806D466F0B0D /* OneTimeCodeSetupModel.swift */,
 				90A0B1C2D3E4F02829304050 /* CardEditForm.swift */,
 				B2C1D2E3F400A04A40506070 /* IdentityEditForm.swift */,
 				D4E3F400A1B2C06C60708090 /* SecureNoteEditForm.swift */,
@@ -2168,6 +2201,7 @@
 				FA19185E4A9BDE6B896D4D98 /* NativeContentControls.swift in Sources */,
 				DAAC750B1E9FFE44481F0AF7 /* NativeInputControls.swift in Sources */,
 				EFFF154C350840322112BB82 /* NativeControlLogic.swift in Sources */,
+				67043E951FC9F583CBED7F16 /* DeviceWording.swift in Sources */,
 				9B3412B1F4F648DEBC7BFC94 /* ContrastAwareOpacity.swift in Sources */,
 				967254DE6EE74766B9E011A5 /* OptionalAnimation.swift in Sources */,
 				6A563BC5058D474D9C84561E /* Account.swift in Sources */,
@@ -2200,6 +2234,8 @@
 				EA3C9BDD2778B295281494DE /* MenuCommands.swift in Sources */,
 				AAA19AFA083B4F68B51A0101 /* SafariAppBridge.swift in Sources */,
 				FACE00000000000000000001 /* AppLifetimeController.swift in Sources */,
+				44070399CB8A778B43C008D8 /* SecurityPrompts.swift in Sources */,
+				9D135B30EBC3823ECBFB3134 /* RootViewModel.swift in Sources */,
 				88FA15FD8254F96B8684A9AB /* AppVisibilityController.swift in Sources */,
 				7CEE0480148F5D36B0A45A4E /* QuickAccessHotKey.swift in Sources */,
 				B1335B23AD5F4D1CB28E3F19 /* About/AboutViewModel.swift in Sources */,
@@ -2270,12 +2306,14 @@
 				FE3145A0627D44CABC58ADCE /* MaskedFieldView.swift in Sources */,
 				AA1122334455667788990011 /* OptionKeyMonitor.swift in Sources */,
 				B11759DE56D34E4199773C2D /* FieldRowView.swift in Sources */,
+				82D58FCD21D7F401EA18A9F4 /* SecretGate.swift in Sources */,
 				E570CCEFD0F44335D41B9B18 /* FieldDrag.swift in Sources */,
 				14EE9DD730E72AB5C007BB44 /* ItemLabel.swift in Sources */,
 				79DD4C4273353B3BF89A2023 /* URIRowView.swift in Sources */,
 				98E8E51C9AD5496C88E0ABD3 /* FaviconView.swift in Sources */,
 				16D15F5A4BE7F5DFC1138899 /* AppPasteboard.swift in Sources */,
 				9C6A203BC9F5FCEDB42EC7F6 /* AccountFooterView.swift in Sources */,
+				44A3C53197319D2F57B765BB /* AccountRow.swift in Sources */,
 				A089693F9EE742402C31A9F1 /* LockScreenControls.swift in Sources */,
 				EFB2AB5DB9304DA96604FDD3 /* AccountSwitcherModel.swift in Sources */,
 				200C359088309569342416B9 /* AttachmentIconService.swift in Sources */,
@@ -2283,6 +2321,8 @@
 				C3DDB598E8834E85833D86FE /* VaultBrowserViewModel.swift in Sources */,
 				CBCFF6F9D5BC9ED86068B324 /* VaultBrowserViewModel+Undo.swift in Sources */,
 				8E7947E0F8E7AF7F9CF188A9 /* RemovalUndo.swift in Sources */,
+				0CEC9FE62F5F923D804DDDD2 /* VaultMutationControl.swift in Sources */,
+				112E1A9DCA7E75030750A972 /* VaultMenuAction.swift in Sources */,
 				29A94C425BA8645B75BA4965 /* OrganizationPolicyState.swift in Sources */,
 				DA69389AC1934842B0AA1BCA /* VaultBrowserViewModel+Trash.swift in Sources */,
 				0972F5F05FFE520D8D919582 /* VaultBrowserViewModel+Archive.swift in Sources */,
@@ -2344,6 +2384,7 @@
 				F6A7B8C9D0E14CF3A4B5C6D7 /* CipherMapper.swift in Sources */,
 				51DF5F9D3A43C3E277E76884 /* EquivalentDomainsMapper.swift in Sources */,
 				B0BF20F4FBF1772735DF4CC9 /* WiFiQRCode.swift in Sources */,
+				49A7FF1E1B146994DBC496AA /* PlatformImage.swift in Sources */,
 				4311F4486A4792300DBAFE62 /* PasskeyCredentialMapper.swift in Sources */,
 				E1E74658EE1F03AC7B7AE1F2 /* CredentialExchangeMapper.swift in Sources */,
 				0DE2F61C78CE21B109A4670C /* OnePasswordExportMapper.swift in Sources */,
@@ -2379,8 +2420,10 @@
 				FA9A7BD8EC01F10FF12C49CE /* ItemIconEditorModel.swift in Sources */,
 				4B506070809000D3D4E5F607 /* EditFieldRow.swift in Sources */,
 				6D7080900A1B20F5F6071829 /* LoginEditForm.swift in Sources */,
+				F588C412E896DC670C9F36F5 /* LoginEditRules.swift in Sources */,
 				3E81DE4C4FDD75B2107B7174 /* UsernameGenerateMenu.swift in Sources */,
 				5E156D00F22BB11BDFB32585 /* OneTimeCodeScanner.swift in Sources */,
+				567593EF28095A61A36D6AF3 /* OneTimeCodeSetupModel.swift in Sources */,
 				8F900A1B2C3D401718293040 /* CardEditForm.swift in Sources */,
 				A1B0C1D2E3F4003930405060 /* IdentityEditForm.swift in Sources */,
 				C3D2E3F400A1B05B50607080 /* SecureNoteEditForm.swift in Sources */,
@@ -2502,6 +2545,7 @@
 				8812BDBA81C4885E0C8756CE /* Presentation/Watchtower/SecurityCheckViewModel.swift in Sources */,
 				9692181FCAA35FB058269814 /* Presentation/Watchtower/SecurityCheckView.swift in Sources */,
 				6204B895256D6D8F26B2F10A /* Presentation/Settings/SettingsSyncViewModel.swift in Sources */,
+				18261088C1EC2780420476CD /* Presentation/Settings/SettingsDurationFormatter.swift in Sources */,
 				021CEE7EBD7F0E393C4D6D12 /* Presentation/Settings/CustomFieldSettingsView.swift in Sources */,
 				333A453C4F7C29B0A5F95828 /* Presentation/Settings/QuickAccessShortcutSettings.swift in Sources */,
 				ED0444E3BEEDFBC3F0C054C2 /* Presentation/Settings/SoftwareUpdateSettingsView.swift in Sources */,

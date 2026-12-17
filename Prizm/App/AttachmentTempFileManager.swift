@@ -1,4 +1,8 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import Foundation
 import os.log
 
@@ -43,6 +47,11 @@ nonisolated final class AttachmentTempFileManager: TempFileManaging, @unchecked 
     /// Transfer scratch space purged together with this folder; tests pass their own.
     private let transferScratch: TransferScratch
     private var entries: [Entry] = []
+    #if canImport(AppKit)
+    private static let willTerminate = NSApplication.willTerminateNotification
+    #else
+    private static let willTerminate = UIApplication.willTerminateNotification
+    #endif
     private let lock = NSLock()
     private var observers: [NSObjectProtocol] = []
 
@@ -69,7 +78,7 @@ nonisolated final class AttachmentTempFileManager: TempFileManaging, @unchecked 
             self?.removeAll()
             self?.purgeTransferScratch()
         })
-        observers.append(center.addObserver(forName: NSApplication.willTerminateNotification,
+        observers.append(center.addObserver(forName: Self.willTerminate,
                                             object: nil, queue: nil) { [weak self] _ in
             self?.removeAll()
             self?.purgeTransferScratch()

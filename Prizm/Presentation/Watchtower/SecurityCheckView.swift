@@ -149,7 +149,7 @@ struct SecurityCheckView: View {
             ignoredSection
 
             Section {
-                Text("Security Check runs on this Mac. It doesn’t check which websites offer one-time codes, because that needs a third-party list of sites.")
+                Text("Security Check runs on \(DeviceWording.thisDevice). It doesn’t check which websites offer one-time codes, because that needs a third-party list of sites.")
                     .font(Typography.utility)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -272,7 +272,7 @@ struct SecurityCheckView: View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
             Label("Breached passwords", systemImage: SecurityIssueKind.breached.symbol)
                 .font(Typography.fieldLabelProminent)
-            Text("Optional. Prizm sends the first 5 characters of each password’s SHA-1 hash to the Have I Been Pwned service (api.pwnedpasswords.com) and compares the answers on this Mac. Your passwords and full hashes never leave this Mac. Items that ask for your master password are skipped.")
+            Text("Optional. Prizm sends the first 5 characters of each password’s SHA-1 hash to the Have I Been Pwned service (api.pwnedpasswords.com) and compares the answers on \(DeviceWording.thisDevice). Your passwords and full hashes never leave \(DeviceWording.thisDevice). Items that ask for your master password are skipped.")
                 .font(Typography.utility)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

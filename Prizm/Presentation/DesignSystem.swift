@@ -173,7 +173,7 @@ enum Spacing {
 /// Reserve Liquid Glass for the separate navigation and action layer.
 struct AuthCardSurface: ViewModifier {
     func body(content: Content) -> some View {
-        content.background(Color(nsColor: .windowBackgroundColor),
+        content.background(Color.platformWindowBackground,
                            in: RoundedRectangle(cornerRadius: Spacing.authCardCornerRadius))
     }
 }
@@ -350,6 +350,7 @@ enum FeedbackTiming {
     static let inlineCopied: Duration = .milliseconds(800)
 }
 
+#if canImport(AppKit)
 // SwiftUI has no titlebarSeparatorStyle modifier
 // for a view (including sheet windows). Keep this small AppKit bridge shared by
 // production scenes and the offscreen window tests.
@@ -378,14 +379,57 @@ private struct PrizmWindowAccessor: NSViewRepresentable {
         if let window = view.window { PrizmWindowChrome.apply(to: window) }
     }
 }
+#endif
+
+extension Color {
+    /// The system window background of each platform.
+    static var platformWindowBackground: Color {
+        #if canImport(AppKit)
+        Color(nsColor: .windowBackgroundColor)
+        #else
+        Color(uiColor: .systemGroupedBackground)
+        #endif
+    }
+    static var platformControlBackground: Color {
+        #if canImport(AppKit)
+        Color(nsColor: .controlBackgroundColor)
+        #else
+        Color(uiColor: .secondarySystemBackground)
+        #endif
+    }
+    static var platformSeparator: Color {
+        #if canImport(AppKit)
+        Color(nsColor: .separatorColor)
+        #else
+        Color(uiColor: .separator)
+        #endif
+    }
+}
 
 extension View {
     func prizmWindowChrome() -> some View {
+        #if canImport(AppKit)
         self.background { PrizmWindowAccessor().frame(width: 0, height: 0) }
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             // Every window and sheet root passes here, so Settings > Appearance reaches all of them.
             .interfaceAppearance()
+        #else
+        // iOS has no window chrome to adjust; sheets and scenes still follow the appearance.
+        self.interfaceAppearance()
+        #endif
+    }
+}
+
+extension View {
+    /// A sheet's Cancel and Save live in its toolbar. macOS draws that along the sheet's edge by
+    /// itself; iOS draws it only inside a navigation container.
+    @ViewBuilder func sheetNavigation() -> some View {
+        #if os(iOS)
+        NavigationStack { self }
+        #else
+        self
+        #endif
     }
 }
 
@@ -536,6 +580,7 @@ nonisolated struct ThemePalette: Equatable, Sendable {
     }
 
     private static func dynamic(light: UInt32, dark: UInt32, increasedLight: UInt32, increasedDark: UInt32) -> Color {
+        #if canImport(AppKit)
         Color(nsColor: NSColor(name: nil) { appearance in
             let match = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
                                                     .accessibilityHighContrastDarkAqua])
@@ -547,12 +592,23 @@ nonisolated struct ThemePalette: Equatable, Sendable {
             }
             return ThemePalette.nsColor(value)
         })
+        #else
+        Color(uiColor: UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let value = traits.accessibilityContrast == .high
+                ? (isDark ? increasedDark : increasedLight) : (isDark ? dark : light)
+            return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                           blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+        })
+        #endif
     }
 
+    #if canImport(AppKit)
     static func nsColor(_ value: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
                 blue: CGFloat(value & 0xFF) / 255, alpha: 1)
     }
+    #endif
 
     /// WCAG 2.2 contrast ratio between two sRGB colors (1...21).
     static func contrast(_ first: UInt32, _ second: UInt32) -> Double {
@@ -607,8 +663,12 @@ nonisolated final class InterfaceAppearance: Observable, Sendable {
     // MARK: Token helpers
 
     static func points(_ base: CGFloat) -> CGFloat {
+        #if os(iOS)
+        return base
+        #else
         let scale = shared.values.size.scale
         return scale == 1 ? base : (base * scale).rounded(toPlaces: 1)
+        #endif
     }
 
     static func listPoints(_ base: CGFloat) -> CGFloat {
@@ -620,9 +680,15 @@ nonisolated final class InterfaceAppearance: Observable, Sendable {
     /// The system text style at the default size (exactly as before); a fixed size scaled
     /// from the style's macOS point size otherwise.
     static func font(_ base: Font, points: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
+        // iOS text follows Dynamic Type. The interface size is a Mac setting that syncs, and
+        // must not shrink text on an iPhone.
+        #if os(iOS)
+        return base
+        #else
         let scale = shared.values.size.scale
         guard scale != 1 else { return base }
         return .system(size: (points * scale).rounded(toPlaces: 1), weight: weight ?? .regular, design: design ?? .default)
+        #endif
     }
 
     // MARK: Sharing with the extensions

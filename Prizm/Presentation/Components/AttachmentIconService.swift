@@ -12,7 +12,7 @@ final class AttachmentIconService {
     var upload: (any UploadAttachmentUseCase)?
     var download: (any DownloadAttachmentUseCase)?
     var delete: (any DeleteAttachmentUseCase)?
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache = NSCache<NSString, PlatformImage>()
 
     private var lockObserver: AnyCancellable?
     private var generation = 0
@@ -203,13 +203,13 @@ final class AttachmentIconService {
     /// URL icons on their fallback.
     var urlLoader: (any MetadataIconLoading)?
 
-    func image(url: URL) async -> NSImage? {
+    func image(url: URL) async -> PlatformImage? {
         try? await loadImage(url: url)
     }
 
     /// Like `image(url:)`, but says why an icon the user chose cannot be shown.
     /// Throws `CancellationError` when the request was superseded (navigation, lock).
-    func loadImage(url: URL) async throws -> NSImage {
+    func loadImage(url: URL) async throws -> PlatformImage {
         let key = url.absoluteString as NSString
         if let image = cache.object(forKey: key) { return image }
         guard let urlLoader else { throw MetadataIconError.unavailable }
@@ -218,7 +218,7 @@ final class AttachmentIconService {
         guard !Task.isCancelled, currentGeneration == generation else { throw CancellationError() }
         guard let thumbnail = await Self.displayThumbnail(data) else { throw MetadataIconError.notAnImage }
         guard currentGeneration == generation, !Task.isCancelled else { throw CancellationError() }
-        let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+        let image = PlatformImage(retinaImage: thumbnail)
         cache.setObject(image, forKey: key, cost: data.count)
         return image
     }
@@ -232,7 +232,7 @@ final class AttachmentIconService {
     /// decrypting it again. `data` is the processed icon (`process`), already in memory.
     func prime(item: VaultItem, id: String, data: Data) {
         guard data.count <= Limits.iconBytes, let thumbnail = Self.makeThumbnail(data) else { return }
-        let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+        let image = PlatformImage(retinaImage: thumbnail)
         cache.setObject(image, forKey: Self.cacheKey(item: item, id: id) as NSString,
                         cost: thumbnail.bytesPerRow * thumbnail.height)
     }
@@ -240,7 +240,7 @@ final class AttachmentIconService {
     /// The custom icon already in memory for this item, or nil: never downloads, decrypts or
     /// fetches. For the Safari popover, which shows only icons the app has drawn itself.
     /// A symbol icon has no image, so it is nil too.
-    func cachedImage(item: VaultItem, icon: ItemMetadata.Icon) -> NSImage? {
+    func cachedImage(item: VaultItem, icon: ItemMetadata.Icon) -> PlatformImage? {
         switch icon {
         case .attachment(let id): cache.object(forKey: Self.cacheKey(item: item, id: id) as NSString)
         case .url(let url): cache.object(forKey: url.absoluteString as NSString)
@@ -256,7 +256,7 @@ final class AttachmentIconService {
     /// Prizm's own uploads (`prizm-icon.png`) are at most `Limits.iconBytes`; attachments named
     /// `icon.*` (`ItemIconAttachment`) at most `ItemIconAttachment.maximumBytes`, checked from
     /// the encrypted size before downloading. SVG goes through `svgThumbnail`.
-    func image(item: VaultItem, id: String) async -> NSImage? {
+    func image(item: VaultItem, id: String) async -> PlatformImage? {
         let key = Self.cacheKey(item: item, id: id)
         if let image = cache.object(forKey: key as NSString) { return image }
         guard !failedKeys.contains(key),
@@ -285,7 +285,7 @@ final class AttachmentIconService {
                 Logger(subsystem: "com.prizm", category: "MetadataIcon").info("Attachment icon could not be decoded")
                 return nil
             }
-            let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+            let image = PlatformImage(retinaImage: thumbnail)
             cache.setObject(image, forKey: key as NSString, cost: thumbnail.bytesPerRow * thumbnail.height)
             return image
         } catch is CancellationError {
@@ -325,10 +325,11 @@ final class AttachmentIconService {
         return true
     }
 
-    /// Renders a safe SVG (`isSafeSVG`) with the system renderer (`NSImage`, which draws
+    /// Renders a safe SVG (`isSafeSVG`) with the system renderer (`PlatformImage`, which draws
     /// static SVG and runs no scripts) into a `Limits.displayPixels` square bitmap.
     @concurrent static func svgThumbnail(_ data: Data) async -> CGImage? {
-        guard isSafeSVG(data), let image = NSImage(data: data),
+        #if canImport(AppKit)
+        guard isSafeSVG(data), let image = PlatformImage(data: data),
               image.size.width > 0, image.size.height > 0 else { return nil }
         let side = Limits.displayPixels
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -345,6 +346,10 @@ final class AttachmentIconService {
         context.draw(bitmap, in: CGRect(x: (CGFloat(side) - width) / 2, y: (CGFloat(side) - height) / 2,
                                         width: width, height: height))
         return context.makeImage()
+        #else
+        // UIKit cannot rasterize a vector image file; the caller shows the site icon or symbol.
+        return nil
+        #endif
     }
 }
 

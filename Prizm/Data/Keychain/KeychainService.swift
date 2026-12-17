@@ -67,6 +67,10 @@ nonisolated struct SystemSecItemClient: SecItemClient {
     // receive interaction-not-allowed during this short synchronous window.
     private static let interactionLock = NSRecursiveLock()
     func withoutInteraction<T>(_ body: () throws -> T) throws -> T {
+        #if !os(macOS)
+        // The switch belongs to the legacy keychain, which only macOS has.
+        return try body()
+        #else
         Self.interactionLock.lock()
         defer { Self.interactionLock.unlock() }
         var allowed = DarwinBoolean(false)
@@ -81,25 +85,43 @@ nonisolated struct SystemSecItemClient: SecItemClient {
             }
         }
         return try body()
+        #endif
     }
+
+    /// Security goal: iOS has a single keychain and ignores `kSecUseDataProtectionKeychain`.
+    /// The migration and sign-in clean-up above ask for the legacy keychain by passing `false`;
+    /// on iOS that query would match, and then delete, the live session. Such queries
+    /// therefore never reach the system here: the legacy keychain is reported as empty.
+    private static func targetsMissingLegacyKeychain(_ query: [CFString: Any]) -> Bool {
+        #if os(macOS)
+        false
+        #else
+        query[kSecUseDataProtectionKeychain] as? Bool == false
+        #endif
+    }
+
     // Every real SecItem call passes through these four, so they are where a fixture run
     // that was wired to the real keychain by mistake is stopped (see `FixtureIsolation`).
     func copyMatching(_ query: [CFString: Any]) -> (OSStatus, AnyObject?) {
         FixtureIsolation.assertRealKeychainAllowed()
+        if Self.targetsMissingLegacyKeychain(query) { return (errSecItemNotFound, nil) }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result)
     }
     func add(_ attributes: [CFString: Any]) -> OSStatus {
         FixtureIsolation.assertRealKeychainAllowed()
+        if Self.targetsMissingLegacyKeychain(attributes) { return errSecNotAvailable }
         return SecItemAdd(attributes as CFDictionary, nil)
     }
     func update(_ query: [CFString: Any], attributes: [CFString: Any]) -> OSStatus {
         FixtureIsolation.assertRealKeychainAllowed()
+        if Self.targetsMissingLegacyKeychain(query) { return errSecItemNotFound }
         return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
     }
     func delete(_ query: [CFString: Any]) -> OSStatus {
         FixtureIsolation.assertRealKeychainAllowed()
+        if Self.targetsMissingLegacyKeychain(query) { return errSecItemNotFound }
         return SecItemDelete(query as CFDictionary)
     }
 }
@@ -587,6 +609,11 @@ nonisolated final class KeychainServiceImpl: KeychainService, @unchecked Sendabl
             self.useDataProtectionKeychain = explicit
             return
         }
+        #if !os(macOS)
+        // Only macOS has a legacy keychain to fall back to. Probing would also pick that
+        // fallback whenever the app starts while the device is locked.
+        self.useDataProtectionKeychain = true
+        #else
         // Probe whether the data protection keychain is *writable*. Unsigned builds
         // (Homebrew, teamless local builds) lack the `keychain-access-groups`
         // entitlement and must fall back to the legacy login keychain — #60.
@@ -627,6 +654,7 @@ nonisolated final class KeychainServiceImpl: KeychainService, @unchecked Sendabl
         } else {
             logger.info("Data protection keychain unavailable (status \(status)) — falling back to login keychain")
         }
+        #endif
     }
 
     /// Returns the base Keychain query dictionary for `key`.

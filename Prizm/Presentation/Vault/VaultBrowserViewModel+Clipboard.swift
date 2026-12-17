@@ -1,10 +1,15 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import Combine
 import Foundation
 import os.log
 import SwiftUI
 
 extension VaultBrowserViewModel {
+    #if canImport(AppKit)
     /// Pasteboard type from the nspasteboard.org convention (http://nspasteboard.org). Clipboard
     /// managers that honor it, such as most password-aware ones, skip items carrying it.
     nonisolated static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
@@ -20,6 +25,10 @@ extension VaultBrowserViewModel {
         // The marker's value is ignored by consumers; only its presence matters.
         pasteboard.setString("", forType: concealedType)
     }
+    #else
+    /// The same marker; some iOS clipboard apps honor it too.
+    nonisolated static let concealedType = UIPasteboard.Name(rawValue: "org.nspasteboard.ConcealedType")
+    #endif
 
     /// Copies `value` to the pasteboard and schedules a 30-second auto-clear (FR-011).
     /// Shows a short "Copied" capsule and has VoiceOver announce it; the value is never spoken.

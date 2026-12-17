@@ -508,10 +508,16 @@ actor PrizmAPIClientImpl: PrizmAPIClientProtocol {
     // deviceType 7 = macOS desktop per the Bitwarden DeviceType enum:
     // https://github.com/bitwarden/server/blob/main/src/Core/Enums/DeviceType.cs
     enum ClientHeaders {  // Internal, not private: used by the extensions in PrizmAPIClient+*.swift.
+        #if os(iOS)
+        // The server registers "mobile" for phone clients; 1 = iOS in the same DeviceType enum.
+        static let clientId      = "mobile"
+        static let deviceType    = "1"
+        #else
         static let clientId      = "desktop"
+        static let deviceType    = "7"
+        #endif
         // Vaultwarden gates SSH key ciphers (type 5) behind >= 2024.12.0.
         static let clientVersion = "2024.12.0"
-        static let deviceType    = "7"
         static let userAgent     = "Prizm/2024.12.0"
     }
 

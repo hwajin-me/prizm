@@ -27,7 +27,7 @@ nonisolated struct IconImagePayload: Transferable, Sendable {
 /// The icon as it will be stored: a just-chosen image, the custom icon, or the fallback tile.
 struct ItemIconPreview: View {
     let value: String
-    var localImage: NSImage?
+    var localImage: PlatformImage?
     var pendingImage: Data?
     var item: VaultItem?
     let fallbackSymbol: String
@@ -36,7 +36,7 @@ struct ItemIconPreview: View {
     var body: some View {
         Group {
             if let image = shownImage {
-                Image(nsImage: image).resizable().scaledToFit().frame(width: size, height: size)
+                Image(platformImage: image).resizable().scaledToFit().frame(width: size, height: size)
             } else if let icon = ItemMetadata.parseIcon(value) {
                 ItemMetadataIcon(icon: icon, load: nil, item: item, fallbackSymbol: fallbackSymbol, size: size)
             } else {
@@ -47,8 +47,8 @@ struct ItemIconPreview: View {
     }
 
     /// A chosen image is shown only while it is still the icon (a symbol chosen later wins).
-    private var shownImage: NSImage? {
-        if let pendingImage { return localImage ?? NSImage(data: pendingImage) }
+    private var shownImage: PlatformImage? {
+        if let pendingImage { return localImage ?? PlatformImage(data: pendingImage) }
         guard case .attachment = ItemMetadata.parseIcon(value) else { return nil }
         return localImage
     }

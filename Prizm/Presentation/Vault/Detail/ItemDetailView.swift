@@ -19,6 +19,8 @@ struct ItemDetailView: View {
     var makeAddAttachmentViewModel: ((String) -> AttachmentAddViewModel)? = nil
     /// Factory that creates an `AttachmentBatchViewModel` for a drag-and-drop upload.
     var makeBatchAttachmentViewModel: ((String) -> AttachmentBatchViewModel)? = nil
+    /// Replaces the open panel behind "Add Attachment": iOS shows its own file importer.
+    var onAddAttachment: (() -> Void)? = nil
     /// Factory for `AttachmentRowViewModel` — passed to `AttachmentsSectionView` so each
     /// row gets its own ViewModel instance (Constitution §II decoupling).
     var makeAttachmentRowViewModel: ((String, Attachment) -> AttachmentRowViewModel)? = nil
@@ -149,7 +151,12 @@ struct ItemDetailView: View {
             .environment(\.itemEditBlockedReason, permissions(for: item).edit ? nil : ItemPermissions.readOnlyReason)
             .id(item.id)
             .formStyle(.grouped)
+            #if os(macOS)
             .contentMargins(.horizontal, sideMargin, for: .scrollContent)
+            #else
+            // Zero would remove the cards' own side margins on a phone.
+            .contentMargins(.horizontal, sideMargin > 0 ? sideMargin : nil, for: .scrollContent)
+            #endif
             .contentMargins(.vertical, compactHeight ? Spacing.small : Spacing.footerPadding, for: .scrollContent)
             #if os(iOS)
             .listSectionSpacing(compactHeight ? Spacing.cardTop : Spacing.pageMargin)
@@ -208,6 +215,7 @@ struct ItemDetailView: View {
                     // Discard and Esc keep working so the sheet can always be left.
                     ItemEditView(viewModel: vm, isPresented: $isEditSheetPresented,
                                  onDelete: onSoftDelete)
+                        .sheetNavigation()
                         .environment(\.vaultReadOnly, readOnly)
                         .safeAreaInset(edge: .top) { offlineEditingNotice }
                 }
@@ -440,7 +448,7 @@ struct ItemDetailView: View {
     private func attachmentsSection(for item: VaultItem) -> some View {
         AttachmentsSectionView(
             attachments:      item.attachments,
-            onAddTapped:      { openAddAttachmentSheet(for: item) },
+            onAddTapped:      { if let onAddAttachment { onAddAttachment() } else { openAddAttachmentSheet(for: item) } },
             onDropFiles:      { urls in openBatchAttachmentSheet(for: item, with: urls) },
             isPicking:        isPickingAttachment,
             makeRowViewModel: makeAttachmentRowViewModel.map { factory in

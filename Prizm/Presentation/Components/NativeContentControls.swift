@@ -55,7 +55,7 @@ struct QuietChip: ViewModifier {
     func body(content: Content) -> some View {
         content
             .secondaryText()
-            .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: ControlMetrics.cardBorderWidth))
+            .overlay(Capsule().strokeBorder(Color.platformSeparator, lineWidth: ControlMetrics.cardBorderWidth))
             .contentShape(.capsule)
     }
 }
@@ -266,10 +266,12 @@ struct LargeTypeView: View {
             }
         }
         .padding(Spacing.pageMargin)
+        #if os(macOS)
         .frame(minWidth: ControlMetrics.editorMinWidth, minHeight: ControlMetrics.compactSheetWidth)
+        #endif
         .onChange(of: phase) { if phase != .active { dismiss() } }
         .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in dismiss() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in dismiss() }
+        .onReceive(NotificationCenter.default.publisher(for: PlatformActivity.didResignActive)) { _ in dismiss() }
     }
 
     static func spoken(_ character: Character) -> String {

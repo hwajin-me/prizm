@@ -1,4 +1,8 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import ImageIO
 import os.log
 
@@ -50,7 +54,7 @@ actor FaviconLoader {
 
     // MARK: - In-memory cache
 
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache = NSCache<NSString, PlatformImage>()
     /// Rows for the same domain share one request.
     private var inFlight: [String: Task<Outcome, Never>] = [:]
     private var generation = 0
@@ -59,7 +63,7 @@ actor FaviconLoader {
     private static let missingLifetime: TimeInterval = 600
 
     private enum Outcome: Sendable {
-        case image(NSImage)
+        case image(PlatformImage)
         /// The service has no icon (or the answer was unusable): remember for a while.
         case missing
         /// Not attempted (row scrolled away, cancelled, server changed): ask again next time.
@@ -108,7 +112,7 @@ actor FaviconLoader {
     /// Returns the favicon for `domain`, or `nil` on any failure (FR-009).
     ///
     /// - Parameter domain: Bare domain (e.g. `"github.com"`), no scheme or path.
-    func favicon(for domain: String) async -> NSImage? {
+    func favicon(for domain: String) async -> PlatformImage? {
         let host = PublicAddressPolicy.normalized(domain)
         guard iconsBase != nil, PublicAddressPolicy.isPublicDomainName(host) else { return nil }
         let key = host as NSString
@@ -126,6 +130,8 @@ actor FaviconLoader {
         return Self.image(of: outcome)
     }
 
+    // Safari popover only: there is no Safari extension on iOS.
+    #if os(macOS)
     /// The icon already in the memory cache for `domain`, as PNG, or nil. Never starts a
     /// request and never reads `URLCache`: the Safari extension's popover is shown only the
     /// icons the app has drawn itself, so asking from Safari reveals no host to the icon
@@ -145,6 +151,7 @@ actor FaviconLoader {
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
     }
+    #endif
 
     /// Clears the in-memory cache (e.g. on sign-out or low-memory warning).
     func clearCache() {
@@ -177,7 +184,7 @@ actor FaviconLoader {
             guard let thumbnail = try await Self.downloadThumbnail(request, session: session) else { return .missing }
             guard requestGeneration == generation, !Task.isCancelled else { return .skipped }
             // Only wraps the already decoded bitmap (no decoding here); views draw it on main.
-            let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+            let image = PlatformImage(retinaImage: thumbnail)
             cache.setObject(image, forKey: host as NSString, cost: thumbnail.bytesPerRow * thumbnail.height)
             return .image(image)
         } catch {
@@ -234,7 +241,7 @@ actor FaviconLoader {
         ] as CFDictionary)
     }
 
-    private static func image(of outcome: Outcome) -> NSImage? {
+    private static func image(of outcome: Outcome) -> PlatformImage? {
         if case .image(let image) = outcome { return image }
         return nil
     }

@@ -41,13 +41,15 @@ struct CustomFieldsEditSection: View {
         Group {
             Section {
                 rows(nil, draft: draft, indices: indices)
+                #if os(macOS)
                 HStack(spacing: Spacing.headerGap) {
                     addFieldMenu(section: nil)
-                    Button("Add Section", systemImage: "rectangle.stack.badge.plus") { addSection() }
-                        .buttonStyle(.borderless)
-                        .disabled(draft.sections.count >= CustomFieldSections.maximumSections)
-                        .help("Group custom fields under a name of your own")
+                    addSectionButton(draft)
                 }
+                #else
+                addFieldMenu(section: nil)
+                addSectionButton(draft)
+                #endif
                 if let refusal {
                     InlineNotice(message: refusal, isError: true)
                 }
@@ -155,6 +157,13 @@ struct CustomFieldsEditSection: View {
             })
     }
 
+    private func addSectionButton(_ draft: CustomFieldSectionDraft) -> some View {
+        Button("Add Section", systemImage: "rectangle.stack.badge.plus") { addSection() }
+            .buttonStyle(.borderless)
+            .disabled(draft.sections.count >= CustomFieldSections.maximumSections)
+            .help("Group custom fields under a name of your own")
+    }
+
     private func addFieldMenu(section: Int?) -> some View {
         Menu("Add Field", systemImage: "plus") {
             Button("Text", systemImage: "textformat") { add(.text, section: section) }
@@ -170,8 +179,10 @@ struct CustomFieldsEditSection: View {
                 }
             }
         }
+        #if os(macOS)
         .menuStyle(.borderlessButton)
         .fixedSize()
+        #endif
         .accessibilityLabel(section == nil ? "Add Field" : "Add Field to this section")
     }
 

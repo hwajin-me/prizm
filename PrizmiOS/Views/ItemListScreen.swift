@@ -1,0 +1,357 @@
+import SwiftUI
+
+/// The Items tab: everything, narrowed with the category menu in the title.
+struct ItemsScreen: View {
+    @ObservedObject var vault: VaultBrowserViewModel
+    @State private var selection: SidebarSelection = .allItems
+
+    private var choices: [SidebarSelection] {
+        [.allItems, .favorites, .verificationCodes] + ItemType.allCases.map(SidebarSelection.type)
+            + ItemTemplate.allCases.map(SidebarSelection.template).filter { (vault.itemCounts[$0] ?? 0) > 0 }
+    }
+
+    var body: some View {
+        ItemListScreen(vault: vault, selection: selection)
+            .toolbarTitleMenu {
+                Picker("Category", selection: $selection) {
+                    ForEach(choices.filter { $0 == .allItems || vault.showsInSidebar($0) }, id: \.self) { Text($0.displayName).tag($0) }
+                }
+            }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { AccountMenu() } }
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One vault list: a category, folder, collection, tag, Codes, Archive or Trash.
+struct ItemListScreen: View {
+    @ObservedObject var vault: VaultBrowserViewModel
+    let selection: SidebarSelection
+    @Environment(VaultCoordinator.self) private var coordinator
+    @State private var editMode = EditMode.inactive
+    @State private var selected: Set<String> = []
+
+    private var isLoaded: Bool { vault.list.pane == selection && !vault.isGlobalSearch }
+    private var isTrash: Bool { selection == .trash }
+
+    private var title: String {
+        switch selection {
+        case .folder(let id): vault.folders.first { $0.id == id }?.name ?? "Folder"
+        case .collection(let id): vault.collections.first { $0.id == id }?.name ?? "Collection"
+        case .organization(let id): vault.organizations.first { $0.id == id }?.name ?? "Organization"
+        default: selection.displayName
+        }
+    }
+
+    var body: some View {
+        content
+            .navigationTitle(title)
+            .toolbar { toolbar }
+            .environment(\.editMode, $editMode)
+            .onAppear(perform: activate)
+            .onChange(of: selection) { stopSelecting(); activate() }
+            .onChange(of: vault.list.items.map(\.id)) { _, ids in selected.formIntersection(ids) }
+    }
+
+    /// The view model holds one list at a time; the screen that is showing claims it.
+    private func activate() {
+        if vault.isGlobalSearch { vault.deactivateGlobalSearch(restoreSelection: false) }
+        if vault.itemSelection != nil { vault.itemSelection = nil }
+        if vault.sidebarSelection != selection { vault.sidebarSelection = selection }
+        else if vault.list.pane != selection { vault.refreshItems() }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !isLoaded {
+            ProgressView("Loading Items…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if selection == .verificationCodes {
+            CodesList(vault: vault, codes: coordinator.container.makeTOTPCodesViewModel)
+        } else if vault.list.items.isEmpty {
+            empty
+        } else {
+            List(selection: $selected) {
+                if isTrash {
+                    Section {} footer: { Text("Items in Trash can be restored until they are deleted permanently.") }
+                }
+                ForEach(vault.list.sections) { section in
+                    Section {
+                        ForEach(section.rows) { row in
+                            NavigationLink(value: VaultRoute.item(row.id)) { ItemRow(row: row, loader: coordinator.container.faviconLoader) }
+                                .modifier(ItemRowActions(vault: vault, row: row))
+                                .tag(row.id)
+                        }
+                    } header: { Text(section.letter).accessibilityAddTraits(.isHeader) }
+                }
+            }
+            .listStyle(.plain)
+            .refreshable { await vault.syncNow() }
+        }
+    }
+
+    private var empty: some View {
+        ScrollView {
+            ContentUnavailableView {
+                Label(emptyText.0, systemImage: vault.listOptions.filter == .all ? "tray" : "line.3.horizontal.decrease")
+            } description: { Text(emptyText.1) } actions: {
+                if vault.listOptions.filter != .all { ClearFilterButton() }
+            }
+            .containerRelativeFrame(.vertical)
+        }
+        .refreshable { await vault.syncNow() }
+    }
+
+    private var emptyText: (String, String) {
+        if vault.listOptions.filter != .all { return ("No Matching Items", "No item here matches the filter “\(vault.listOptions.filter.title)”.") }
+        return switch selection {
+        case .favorites: ("No Favorites", "Items you add to Favorites appear here.")
+        case .folder: ("Empty Folder", "Select items in a list and choose Move to Folder.")
+        case .collection, .organization: ("No Items", "Nothing in this collection is shared with you.")
+        case .archive: ("No Archived Items", "Archive items you want to keep but no longer use. They stay out of search, Security Check and AutoFill.")
+        case .trash: ("Trash Is Empty", "Deleted items appear here.")
+        default: ("No Items", "Items you add appear here.")
+        }
+    }
+
+    // MARK: - Toolbar
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if editMode.isEditing {
+            ToolbarItem(placement: .topBarTrailing) { Button("Done") { stopSelecting() } }
+            ToolbarItemGroup(placement: .bottomBar) { bulkActions }
+        } else {
+            if isTrash {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Empty Trash", role: .destructive) { coordinator.deletionPending = .everything }
+                        .disabled(vault.trashCount == 0).vaultMutationControl()
+                }
+            } else if selection != .archive, selection != .verificationCodes {
+                ToolbarItem(placement: .topBarTrailing) { NewItemButton() }
+            }
+            if selection != .verificationCodes {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Sort and Filter", systemImage: "ellipsis") {
+                        Button("Select Items", systemImage: "checkmark.circle") { withAnimation { editMode = .active } }
+                            .disabled(vault.isReadOnly || vault.list.items.isEmpty)
+                        ListOptionsMenu()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var bulkActions: some View {
+        let ids = Array(selected)
+        let items = vault.list.items.filter { selected.contains($0.id) }
+        Group {
+            if isTrash {
+                Button("Restore") { Task { await vault.restore(ids: ids) }; stopSelecting() }
+                Spacer()
+                Button("Delete", role: .destructive) { coordinator.deletionPending = .items(ids) }
+            } else {
+                let addsFavorite = items.contains { !$0.isFavorite }
+                Button(addsFavorite ? "Add to Favorites" : "Remove from Favorites", systemImage: addsFavorite ? "star" : "star.slash") {
+                    Task { await vault.setFavorite(addsFavorite, ids: ids) }
+                    stopSelecting()
+                }
+                Spacer()
+                Menu("Move to Folder", systemImage: "folder") {
+                    // Organization items live in collections, not in personal folders.
+                    let movable = items.filter { $0.organizationId == nil }.map(\.id)
+                    Button("No Folder") { vault.moveItemsToFolder(itemIds: movable, folderId: nil); stopSelecting() }
+                    ForEach(vault.folders) { folder in
+                        Button(folder.name) { vault.moveItemsToFolder(itemIds: movable, folderId: folder.id); stopSelecting() }
+                    }
+                }
+                Spacer()
+                Button("Move to Trash", systemImage: "trash", role: .destructive) { coordinator.trashPending = ids; stopSelecting() }
+            }
+        }
+        .disabled(selected.isEmpty || vault.isReadOnly)
+    }
+
+    private func stopSelecting() {
+        selected = []
+        withAnimation { editMode = .inactive }
+    }
+}
+
+/// Sort and filter choices; the same synced settings as the Mac list.
+private struct ListOptionsMenu: View {
+    @AppStorage(ItemListSort.defaultsKey, store: AppDefaults.store) private var sort = ItemListSort.name
+    @AppStorage(ItemListSort.descendingKey, store: AppDefaults.store) private var descending = false
+    @AppStorage(ItemListFilter.defaultsKey, store: AppDefaults.store) private var filter = ItemListFilter.all
+
+    var body: some View {
+        Picker("Sort By", selection: $sort) { ForEach(ItemListSort.allCases) { Text($0.title).tag($0) } }
+        Picker("Order", selection: $descending) {
+            Text(sort == .name ? "A to Z" : "Newest First").tag(false)
+            Text(sort == .name ? "Z to A" : "Oldest First").tag(true)
+        }
+        Picker("Show", selection: $filter) { ForEach(ItemListFilter.allCases) { Text($0.title).tag($0) } }
+            .pickerStyle(.menu)
+    }
+}
+
+private struct ClearFilterButton: View {
+    @AppStorage(ItemListFilter.defaultsKey, store: AppDefaults.store) private var filter = ItemListFilter.all
+    var body: some View { Button("Show All Items") { filter = .all } }
+}
+
+// MARK: - Rows
+
+/// Icon, name and subtitle at touch size.
+struct ItemRow: View {
+    let row: ItemListRow
+    let loader: FaviconLoader
+
+    var body: some View {
+        HStack(spacing: MobileMetrics.rowGap) {
+            VaultItemIcon(row: row, faviconLoader: loader, size: MobileMetrics.listIcon)
+                .clipShape(.rect(cornerRadius: MobileMetrics.listIcon / 4, style: .continuous))
+            VStack(alignment: .leading, spacing: MobileMetrics.labelGap) {
+                Text(row.name.isEmpty ? "Untitled" : row.name).lineLimit(1)
+                if let detail = row.matchSummary ?? row.subtitle, !detail.isEmpty {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if row.item.isFavorite {
+                Image(systemName: "star.fill").imageScale(.small).foregroundStyle(.orange).accessibilityLabel("Favorite")
+            }
+        }
+        .frame(minHeight: MobileMetrics.touchTarget)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A row outside the main list (Home), built from an item.
+struct ItemLink: View {
+    @ObservedObject var vault: VaultBrowserViewModel
+    let item: VaultItem
+    @Environment(VaultCoordinator.self) private var coordinator
+
+    var body: some View {
+        NavigationLink(value: VaultRoute.item(item.id)) {
+            ItemRow(row: ItemListRow(item: item, orgName: nil), loader: coordinator.container.faviconLoader)
+        }
+        .contextMenu { ItemActionsMenu(vault: vault, item: item) }
+    }
+}
+
+struct ItemActionsMenu: View {
+    @ObservedObject var vault: VaultBrowserViewModel
+    let item: VaultItem
+    @Environment(VaultCoordinator.self) private var coordinator
+
+    var body: some View {
+        VaultItemActions(item: item, readOnly: vault.isReadOnly, permissions: vault.permissions(for: item)) {
+            coordinator.perform($0, on: item)
+        }
+        if item.isDeleted {
+            Button("Delete Permanently…", systemImage: "trash", role: .destructive) { coordinator.deletionPending = .items([item.id]) }
+                .disabled(vault.isReadOnly || !vault.permissions(for: item).delete)
+        }
+    }
+}
+
+/// Swipes and the touch-and-hold menu of a list row.
+private struct ItemRowActions: ViewModifier {
+    @ObservedObject var vault: VaultBrowserViewModel
+    let row: ItemListRow
+    @Environment(VaultCoordinator.self) private var coordinator
+
+    private var item: VaultItem { row.item }
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { ItemActionsMenu(vault: vault, item: item) }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if item.isDeleted {
+                    Button("Delete", systemImage: "trash", role: .destructive) { coordinator.deletionPending = .items([item.id]) }
+                        .disabled(vault.isReadOnly || !row.permissions.delete)
+                } else {
+                    Button("Trash", systemImage: "trash") { coordinator.perform(.trash, on: item) }
+                        .tint(.red).disabled(vault.isReadOnly || !row.permissions.delete)
+                }
+            }
+            .swipeActions(edge: .leading) {
+                if item.isDeleted {
+                    Button("Restore", systemImage: "arrow.uturn.backward") { coordinator.perform(.restore, on: item) }
+                        .tint(.blue).disabled(vault.isReadOnly || !row.permissions.restore)
+                } else {
+                    if case .login(let login) = item.content, login.password?.isEmpty == false, row.permissions.viewSecrets {
+                        Button("Copy Password", systemImage: "key") { coordinator.perform(.password, on: item) }.tint(.blue)
+                    }
+                    Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "star.slash" : "star") {
+                        coordinator.perform(.favorite, on: item)
+                    }
+                    .tint(.orange).disabled(vault.isReadOnly)
+                }
+            }
+    }
+}
+
+// MARK: - Codes
+
+/// One-time codes with their countdown. Only rows on screen compute a code.
+private struct CodesList: View {
+    @ObservedObject var vault: VaultBrowserViewModel
+    @StateObject private var codes: TOTPCodesViewModel
+    @State private var visible: Set<String> = []
+    @Environment(VaultCoordinator.self) private var coordinator
+    @Environment(\.scenePhase) private var phase
+
+    init(vault: VaultBrowserViewModel, codes: @escaping () -> TOTPCodesViewModel) {
+        self.vault = vault
+        _codes = StateObject(wrappedValue: codes())
+    }
+
+    /// Re-prompt items and hidden-password collections never get a code in the list.
+    private var tracked: [VaultItem] {
+        visible.sorted().compactMap { vault.list.rowsByID[$0] }
+            .filter { $0.permissions.viewSecrets && $0.item.reprompt == 0 }.map(\.item)
+    }
+
+    var body: some View {
+        Group {
+            if vault.list.items.isEmpty {
+                ContentUnavailableView("No Codes", systemImage: "clock",
+                                       description: Text("Logins with a one-time code setup key appear here. Scan a setup QR code in a login’s editor."))
+            } else {
+                List(vault.list.sections.flatMap(\.rows)) { row in
+                    VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                        NavigationLink(value: VaultRoute.item(row.id)) { ItemRow(row: row, loader: coordinator.container.faviconLoader) }
+                        code(row)
+                    }
+                    .onAppear { visible.insert(row.id) }
+                    .onDisappear { visible.remove(row.id) }
+                }
+                .listStyle(.plain)
+                .refreshable { await vault.syncNow() }
+            }
+        }
+        .task(id: tracked) {
+            // Scrolling changes the visible set many times a second; settle first.
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            codes.setVisible(phase == .active, items: tracked)
+        }
+        .onChange(of: phase) { _, phase in if phase == .active { codes.start(items: tracked) } else { codes.stop() } }
+        .onDisappear { codes.stop() }
+    }
+
+    @ViewBuilder private func code(_ row: ItemListRow) -> some View {
+        if !row.permissions.viewSecrets {
+            Label(ItemPermissions.hiddenSecretsReason, systemImage: "eye.slash").font(.footnote).foregroundStyle(.secondary)
+        } else if row.item.reprompt != 0 {
+            Label("Open the item and verify to see its code", systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
+        } else if codes.states[row.id] == .unavailable {
+            Label("Code unavailable. Edit the login to enter its setup key again.", systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(.secondary)
+        } else if let state = codes.states[row.id] {
+            TOTPCodeRowView(itemId: row.id, name: row.name, state: state, showsName: false, showsCountdown: true,
+                            currentCopyValue: { await codes.currentCopyValue(for: row.id) },
+                            onCopy: { vault.copy($0, label: VaultMenuAction.code.copiedLabel, itemID: row.id) })
+        } else {
+            ProgressView().accessibilityLabel("Loading code")
+        }
+    }
+}

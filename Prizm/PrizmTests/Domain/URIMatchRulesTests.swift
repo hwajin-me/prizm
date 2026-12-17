@@ -187,6 +187,8 @@ final class URIMatchRulesTests: XCTestCase {
 
     // MARK: - Safari index
 
+    // The Safari index is Mac only: iOS has no Safari extension.
+    #if os(macOS)
     private func login(_ id: String, _ uri: String, _ type: URIMatchType? = nil) -> VaultItem {
         VaultItem(id: id, name: id, isFavorite: false, isDeleted: false, creationDate: Date(), revisionDate: Date(),
                   content: .login(LoginContent(username: "user", password: "pw", uris: [.init(uri: uri, matchType: type)],
@@ -207,6 +209,7 @@ final class URIMatchRulesTests: XCTestCase {
         XCTAssertEqual(plain.logins(forOrigin: "https://icloud.com", in: items, suffixes: suffixes).map(\.id),
                        ["pattern", "icloud"])
     }
+    #endif
 }
 
 /// Collects reporter calls, which may arrive from any thread.

@@ -24,8 +24,8 @@ struct GlassSurface<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency || contrast == .increased {
             content
-                .background(Color(nsColor: .controlBackgroundColor), in: shape)
-                .overlay { shape.stroke(Color(nsColor: .separatorColor), lineWidth: Spacing.lockFieldBorder) }
+                .background(Color.platformControlBackground, in: shape)
+                .overlay { shape.stroke(Color.platformSeparator, lineWidth: Spacing.lockFieldBorder) }
         } else {
             content.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
         }

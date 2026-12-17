@@ -12,7 +12,7 @@ struct ItemMetadataIcon: View {
     /// Called with the reason a custom web icon failed, or nil once it loaded. Only the detail
     /// header passes this; list rows stay quiet.
     var onFailure: ((String?) -> Void)? = nil
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
 
     var body: some View {
         Group {
@@ -21,7 +21,7 @@ struct ItemMetadataIcon: View {
                 SymbolTile(symbol: name, size: size)
             case .url, .attachment:
                 if let image {
-                    Image(nsImage: image).resizable().scaledToFit().iconTile(size: size)
+                    Image(platformImage: image).resizable().scaledToFit().iconTile(size: size)
                 } else if let faviconLoader, fallbackType == .login {
                     // While loading, or when the image cannot be shown: what the item would show
                     // without a custom icon.
@@ -53,7 +53,7 @@ struct ItemMetadataIcon: View {
                     // Decoded off the main actor and only at display size, like every other icon.
                     if let data = await load(url), let thumbnail = await AttachmentIconService.displayThumbnail(data),
                        !Task.isCancelled {
-                        image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width / 2, height: thumbnail.height / 2))
+                        image = PlatformImage(retinaImage: thumbnail)
                     }
                 }
             } else {

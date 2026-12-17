@@ -154,6 +154,7 @@ Want to shift something up the list? [Open an issue](https://github.com/hwajin-m
 - **Safari only** — There is no extension for Chrome or Firefox. Passwords, one-time codes and passkeys also work wherever macOS AutoFill is offered.
 - **AutoFill needs a signed build** — The AutoFill provider and the Safari extension do not work in unsigned builds.
 - **macOS 26 required** — The app uses SwiftUI features only available in macOS 26.
+- **iOS app: build it yourself** — The iPhone and iPad app (iOS 26) is new and not distributed yet; see [DEVELOPMENT.md](DEVELOPMENT.md#ios-app). Import/export and Apple Passwords sync are on the Mac only.
 - **No offline vault creation** — Creating or editing items requires an active server connection.
 - **Attachment size limit** — Files larger than 500 MB are rejected. Bitwarden-hosted servers require a premium subscription for attachments; Vaultwarden is unaffected.
 

@@ -12,7 +12,7 @@ struct WiFiNetworkSection: View {
 
     @State private var showQR = false
     @State private var showLarger = false
-    @State private var qrImage: NSImage?
+    @State private var qrImage: PlatformImage?
     @AppStorage("secretRevealTimeoutSeconds", store: AppDefaults.store) private var revealTimeout = SecretDisplay.revealTimeoutSeconds
     @AppStorage(SecretVisibility.defaultsKey, store: AppDefaults.store) private var visibleByDefault = false
     @Environment(\.scenePhase) private var scenePhase
@@ -77,8 +77,8 @@ struct WiFiNetworkSection: View {
         .padding(Spacing.pageMargin)
     }
 
-    private func qrCode(_ image: NSImage, side: CGFloat) -> some View {
-        Image(nsImage: image)
+    private func qrCode(_ image: PlatformImage, side: CGFloat) -> some View {
+        Image(platformImage: image)
             .interpolation(.none)
             .resizable()
             .frame(width: side, height: side)

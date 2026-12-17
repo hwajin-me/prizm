@@ -21,12 +21,12 @@ struct FaviconView: View {
     /// Shown instead of the type symbol when no favicon loads, so logins stay distinguishable.
     var monogram: Monogram? = nil
 
-    @State private var image: NSImage? = nil
+    @State private var image: PlatformImage? = nil
 
     var body: some View {
         Group {
             if let img = image {
-                Image(nsImage: img)
+                Image(platformImage: img)
                     .resizable()
                     .interpolation(.medium)
                     .scaledToFit()
@@ -49,5 +49,16 @@ struct FaviconView: View {
             }
             image = await loader.favicon(for: domain)
         }
+    }
+}
+
+extension Image {
+    /// The same image view for AppKit and UIKit images.
+    init(platformImage: PlatformImage) {
+        #if canImport(AppKit)
+        self.init(nsImage: platformImage)
+        #else
+        self.init(uiImage: platformImage)
+        #endif
     }
 }

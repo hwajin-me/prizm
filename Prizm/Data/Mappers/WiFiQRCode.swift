@@ -1,10 +1,14 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreImage.CIFilterBuiltins
 
 /// Platform adapter; the Domain supplies only the interoperable payload.
 enum WiFiQRCode {
     private static let context = CIContext()
-    static func image(payload: String) -> NSImage? {
+    static func image(payload: String) -> PlatformImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(payload.utf8)
         filter.correctionLevel = "M"
@@ -14,6 +18,6 @@ enum WiFiQRCode {
         let background = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: extent)
         let code = output.composited(over: background).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         guard let cgImage = context.createCGImage(code, from: code.extent) else { return nil }
-        return NSImage(cgImage: cgImage, size: .zero)
+        return PlatformImage(fullSize: cgImage)
     }
 }

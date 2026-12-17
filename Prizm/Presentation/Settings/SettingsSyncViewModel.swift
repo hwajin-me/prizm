@@ -21,6 +21,7 @@ final class SettingsSyncViewModel: ObservableObject {
 
     /// Inspect this executable, without reading account or Keychain contents.
     var syncAvailable: Bool {
+        #if os(macOS)
         var code: SecCode?
         var info: CFDictionary?
         var staticCode: SecStaticCode?
@@ -32,6 +33,11 @@ final class SettingsSyncViewModel: ObservableObject {
               let identifier = entitlements["com.apple.developer.ubiquity-kvstore-identifier"] as? String
         else { return false }
         return !identifier.isEmpty
+        #else
+        // iOS has no SecCode API. A build without the entitlement fails `synchronize()`, which
+        // the repository reports as `.unavailable`.
+        return true
+        #endif
     }
 
     var colorScheme: ColorScheme? {
@@ -177,7 +183,9 @@ final class SettingsSyncViewModel: ObservableObject {
         isEnabled = repository.isEnabled
         errorMessage = repository.error?.localizedDescription
         if let errorMessage { AccessibilityNotification.Announcement(errorMessage).post() }
+        #if os(macOS)
         AppVisibilityController.apply(settings)
+        #endif
         onSettingsChanged?(settings)
     }
 }
@@ -206,20 +214,20 @@ struct SettingsSyncSection: View {
 
     var body: some View {
         Section("iCloud Settings") {
-            Toggle("Sync non-secret settings between Macs", isOn: Binding(
+            Toggle("Sync non-secret settings between devices", isOn: Binding(
                 get: { viewModel.isEnabled }, set: { viewModel.setEnabled($0) }
             ))
             .accessibilityValue(viewModel.isEnabled ? "On" : "Off")
             .disabled(!viewModel.syncAvailable)
             Text(viewModel.syncAvailable ? (viewModel.isEnabled ? "Settings sync is on." : "Settings sync is off.") : "iCloud settings sync is unavailable in this build.")
                 .foregroundStyle(.secondary)
-            Text("App preferences, server addresses, account email and appearance are synced. Passwords, keys, tokens and vault items never leave this Mac through settings sync.")
+            Text("App preferences, server addresses, account email and appearance are synced. Passwords, keys, tokens and vault items never leave this device through settings sync.")
                 .font(Typography.utility)
             if let notice = viewModel.securityNotice {
                 InlineNotice(message: notice, isError: false)
             }
             if viewModel.pendingServer != nil {
-                InlineNotice(message: "Server settings changed on another Mac.", isError: false)
+                InlineNotice(message: "Server settings changed on another device.", isError: false)
                 Button("Apply Server Settings") { Task { await viewModel.applyRemoteServer() } }
                     .modifier(FloatingActionStyle(prominent: true))
                     .disabled(!viewModel.canApplyServer())
@@ -267,7 +275,7 @@ struct SettingsChangeNotice: View {
             }
             if viewModel.pendingServer != nil {
                 HStack {
-                    InlineNotice(message: "Server settings changed on another Mac.", isError: false)
+                    InlineNotice(message: "Server settings changed on another device.", isError: false)
                     Button("Apply") { Task { await viewModel.applyRemoteServer() } }
                         .modifier(FloatingActionStyle(prominent: true))
                         .disabled(!viewModel.canApplyServer())

@@ -137,6 +137,7 @@ final class VaultContextTests: XCTestCase {
         XCTAssertEqual(VaultContextRanking.ranking(items, context: only, accountID: "a").map(\.id), ["o1", "o2"])
     }
 
+    #if os(macOS) // Quick Access and this settings screen are Mac only.
     func testNothingChangesWithoutAContextOrAccount() {
         let items = [item("p1"), item("o1", org: "corp")]
         let corp = VaultContext(name: "Work", sources: [.organization(accountID: "a", organizationID: "corp")], onlyThisContext: true)
@@ -147,6 +148,7 @@ final class VaultContextTests: XCTestCase {
         XCTAssertEqual(QuickAccessPolicy.contextOrdered(items, configuration: VaultContextConfiguration(), accountID: "a")
                         .map(\.id), ["p1", "o1"])
     }
+    #endif
 
     func testAutoFillPickerPutsTheContextFirstAfterPasskeys() {
         func login(_ id: String, org: String?) -> VaultItem {
@@ -165,6 +167,7 @@ final class VaultContextTests: XCTestCase {
         XCTAssertEqual(query.ranked(items).map(\.id), ["b-work", "a-personal"])
     }
 
+    #if os(macOS) // Quick Access and this settings screen are Mac only.
     func testQuickAccessUsesTheDefaultContext() {
         let items = [item("p1"), item("w1", org: "corp")]
         let config = VaultContextConfiguration(
@@ -175,6 +178,7 @@ final class VaultContextTests: XCTestCase {
         XCTAssertEqual(QuickAccessPolicy.contextOrdered(items, configuration: config, accountID: "other").map(\.id),
                        ["p1", "w1"], "another account's vault: nothing belongs to the context")
     }
+    #endif
 
     // MARK: - Store
 
@@ -235,6 +239,7 @@ final class VaultContextTests: XCTestCase {
 
     // MARK: - Settings model
 
+    #if os(macOS) // Quick Access and this settings screen are Mac only.
     func testSettingsModelAddsRenamesAndDeletesContexts() async {
         let store = VaultContextStore(defaults: InMemoryDefaults())
         let model = VaultContextsSettingsModel(store: store, suffixes: suffixes, organizations: { [] })
@@ -260,4 +265,5 @@ final class VaultContextTests: XCTestCase {
         XCTAssertNil(model.configuration.defaultContextID)
         XCTAssertEqual(try store.load(), model.configuration, "every change is saved")
     }
+    #endif
 }

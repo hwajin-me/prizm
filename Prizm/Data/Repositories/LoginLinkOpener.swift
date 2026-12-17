@@ -1,4 +1,8 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 struct LoginLinkOpener: LoginLinkOpening {
@@ -14,10 +18,11 @@ struct LoginLinkOpener: LoginLinkOpening {
     func open(_ value: String) -> String? {
         let kind = LoginLink.classify(value)
         guard kind != .rejected else { return "This link is not supported." }
-        guard kind != .mobileApp else { return "This app identifier is for iOS or Android and cannot be opened on macOS." }
+        guard kind != .mobileApp else { return "This app identifier only matches a login to an app and cannot be opened." }
         let address = kind == .web && !value.contains("://") ? "https://" + value : value
         guard let url = URL(string: address), let scheme = url.scheme?.lowercased(),
               !Self.refusedSchemes.contains(scheme) else { return "This link is not supported." }
+        #if canImport(AppKit)
         guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) else {
             return "No application is registered to open this link."
         }
@@ -34,5 +39,14 @@ struct LoginLinkOpener: LoginLinkOpening {
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         }
         return NSWorkspace.shared.open(url) ? nil : "The application could not open this link."
+        #else
+        // iOS does not name the app a custom scheme would open, so the user could not judge the
+        // request: only web links open here, anything else is left to copy.
+        guard scheme == "https" || scheme == "http" else {
+            return "Only web links open on iPhone and iPad. Copy the link to use it in another app."
+        }
+        UIApplication.shared.open(url)
+        return nil
+        #endif
     }
 }

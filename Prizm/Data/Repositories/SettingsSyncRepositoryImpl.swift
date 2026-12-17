@@ -212,7 +212,7 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
                         // Remote preferences cannot disable an existing local protection.
                         accepted = NSNumber(value: settings.biometricUnlockPreferred || ((value as? NSNumber)?.boolValue == true && biometricSupported()))
                     }
-                    if accepted != value { securityNotice = "Security settings from another Mac were limited to preserve this Mac’s protection." }
+                    if accepted != value { securityNotice = "Security settings from another device were limited to preserve this device’s protection." }
                     if !knownKeys.contains(key) { unknownValues[key] = accepted }
                     localValues[key] = accepted; dates[key] = date; writers[key] = author
                 }

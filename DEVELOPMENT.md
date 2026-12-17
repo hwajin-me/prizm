@@ -57,6 +57,28 @@ xcodebuild -project "Prizm/Prizm.xcodeproj" \
            build
 ```
 
+## iOS app
+
+The iPhone and iPad app lives in `PrizmiOS/` with a project of its own. It compiles the Mac app's
+`Domain/`, `Data/`, view models and most detail and editor views from `Prizm/`; only navigation,
+touch components, app lifetime and the dependency container are separate.
+
+```bash
+open PrizmiOS/PrizmiOS.xcodeproj     # scheme "Prizm-iOS"
+
+xcodebuild test -project PrizmiOS/PrizmiOS.xcodeproj -scheme Prizm-iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
+```
+
+- The project is generated from `PrizmiOS/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+  (`PrizmiOS/generate.sh`, which also keeps the Team ID out of the project). Change the YAML, not the project. Files in `Domain/` and `Data/` are
+  picked up by folder; a shared file in `Presentation/` or `App/` must be listed there.
+- Shared views use small `#if os(macOS)` branches. Where a Mac component needs a different touch
+  design, `PrizmiOS/Components` has one with the same name (`FieldRowView`, `RowActionButton`).
+- It uses the same `LocalConfig.xcconfig`, App Group and iCloud key-value store as the Mac app.
+  AutoFill, iCloud and the App Group need a paid team on a real device.
+- `--ui-test-vault` and `--ui-test-locked` start the Debug app with sample data.
+
 ## Keychain access and signing
 
 The app bundle identifier is `us.myong.prizm`; signing uses `DEVELOPMENT_TEAM`

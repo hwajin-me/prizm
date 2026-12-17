@@ -18,7 +18,7 @@ struct ItemHistorySection: View {
     /// Visible, not only in help text: the two histories differ in where they live, which
     /// decides what another device or a new Mac will show.
     static let passwordHistorySubtitle = "Synced with your vault"
-    static let changeHistorySubtitle = "Stored on this Mac"
+    static let changeHistorySubtitle = "Stored on \(DeviceWording.thisDevice)"
 
     static func passwordHistoryCount(_ item: VaultItem) -> Int {
         if case .login(let login) = item.content { return login.passwordHistory.count }
@@ -44,7 +44,7 @@ struct ItemHistorySection: View {
                         .accentLinkButton()
                         .help(gate.isLocked ? "Verify your master password to see earlier values"
                                             : "Show earlier values of this item's fields")
-                        .accessibilityHint("Shows earlier values of this item's fields, kept on this Mac")
+                        .accessibilityHint("Shows earlier values of this item's fields, kept on \(DeviceWording.thisDevice)")
                         subtitle(Self.changeHistorySubtitle)
                     }
                     .padding(.vertical, Spacing.formRowVertical)

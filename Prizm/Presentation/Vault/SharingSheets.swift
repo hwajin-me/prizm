@@ -452,7 +452,7 @@ struct SendEditorSheet: View {
                 }
             }
             if let fileError = model.fileError { InlineNotice(message: fileError, isError: true) }
-            Text("Choose or drop one file of up to 500 MB. It is encrypted before it leaves this Mac.")
+            Text("Choose or drop one file of up to 500 MB. It is encrypted before it leaves \(DeviceWording.thisDevice).")
                 .font(Typography.utility)
                 .foregroundStyle(.secondary)
         }

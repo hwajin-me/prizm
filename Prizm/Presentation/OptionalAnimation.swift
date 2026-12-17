@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Applies `withAnimation` only when Reduce Motion is not enabled.
 /// When Reduce Motion is active, the body executes immediately without animation.
@@ -18,6 +21,10 @@ func optionalAnimation<Result>(
 /// Reads the current Reduce Motion preference from the accessibility system.
 enum AccessibilityInfo {
     static var prefersReducedMotion: Bool {
+        #if canImport(AppKit)
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        #else
+        UIAccessibility.isReduceMotionEnabled
+        #endif
     }
 }

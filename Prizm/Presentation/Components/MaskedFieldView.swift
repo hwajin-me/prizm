@@ -1,46 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: - MaskedFieldState
-
-/// Testable value type driving the reveal/mask toggle logic for `MaskedFieldView`.
-///
-/// Keeping the state logic in a pure struct means it can be unit-tested without
-/// rendering a SwiftUI view (FR-026, FR-027).
-struct MaskedFieldState {
-
-    /// The eight-bullet placeholder always shown when the field is masked (FR-026).
-    static let maskedPlaceholder = "••••••••"
-
-    let value: String
-    var isRevealed: Bool
-
-    init(value: String, isRevealed: Bool = false) {
-        self.value      = value
-        self.isRevealed = isRevealed
-    }
-
-    /// The string that should be displayed in the UI.
-    var displayValue: String {
-        displayValue(peeking: false)
-    }
-
-    /// Display value considering an external peek override (e.g. Option-key held).
-    func displayValue(peeking: Bool) -> String {
-        (isRevealed || peeking) ? value : Self.maskedPlaceholder
-    }
-
-    /// Returns a copy with `isRevealed` flipped.
-    func toggled() -> MaskedFieldState {
-        MaskedFieldState(value: value, isRevealed: !isRevealed)
-    }
-
-    /// Returns a new state for a different item, resetting to masked (FR-027).
-    func resetForNewItem(value newValue: String) -> MaskedFieldState {
-        MaskedFieldState(value: newValue, isRevealed: false)
-    }
-}
-
 // MARK: - MaskedFieldView
 
 /// A text field that shows eight bullet dots when masked and the real value when revealed.

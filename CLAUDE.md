@@ -33,6 +33,10 @@ Prizm/
 ├── PrizmTests/     # Unit + integration tests (XCTest)
 └── Tests/UITests/      # UI journey tests (XCUITest)
 
+PrizmiOS/               # iOS app: own project (project.yml; regenerate with PrizmiOS/generate.sh), shares Prizm/ sources
+├── App/ Views/ Components/ Data/   # container, lifetime, screens, touch components
+└── Tests/ UITests/     # iOS-only tests; also runs Prizm/PrizmTests Domain + Data
+
 openspec/
 ├── changes/            # Active and archived change specs (one dir per feature)
 └── specs/              # Approved specs awaiting or under implementation
@@ -65,6 +69,7 @@ xcodebuild test \
 |---|---|
 | vault-document-storage | `openspec/changes/vault-document-storage/` |
 | vault-sync-status | `openspec/changes/vault-sync-status/` |
+| ios-app | `openspec/changes/ios-app/` |
 
 ## Change Workflow (openspec)
 

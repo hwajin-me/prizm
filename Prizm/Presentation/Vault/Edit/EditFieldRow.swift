@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 // MARK: - EditFieldRow
 
@@ -176,12 +175,14 @@ struct MaskedEditFieldRow: View {
             }
             }
         }
+        #if os(iOS)
+        // Label above the value: beside it, the buttons leave no room for the value on a phone.
+        .labeledContentStyle(.vertical)
+        #endif
         .onHover { isHovered = $0 }
         .onDisappear { maskNow() }
         .onReceive(NotificationCenter.default.publisher(for: .vaultDidLock)) { _ in maskNow() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in resetToDefault() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in resetToDefault() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in resetToDefault() }
+        .onSecretsMustHide { resetToDefault() }
         .onChange(of: visibleByDefault) { resetToDefault() }
     }
 

@@ -3,7 +3,13 @@ import SwiftUI
 import LocalAuthentication
 import os.log
 
-/// AuthenticationServices requires an AppKit controller entry point; all picker UI
+#if canImport(AppKit)
+private typealias PickerHost = NSHostingController
+#else
+private typealias PickerHost = UIHostingController
+#endif
+
+/// AuthenticationServices requires an AppKit (iOS: UIKit) controller entry point; all picker UI
 /// is SwiftUI. Composition happens here, outside the presentation model.
 ///
 /// Every request ends exactly once: `complete` and `cancel` flip `completed` before
@@ -20,11 +26,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var passkeyParameters: ASPasskeyCredentialRequestParameters?
     private var passkeyRequest: ASPasskeyCredentialRequest?
     private let logger = Logger(subsystem: "com.prizm", category: "CredentialProvider")
-    private var host: NSHostingController<CredentialPickerView>?
+    private var host: PickerHost<CredentialPickerView>?
 
     override func loadView() {
         // The principal-class entry point has no storyboard or nib.
+        #if os(macOS)
         view = NSView(frame: NSRect(x: 0, y: 0, width: Spacing.pickerWidth, height: Spacing.pickerHeight))
+        #else
+        view = UIView()
+        #endif
         // Parse the bundled Public Suffix List off the main thread before the first match.
         PublicSuffixList.shared.prewarm()
     }
@@ -149,18 +159,24 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 guard let credential = await model.credential(record: item.id, services: model.services) else { return }
                 // Read before finishing: completing the request locks this process's vault, and
                 // the app's session ID must be the one in force when the values were handed over.
+                #if os(macOS)
                 let account = vault.unlockedAccountID
                 let appSession = AutofillSessionID.current()
+                #endif
                 finish(credential)
                 // The app copies the code if its setting and the item's permissions allow; this
                 // process ends right after filling and could not clear the clipboard later. The
                 // account and time bind the request to this vault session: the app ignores it for
                 // another account or after a lock (`AutofillCodeRequest.accepts`).
+                // iOS offers the code itself on the next page (`ProvidesOneTimeCodes`), and the app
+                // is suspended while this extension runs, so nothing is copied there.
+                #if os(macOS)
                 if completed, let account, let appSession, case .login(let login) = item.content, login.totp != nil {
                     AutofillCodeRequest.record(itemID: item.id, accountID: account, sessionID: appSession)
                     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                                          CFNotificationName(AutofillCodeRequest.notification as CFString), nil, nil, true)
                 }
+                #endif
             }
             // Only the item ID and the time are shared, for "recently used" ordering.
             if completed { LoginUsage.record(itemID: item.id) }
@@ -256,9 +272,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             : CredentialListScope(services: model.services, passkeyRelyingParty: model.passkeyRP,
                                   oneTimeCodes: model.oneTimeCodes)
         loadViewIfNeeded()
-        if let host { host.view.removeFromSuperview(); host.removeFromParent() }
+        if let host {
+            #if os(iOS)
+            host.willMove(toParent: nil)
+            #endif
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
         let registering = mode == .passkeyRegistration
-        let controller = NSHostingController(rootView: CredentialPickerView(model: model, create: registering ? { [weak self] in
+        let controller = PickerHost(rootView: CredentialPickerView(model: model, create: registering ? { [weak self] in
             Task { @MainActor in await self?.finishPasskey(record: nil) }
         } : nil, fill: { [weak self] item in
             self?.fill(item)
@@ -269,10 +291,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }))
         addChild(controller)
         controller.view.frame = view.bounds
+        #if os(macOS)
         controller.view.autoresizingMask = [.width, .height]
         view.addSubview(controller.view)
-        host = controller
         preferredContentSize = NSSize(width: Spacing.pickerWidth, height: Spacing.pickerHeight)
+        #else
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(controller.view)
+        controller.didMove(toParent: self)
+        #endif
+        host = controller
     }
 
     private func finish(_ credential: ASPasswordCredential) {
@@ -351,7 +379,9 @@ final class CredentialPickerModel {
         rankingTask = nil
     }
 
-    func unlock(biometric: Bool) async {
+    /// - Parameter automatic: the prompt shown without a tap. Its failure (Face ID not set up
+    ///   for Prizm, or dismissed) leaves the password field, not an error.
+    func unlock(biometric: Bool, automatic: Bool = false) async {
         guard !busy else { return }
         busy = true; error = nil
         let attempt = generation
@@ -386,7 +416,8 @@ final class CredentialPickerModel {
             }
         } catch {
             Logger(subsystem: "com.prizm", category: "CredentialProvider").error("Unlock failed: \(String(describing: type(of: error)), privacy: .public)")
-            self.error = "Unable to unlock. Open Prizm and sync, or try your master password." }
+            if !automatic { self.error = "Unable to unlock. Open Prizm and sync, or try your master password." }
+        }
     }
     /// Discards decrypted entities on completion, cancellation and timeout. Swift
     /// strings cannot promise physical zeroization; no plaintext is persisted.
@@ -443,9 +474,18 @@ private struct CredentialPickerView: View {
     /// Called after a successful unlock so a record chosen in QuickType completes at once.
     let unlocked: () -> Void
     let cancel: () -> Void
-    private func unlock(biometric: Bool) {
+    private var biometryName: String {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return switch context.biometryType {
+        case .faceID: "Face ID"
+        case .opticID: "Optic ID"
+        default: "Touch ID"
+        }
+    }
+    private func unlock(biometric: Bool, automatic: Bool = false) {
         Task {
-            await model.unlock(biometric: biometric)
+            await model.unlock(biometric: biometric, automatic: automatic)
             if model.unlocked { unlocked() }
         }
     }
@@ -488,17 +528,26 @@ private struct CredentialPickerView: View {
                             .accessibilityLabel("Master password")
                             .focused($passwordFocused)
                             .disabled(model.busy)
+                            // Face ID comes first on iOS; the keyboard would cover its prompt.
+                            #if os(macOS)
                             .onAppear { passwordFocused = true }
+                            #else
+                            .onAppear { passwordFocused = !biometricsAvailable }
+                            #endif
                             .onSubmit { unlock(biometric: false) }
-                        HStack {
-                            Button("Unlock") { unlock(biometric: false) }
-                                .keyboardShortcut(.defaultAction)
-                            if biometricsAvailable {
-                                Button("Use Touch ID") { unlock(biometric: true) }
-                            }
-                        }.disabled(model.busy)
+                        #if os(macOS)
+                        HStack { unlockButtons }.disabled(model.busy)
+                        #else
+                        // One row each: iOS makes a whole form row tap every button in it.
+                        unlockButtons.disabled(model.busy)
+                        #endif
                         if let error = model.error { PickerNotice(message: error) }
-                    }.padding(Spacing.pageMargin)
+                    }
+                    #if os(macOS)
+                    .padding(Spacing.pageMargin)
+                    #else
+                    .onAppear { if biometricsAvailable { unlock(biometric: true, automatic: true) } }
+                    #endif
                 }
             }
             .navigationTitle("Prizm AutoFill")
@@ -506,10 +555,20 @@ private struct CredentialPickerView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel).keyboardShortcut(.cancelAction) }
             }
         }
+        #if os(macOS)
         .frame(minWidth: Spacing.pickerMinWidth, minHeight: Spacing.pickerMinHeight)
+        #endif
         // Settings > Appearance as published by the app; one picker per request.
         .sharedInterfaceAppearance(reloadingOn: 0)
         .onDisappear { model.clear() }
+    }
+
+    @ViewBuilder private var unlockButtons: some View {
+        Button("Unlock") { unlock(biometric: false) }
+            .keyboardShortcut(.defaultAction)
+        if biometricsAvailable {
+            Button("Use \(biometryName)") { unlock(biometric: true) }
+        }
     }
 
     /// Username, credential kind, and the saved website when it is not this page's host

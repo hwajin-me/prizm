@@ -104,6 +104,7 @@ struct ItemEditView: View {
             // Read-only freezes the form and Save; Cancel stays enabled.
             .disabled(readOnly)
         }
+        #if os(macOS)
         .frame(minWidth: ControlMetrics.itemEditorMinWidth,
                idealWidth: EditorSheetSize.ideal(saved: savedWidth, minimum: ControlMetrics.itemEditorMinWidth,
                                                  fallback: ControlMetrics.itemEditorIdealWidth),
@@ -112,8 +113,15 @@ struct ItemEditView: View {
                idealHeight: EditorSheetSize.ideal(saved: savedHeight, minimum: ControlMetrics.itemEditorMinHeight,
                                                   fallback: ControlMetrics.itemEditorIdealHeight),
                maxHeight: .infinity)
+        #endif
         .onGeometryChange(for: CGSize.self) { $0.size } action: { liveSize.value = $0 }
         .toolbar { actions }
+        #if os(iOS)
+        .background(Color.platformWindowBackground)
+        // A swipe would close the sheet without asking; Cancel asks first.
+        .interactiveDismissDisabled(viewModel.hasChanges || viewModel.isSaving)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .task {
             if EditorInitialFocus.target(isCreating: !viewModel.isEditing, name: viewModel.draft.name) == .name {
                 nameFocused = true

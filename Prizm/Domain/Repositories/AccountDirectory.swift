@@ -64,7 +64,7 @@ nonisolated enum AccountError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unknownAccount: "This account is no longer signed in on this Mac."
+        case .unknownAccount: "This account is no longer signed in on this device."
         case .storageUnavailable: "Prizm could not read its saved accounts from the keychain. Nothing was changed. Try again."
         }
     }

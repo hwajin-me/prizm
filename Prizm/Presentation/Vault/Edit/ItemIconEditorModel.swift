@@ -339,7 +339,7 @@ final class ItemIconEditorModel {
     private(set) var error: ItemIconEditError?
     private(set) var notice: String?
     /// The image just chosen, shown before the item (or its cache) has it.
-    private(set) var localPreview: NSImage?
+    private(set) var localPreview: PlatformImage?
     private(set) var availability: ItemIconAvailability
     var urlText = ""
     var symbolQuery = ""
@@ -464,7 +464,7 @@ final class ItemIconEditorModel {
         defer { finish() }
         do {
             try await apply(.restore(snapshot))
-            localPreview = snapshot.pendingImage.flatMap(NSImage.init(data:))
+            localPreview = snapshot.pendingImage.flatMap(PlatformImage.init(data:))
             undoSnapshot = nil
             canUndo = false
         } catch { fail(error) }
@@ -492,7 +492,7 @@ final class ItemIconEditorModel {
 
     private func applyImage(_ icon: Data) async throws {
         try await apply(.image(icon))
-        localPreview = NSImage(data: icon)
+        localPreview = PlatformImage(data: icon)
     }
 
     private func apply(_ change: ItemIconChange) async throws {
@@ -537,7 +537,7 @@ enum ItemIconSymbols {
 
     static func isValid(_ name: String) -> Bool {
         !name.isEmpty && !name.contains(where: \.isWhitespace)
-            && NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+            && PlatformImage.hasSystemSymbol(name)
     }
 
     /// Every word of the query must appear in the name ("lock shield" finds lock.shield.fill).

@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 struct URIRowView: View {
     let uri: String
@@ -44,10 +43,7 @@ struct URIRowView: View {
                                 id: .open, emphasized: isHovered) {
                     // App and server links ask first, showing the full address (LoginLinkOpener).
                     message = opener?.open(uri)
-                    if let message {
-                        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-                    }
+                    if let message { AccessibilityNotification.Announcement(message).post() }
                 }
                 .foregroundStyle(AccentStyle.text)
                 .disabled(kind == .mobileApp || kind == .rejected || opener == nil)
@@ -62,7 +58,7 @@ struct URIRowView: View {
                     .font(Typography.fieldLabel).secondaryText()
             }
             if kind == .mobileApp {
-                Text("This iOS or Android app identifier cannot be opened on macOS.")
+                Text("This iOS or Android app identifier only matches this login to an app and cannot be opened.")
                     .font(Typography.fieldLabel).secondaryText()
             }
             if let message {
