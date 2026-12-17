@@ -1,7 +1,10 @@
+import Combine
 import SwiftUI
+import UserNotifications
 
 @main
 struct VaultPassMobileApp: App {
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var push
     @StateObject private var container: AppContainer
     @StateObject private var root: RootViewModel
     @StateObject private var lifetime: MobileLifetime
@@ -27,6 +30,84 @@ struct VaultPassMobileApp: App {
                 .environment(\.usernameGeneration, container.usernameGeneration)
                 .environment(\.loginLinkOpener, LoginLinkOpener())
         }
-        .onChange(of: phase) { _, phase in lifetime.sceneChanged(to: phase) }
+        .onChange(of: phase) { _, phase in
+            lifetime.sceneChanged(to: phase)
+            if phase == .active { push.refresh() }
+        }
+    }
+}
+
+enum PushPolicy {
+    nonisolated static func shouldRegister(enabled: Bool, status: UNAuthorizationStatus) -> Bool {
+        enabled && (status == .authorized || status == .provisional)
+    }
+}
+
+@MainActor
+final class PushDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
+    private static let preference = "pushNotificationsEnabled"
+    private static var available: Bool { !AppContainer.isRunningTests && !FixtureIsolation.isActive }
+    @Published private(set) var enabled = available && UserDefaults.standard.bool(forKey: preference)
+    @Published private(set) var state: State = .idle
+    enum State { case idle, pending, denied, failed, registered }
+    private var request: Task<Void, Never>?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if Self.available { UNUserNotificationCenter.current().delegate = self }
+        refresh()
+        return true
+    }
+
+    func setEnabled(_ value: Bool) {
+        guard Self.available else { return }
+        enabled = value
+        UserDefaults.standard.set(value, forKey: Self.preference)
+        if value {
+            refresh(prompt: true)
+        } else {
+            request?.cancel()
+            state = .idle
+            UIApplication.shared.unregisterForRemoteNotifications()
+        }
+    }
+
+    func refresh(prompt: Bool = false) {
+        guard enabled, Self.available else { return }
+        if !prompt && state == .pending && request != nil { return }
+        request?.cancel()
+        state = .pending
+        request = Task {
+            defer { if !Task.isCancelled { request = nil } }
+            let center = UNUserNotificationCenter.current()
+            do {
+                if prompt { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
+                let settings = await center.notificationSettings()
+                guard !Task.isCancelled else { return }
+                guard PushPolicy.shouldRegister(enabled: enabled, status: settings.authorizationStatus) else {
+                    state = .denied
+                    UIApplication.shared.unregisterForRemoteNotifications()
+                    return
+                }
+                UIApplication.shared.registerForRemoteNotifications()
+            } catch {
+                if !Task.isCancelled { state = .failed }
+            }
+        }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        // No provider endpoint configured. Never persist or log the device token.
+        if enabled && state == .pending { state = .registered }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        if enabled && state == .pending { state = .failed }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler(notification.request.trigger is UNPushNotificationTrigger ? [.banner, .sound] : [])
     }
 }

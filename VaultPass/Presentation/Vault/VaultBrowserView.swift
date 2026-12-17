@@ -450,7 +450,11 @@ struct VaultBrowserView: View {
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
                 .searchable(text: $viewModel.searchQuery, isPresented: $isSearchFieldFocused,
                             placement: .sidebar, prompt: "Search vault")
+                .onSubmit(of: .search) { viewModel.rememberSearch() }
                 .searchSuggestions {
+                    if viewModel.searchQuery.isEmpty {
+                        historySuggestions
+                    }
                     ForEach(SearchOperators.suggestions(for: viewModel.searchQuery,
                                                         folderNames: viewModel.folders.map(\.name),
                                                         tagNames: viewModel.tagTree.flatMap(\.allPaths))) { suggestion in
@@ -849,6 +853,31 @@ struct VaultBrowserView: View {
         vm.metadataItems = viewModel.metadataItems
         if let duplicate = viewModel.pendingDuplicate { vm.loadDuplicate(duplicate, notice: DuplicateNotice.text) }
         return vm
+    }
+
+    @ViewBuilder private var historySuggestions: some View {
+        if !viewModel.searchHistory.isEmpty {
+            Section("Recent Searches") {
+                ForEach(viewModel.searchHistory, id: \.self) { term in
+                    Label(term, systemImage: "clock.arrow.circlepath").searchCompletion(term)
+                }
+            }
+        }
+        if !viewModel.recentlyViewed.isEmpty {
+            Section("Recently Viewed") {
+                ForEach(viewModel.recentlyViewed) { item in
+                    Button(item.name) {
+                        viewModel.deactivateGlobalSearch(restoreSelection: false)
+                        isSearchFieldFocused = false
+                        viewModel.sidebarSelection = .allItems
+                        viewModel.itemSelection = item
+                    }
+                }
+            }
+        }
+        if !viewModel.searchHistory.isEmpty || !viewModel.recentlyViewed.isEmpty {
+            Button("Clear Searches and Recently Viewed") { viewModel.clearSearchHistory() }
+        }
     }
 
     private func clearSearch() {

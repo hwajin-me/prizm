@@ -6,6 +6,7 @@ import os
 /// Settings. Choices that also exist on the Mac write the same keys, so iCloud keeps both in
 /// step; Mac-only ones (Dock, menu bar, Safari) are not shown.
 struct SettingsScreen: View {
+    @EnvironmentObject private var push: PushDelegate
     let container: AppContainer
     @ObservedObject var settings: SettingsSyncViewModel
     @ObservedObject var vault: VaultBrowserViewModel
@@ -49,6 +50,21 @@ struct SettingsScreen: View {
                 link("Custom Fields", "list.bullet.rectangle", .brown) { CustomFieldSettingsPane(viewModel: settings) }
                 link("Sync and iCloud", "arrow.triangle.2.circlepath.icloud", .teal) { SyncSettings(settings: settings, vault: vault) }
             } header: { Text("Preferences") }
+            Section {
+                Toggle("Push Notifications", isOn: Binding(get: { push.enabled }, set: push.setEnabled))
+                switch push.state {
+                case .idle: EmptyView()
+                case .pending: ProgressView("Registering…")
+                case .denied:
+                    Button("Allow Notifications in Settings") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                case .failed: Button("Registration failed. Retry") { push.refresh(prompt: true) }
+                case .registered: Text("Registered with Apple").foregroundStyle(.secondary)
+                }
+            } footer: { Text("This device can register with Apple. No notification server is connected yet.") }
             Section {
                 Label {
                     Text("Enable VaultPass in Settings → Apps → Safari → Extensions, then open VaultPass from Safari’s page menu.")

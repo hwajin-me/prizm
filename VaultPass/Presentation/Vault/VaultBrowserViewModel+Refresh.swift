@@ -38,6 +38,7 @@ extension VaultBrowserViewModel {
         listGeneration += 1
         searchTask?.cancel()
         searchGeneration += 1
+        clearSearchHistory()
         searchQuery = ""
         searchTask?.cancel()
         searchGeneration += 1

@@ -175,6 +175,10 @@ final class VaultBrowserViewModel: ObservableObject {
     @Published var itemSelection: VaultItem? {
         didSet {
             if oldValue?.id != itemSelection?.id { verifiedItemID = nil; cancelVerification() }
+            if let item = itemSelection, !item.isDeleted, oldValue?.id != item.id {
+                viewedIDs = RecentItems.recording(item.id, in: viewedIDs)
+                if list.indexByID[item.id] != nil { rememberSearch() }
+            }
             // Keep the list's ID selection in step; a multi-selection sets this to nil itself.
             guard !isSyncingSelection else { return }
             let ids: Set<String> = itemSelection.map { [$0.id] } ?? []
@@ -645,6 +649,24 @@ final class VaultBrowserViewModel: ObservableObject {
     // VaultBrowserViewModel+List.swift
     /// Most recent first. IDs only, in memory, emptied when the vault locks or the user signs
     /// out (both post `.vaultDidLock`), so nothing about the vault outlives the session.
+    // Session only. Resolve IDs against live metadata instead of retaining item snapshots.
+    @Published var viewedIDs: [String] = []
+    @Published var searchHistory: [String] = []
+    var recentlyViewed: [VaultItem] { RecentItems.resolve(viewedIDs, in: metadataByID) }
+
+    func rememberSearch() {
+        guard !includeConcealedInSearch else { return }
+        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, term.count <= 256 else { return }
+        let others = searchHistory.filter { $0.caseInsensitiveCompare(term) != .orderedSame }
+        searchHistory = Array(([term] + others).prefix(RecentItems.limit))
+    }
+
+    func clearSearchHistory() {
+        searchHistory = []
+        viewedIDs = []
+    }
+
     @Published var recentItemIDs: [String] = []
     private nonisolated(unsafe) var recentLockObserver: NSObjectProtocol?
     private nonisolated(unsafe) var fieldIntegrationsObserver: NSObjectProtocol?

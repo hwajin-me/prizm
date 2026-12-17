@@ -19,8 +19,9 @@ li { background: var(--card); border-radius: 12px; padding: 12px; }
 li p { margin: 0; overflow-wrap: anywhere; }
 li .name { font-weight: 600; }
 li .detail { font: -apple-system-subheadline; opacity: .7; }
-.actions { display: flex; gap: 8px; margin-top: 10px; }
-.actions button { flex: 1; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.actions button { flex: 1 1 100px; overflow-wrap: anywhere; }
+#more { width: 100%; margin-top: 8px; }
 :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
 body:not([data-state=unlocked]) #unlocked, body:not([data-state=unlocked]) #lock,
 body:not([data-state=locked]) #locked { display: none; }

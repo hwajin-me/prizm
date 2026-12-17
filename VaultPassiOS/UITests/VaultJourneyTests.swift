@@ -82,6 +82,18 @@ final class VaultJourneyTests: XCTestCase {
         expect(app.staticTexts["Beta Mail"], "Search result")
         XCTAssertFalse(app.staticTexts["Alpha Bank"].exists)
         shoot("search")
+        app.staticTexts["Beta Mail"].firstMatch.tap()
+        expect(app.buttons["Edit"].firstMatch, "Search result detail")
+        app.navigationBars.buttons.firstMatch.tap()
+        expect(field, "Search field after returning")
+        field.tap()
+        field.buttons.firstMatch.tap()
+        expect(app.buttons["beta"].firstMatch, "Recent search")
+        expect(app.staticTexts["Beta Mail"].firstMatch, "Recently viewed item")
+        shoot("search-history")
+        app.buttons["beta"].firstMatch.tap()
+        expect(app.staticTexts["Beta Mail"].firstMatch, "Replayed search")
+        XCTAssertEqual(field.value as? String, "beta")
     }
 
     func testNewItemSettingsGeneratorAndSecurity() {

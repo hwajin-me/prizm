@@ -12,7 +12,30 @@ struct SearchScreen: View {
     var body: some View {
         List {
             if isEmptyQuery {
-                let recents = vault.recentItems
+                if !vault.searchHistory.isEmpty {
+                    Section("Recent Searches") {
+                        ForEach(vault.searchHistory, id: \.self) { term in
+                            Button { query = term } label: {
+                                Label(term, systemImage: "clock.arrow.circlepath").lineLimit(2)
+                            }
+                            .swipeActions {
+                                Button("Delete", role: .destructive) { vault.searchHistory.removeAll { $0 == term } }
+                            }
+                        }
+                    }
+                }
+                let viewed = vault.recentlyViewed
+                if !viewed.isEmpty {
+                    Section("Recently Viewed") {
+                        ForEach(viewed) { item in
+                            ItemLink(vault: vault, item: item)
+                                .swipeActions {
+                                    Button("Remove", role: .destructive) { vault.viewedIDs.removeAll { $0 == item.id } }
+                                }
+                        }
+                    }
+                }
+                let recents = vault.recentItems.filter { !vault.viewedIDs.contains($0.id) }
                 if !recents.isEmpty { Section("Recently Used") { ForEach(recents) { ItemLink(vault: vault, item: $0) } } }
                 Section {
                     ForEach(SearchOperators.helpLines, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
@@ -32,6 +55,16 @@ struct SearchScreen: View {
         .overlay { if !isEmptyQuery, isLoaded, vault.list.items.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("Search")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
+        .onSubmit(of: .search) { vault.rememberSearch() }
+        .toolbar {
+            if isEmptyQuery && (!vault.searchHistory.isEmpty || !vault.recentlyViewed.isEmpty) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Clear Searches and Recently Viewed", role: .destructive) { vault.clearSearchHistory() }
+                    } label: { Label("History", systemImage: "ellipsis.circle") }
+                }
+            }
+        }
         .searchSuggestions {
             if !isEmptyQuery {
                 ForEach(SearchOperators.suggestions(for: query, folderNames: vault.folders.map(\.name),

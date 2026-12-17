@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import VaultPass
 
@@ -130,6 +131,25 @@ final class VaultCoordinatorTests: XCTestCase {
         }
     }
 
+    func testSearchHistoryIsBoundedAndClearedWithVault() {
+        let model = makeCoordinator().vault
+        for i in 0...12 { model.searchQuery = "term-\(i)"; model.rememberSearch() }
+        model.searchQuery = " TERM-8 "
+        model.rememberSearch()
+        XCTAssertEqual(model.searchHistory.count, 10)
+        XCTAssertEqual(model.searchHistory.first, "TERM-8")
+        XCTAssertFalse(model.searchHistory.contains("term-8"))
+        model.includeConcealedInSearch = true
+        model.searchQuery = "excluded"
+        model.rememberSearch()
+        XCTAssertFalse(model.searchHistory.contains("excluded"))
+        model.itemSelection = UITestFixtures.items[0]
+        XCTAssertEqual(model.viewedIDs, [UITestFixtures.items[0].id])
+        model.clear()
+        XCTAssertTrue(model.searchHistory.isEmpty)
+        XCTAssertTrue(model.viewedIDs.isEmpty)
+    }
+
     func testClosingTheVaultDropsEverySheetAndPath() {
         let coordinator = makeCoordinator()
         coordinator.push(.item("1"))
@@ -158,5 +178,15 @@ final class BundledResourceTests: XCTestCase {
     func testWordlistAndPublicSuffixListAreInTheApp() {
         XCTAssertNotNil(Bundle.main.url(forResource: "public_suffix_list", withExtension: "dat"))
         XCTAssertNotNil(Bundle.main.url(forResource: "eff-large-wordlist", withExtension: "txt"))
+    }
+}
+
+final class PushRegistrationTests: XCTestCase {
+    func testRegistrationRequiresOptInAndPermission() {
+        XCTAssertFalse(PushPolicy.shouldRegister(enabled: false, status: .authorized))
+        XCTAssertFalse(PushPolicy.shouldRegister(enabled: true, status: .denied))
+        XCTAssertFalse(PushPolicy.shouldRegister(enabled: true, status: .notDetermined))
+        XCTAssertTrue(PushPolicy.shouldRegister(enabled: true, status: .authorized))
+        XCTAssertTrue(PushPolicy.shouldRegister(enabled: true, status: .provisional))
     }
 }

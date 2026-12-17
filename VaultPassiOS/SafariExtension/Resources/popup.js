@@ -2,6 +2,8 @@
 const $ = id => document.getElementById(id);
 const text = key => browser.i18n.getMessage(key) || key;
 let rows = [];
+const pageSize = 50;
+let limit = pageSize;
 let working = false;
 let lockEpoch = 0;
 let pendingLocks = 0;
@@ -43,9 +45,15 @@ const element = (tag, className, value) => {
 };
 /** Logins for this site first; the rest appear only while searching and cannot be filled here. */
 function render() {
+    if (document.body.dataset.state !== 'unlocked') {
+        $('search').value = '';
+        limit = pageSize;
+    }
     const query = $('search').value.trim().toLocaleLowerCase();
-    const shown = rows.filter(row => query
-        ? `${row.name} ${row.username}`.toLocaleLowerCase().includes(query) : row.matched).slice(0, 50);
+    const matches = rows.filter(row => query
+        ? `${row.name} ${row.username}`.toLocaleLowerCase().includes(query) : row.matched);
+    const shown = matches.slice(0, limit);
+    $('more').hidden = matches.length <= limit;
     $('items').replaceChildren(...shown.map(row => {
         const item = element('li');
         item.append(element('p', 'name', row.name));
@@ -149,7 +157,14 @@ async function run(action, item) {
 }
 for (const el of document.querySelectorAll('[data-text]')) el.textContent = text(el.dataset.text);
 $('search').placeholder = text('search'); $('search').setAttribute('aria-label', text('search'));
-$('search').addEventListener('input', () => { status(''); render(); });
+$('search').addEventListener('input', () => { limit = pageSize; status(''); render(); });
+$('more').addEventListener('click', () => {
+    const firstNew = limit;
+    limit += pageSize;
+    render();
+    const next = $('items').children[firstNew];
+    if (next) { next.tabIndex = -1; next.focus(); }
+});
 $('unlock').addEventListener('click', () => run('unlock'));
 $('lock').addEventListener('click', () => run('lock'));
 run('list');
