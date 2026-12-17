@@ -32,7 +32,13 @@ nonisolated final class SafariExtensionHandler: SFSafariExtensionHandler {
     }
 
     override func page(_ page: SFSafariPage, willNavigateTo url: URL?) {
-        Task { @MainActor in await SafariAppChannel.shared.willNavigate(page, to: url) }
+        Task { @MainActor in
+            // First, before the channel forgets the page: the leaving page answers only while it runs.
+            SafariExtensionState.shared.pageWillLeave(page)
+            await SafariAppChannel.shared.willNavigate(page, to: url)
+            await SafariExtensionState.shared.pageWillLoad(page, url: url)
+            await SafariExtensionState.shared.updateBadge(navigating: page, to: url)
+        }
     }
 
     /// Open & Fill from the app (`SafariAppBridge.openAndFill`): `itemID` and `url` only.
@@ -48,9 +54,14 @@ nonisolated final class SafariExtensionHandler: SFSafariExtensionHandler {
         }
     }
 
-    /// Constant time: no page, vault or badge work on Safari's validation path.
+    /// Constant time: Safari gets its answer first, with no page or vault work on its path.
+    /// Safari validates on tab switches and navigations, so the badge (`SafariToolbarBadge`)
+    /// is updated afterwards, in a task of its own, from a kept count where it can.
     override func validateToolbarItem(in window: SFSafariWindow, validationHandler: @escaping ((Bool, String) -> Void)) {
         validationHandler(true, "")
+        // Safari hands the window over for this call; it is only read from the main actor.
+        nonisolated(unsafe) let window = window
+        Task { @MainActor in await SafariExtensionState.shared.updateBadge(in: window) }
     }
 
     /// "Fill with Prizm…" in the page's context menu opens the same popover as the toolbar
@@ -78,7 +89,11 @@ nonisolated final class SafariExtensionHandler: SFSafariExtensionHandler {
     }
 
     override func popoverDidClose(in window: SFSafariWindow) {
-        Task { @MainActor in SafariExtensionState.shared.model.close() }
+        Task { @MainActor in
+            SafariExtensionState.shared.model.close()
+            SafariExtensionState.shared.rowActions.clear()
+            SafariIconStore.shared.clear()
+        }
     }
 
     override func popoverViewController() -> SFSafariExtensionViewController {
@@ -107,20 +122,147 @@ final class SafariExtensionState {
     func observeVaultSignal() {
         guard !vaultSignalObserved else { return }
         vaultSignalObserved = true
+        // Row icons come from the app's memory caches, checked against each row's listing
+        // grant there. The store empties itself on popover close and on this signal.
+        SafariIconStore.shared.loader = { itemIDs in await SafariExtensionState.shared.model.icons(for: itemIDs) }
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
                                         { _, _, _, _, _ in
                                             Task { @MainActor in
                                                 SafariExtensionState.shared.model.vaultChanged()
                                                 SafariExtensionState.shared.openAndFill.forget()
+                                                SafariExtensionState.shared.passkeyAutoSignIn.forget()
+                                                SafariExtensionState.shared.submissions.forget()
+                                                SafariExtensionState.shared.loginSteps.forget()
+                                                SafariExtensionState.shared.rowActions.clear()
+                                                SafariIconStore.shared.clear()
+                                                await SafariExtensionState.shared.badgeVaultChanged()
                                             }
                                         },
                                         SafariVaultSignal.name as CFString, nil, .deliverImmediately)
     }
     let app = SafariAppClient(warm: { SafariConnection.shared.warm() })
+    /// The popover's per-row reveal and copy actions; cleared when it closes and on the vault signal.
+    lazy var rowActions: SafariRowActions = makeRowActions()
+
+    private func makeRowActions() -> SafariRowActions {
+        let app = self.app
+        // Typed up front: an untyped async closure literal here is inferred @concurrent.
+        let request: @MainActor ([String: SafariJSON]) async throws -> [String: SafariJSON] = { try await app.request($0) }
+        let message: @MainActor (SafariRowActions.Row, String, String) -> [String: SafariJSON]? = { [unowned self] row, action, field in
+            self.model.rowActionRequest(row, action: action, field: field)
+        }
+        return SafariRowActions(.init(
+        message: message,
+        request: request,
+        // Passed explicitly: defaults read on the main actor can't be default arguments here.
+        revealDuration: .seconds(SecretDisplay.revealTimeoutSeconds), noticeDuration: .seconds(3)))
+    }
+    lazy var badge: SafariToolbarBadge = SafariToolbarBadge(.init(ask: { [app] origin in await SafariToolbarBadge.ask(app, origin: origin, log: Self.log) }))
+
+    /// Sets the toolbar badge for the window's active tab. Registers for the vault signal
+    /// first, so a lock clears the badge even before the popover was ever opened.
+    func updateBadge(in window: SFSafariWindow) async {
+        observeVaultSignal()
+        guard let item = await window.toolbarItem() else { return }
+        guard let tab = await window.activeTab() else {
+            item.setBadgeText(nil)
+            return
+        }
+        let tabID = channel.id(for: tab)
+        let origin = await channel.info(of: tabID)?.origin
+        let text = await badge.text(origin: origin)
+        // A later tab switch may have answered meanwhile: only the active tab's count shows.
+        guard let active = await window.activeTab(), channel.id(for: active) == tabID else { return }
+        item.setBadgeText(text)
+    }
+
+    /// Navigation in the active tab: the new site's count, from the URL Safari is loading.
+    func updateBadge(navigating page: SFSafariPage, to url: URL?) async {
+        guard let url else { return }
+        let tab = await page.containingTab()
+        let tabID = channel.id(for: tab)
+        guard let window = await tab.containingWindow(), let active = await window.activeTab(),
+              channel.id(for: active) == tabID, let item = await window.toolbarItem() else { return }
+        observeVaultSignal()
+        let text = await badge.text(origin: SafariPageInfo(url: url, isPrivate: false, isActive: true).origin)
+        guard let current = await window.activeTab(), channel.id(for: current) == tabID else { return }
+        item.setBadgeText(text)
+    }
+
+    /// Lock, unlock or account switch: every kept count goes, and each window's badge is set again.
+    func badgeVaultChanged() async {
+        badge.clear()
+        for window in await SFSafariApplication.allWindows() {
+            await updateBadge(in: window)
+        }
+    }
     /// Outlives the popover, so a sign-in flow keeps driving the provider's pages.
-    lazy var signIn = SafariSignInDriver(channel: channel, request: { [app] message in await Self.signInReply(app, message) })
+    lazy var signIn: SafariSignInDriver = SafariSignInDriver(channel: channel, request: { [app] message in await Self.signInReply(app, message) })
     /// Fills the login in the tab it opened for the app's Open & Fill (`PendingOpenFill`).
     lazy var openAndFill: SafariOpenAndFill = makeOpenAndFill()
+    /// "Sign in with passkeys automatically"; reads its setting at every page load.
+    lazy var passkeyAutoSignIn: SafariPasskeyAutoSignIn = {
+        let app = self.app
+        // Typed up front: an untyped async closure literal here is inferred @concurrent.
+        let request: @MainActor ([String: SafariJSON]) async throws -> [String: SafariJSON] = { try await app.request($0) }
+        let enabled: @MainActor () -> Bool = { SafariPasskeyAutoSignInPreference.isEnabled(in: SharedPreferences.store) }
+        return SafariPasskeyAutoSignIn(SafariPasskeyAutoSignIn.Dependencies(
+            channel: self.channel, request: request, enabled: enabled, now: nil,
+            replyTimeout: nil, readyInterval: nil, readyAttempts: 12))
+    }()
+
+    /// A top-level page load (`page(_:willNavigateTo:)`): a remembered sign-in step may be on
+    /// the new page; with the passkey setting on, its automatic start. With that setting off it
+    /// does nothing else: no request, no message.
+    func pageWillLoad(_ page: SFSafariPage, url: URL?) async {
+        let tab = channel.id(for: await page.containingTab())
+        loginSteps.pageWillLoad(tab: tab, url: url)
+        guard SafariPasskeyAutoSignInPreference.isEnabled() else { return }
+        observeVaultSignal()
+        passkeyAutoSignIn.pageWillLoad(tab: tab, url: url)
+    }
+
+    /// Offers the app what the user submitted (`SafariSubmissionWatcher`); after a fill, and
+    /// when a tab leaves a page (`pageWillLeave`).
+    lazy var submissions: SafariSubmissionWatcher = {
+        let app = self.app
+        // Typed up front: an untyped async closure literal here is inferred @concurrent.
+        let request: @MainActor ([String: SafariJSON]) async throws -> [String: SafariJSON] = { try await app.request($0) }
+        return SafariSubmissionWatcher(SafariSubmissionWatcher.Dependencies(
+            channel: self.channel, request: request, now: nil, pollInterval: nil, watchFor: nil, window: nil))
+    }()
+
+    /// Fills the password step of a sign-in whose user name step Prizm filled (`SafariLoginSteps`).
+    lazy var loginSteps: SafariLoginSteps = {
+        let app = self.app
+        let request: @MainActor ([String: SafariJSON]) async throws -> [String: SafariJSON] = { try await app.request($0) }
+        let filled: @MainActor (SafariFilledLogin) -> Void = { SafariExtensionState.shared.submissions.filled(tab: $0.tab) }
+        return SafariLoginSteps(SafariLoginSteps.Dependencies(
+            channel: self.channel, request: request, now: nil, filled: filled,
+            replyTimeout: nil, readyInterval: nil, readyAttempts: 40))
+    }()
+
+    /// After every login fill from the popover, the inline menu or ⌘\.
+    func loginFilled(_ fill: SafariFilledLogin) {
+        observeVaultSignal()
+        submissions.filled(tab: fill.tab)
+        loginSteps.filled(fill)
+    }
+
+    /// The tab leaves `page`: its frames hand over what the user submitted there, if anything.
+    /// Never for private windows (unknown counts as private).
+    func pageWillLeave(_ page: SFSafariPage) {
+        // Where the user was, read now: the channel forgets the page as it navigates.
+        let origin = channel.lastOrigin(of: page)
+        // A lock while the page answers voids what it hands over (`SafariSubmissionWatcher.forget`).
+        let epoch = submissions.currentEpoch
+        Task {
+            guard let properties = await page.properties(), !properties.usesPrivateBrowsing else { return }
+            let replies = await channel.takeSubmissions(fromLeaving: page, window: .milliseconds(400))
+            let tab = channel.id(for: await page.containingTab())
+            await submissions.tabLeft(tab, replies: replies, topOrigin: origin, isPrivate: false, since: epoch)
+        }
+    }
 
     private func makeOpenAndFill() -> SafariOpenAndFill {
         let app = self.app
@@ -141,7 +283,7 @@ final class SafariExtensionState {
             channel: channel, request: request, openTab: openTab,
             replyTimeout: nil, readyInterval: nil, readyAttempts: 40))
     }
-    lazy var model = SafariPopoverModel(.init(
+    lazy var model: SafariPopoverModel = SafariPopoverModel(.init(
         channel: channel, app: app,
         openApp: { SafariExtensionState.openPrizm() },
         openExtensionSettings: {
@@ -153,7 +295,11 @@ final class SafariExtensionState {
         recordUse: { LoginUsage.record(itemID: $0) },
         defaults: UserDefaults.standard,
         signIn: signIn,
-        bridgeProblem: { SharedPreferences.store?.string(forKey: SafariSocket.failureKey) != nil }))
+        bridgeProblem: { SharedPreferences.store?.string(forKey: SafariSocket.failureKey) != nil },
+        // The inline menu's icons follow Settings > General > Safari, as the popover's rows do.
+        inlineRowFields: { SafariIconStore.shared.inlineFields(for: $0) },
+        autoSubmit: { SafariAutoSubmitPreference.isEnabled() },
+        loginFilled: { SafariExtensionState.shared.loginFilled($0) }))
 
     /// Sign-in actions the extension forwards to the app; anything else is refused here, before
     /// the socket. Keep in step with `SafariSignInFlow.actions` in the app.

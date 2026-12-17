@@ -42,13 +42,20 @@ nonisolated enum SafariCardFrames {
     /// origin and content-box size). A second matching iframe anywhere at that level, such as
     /// a hidden same-origin, same-size sibling, makes the frame ambiguous and it is not offered.
     static func candidates(top: SafariPageSnapshot, topOrigin: String, frames: [SafariPageSnapshot]) -> [Candidate] {
+        boundFrames(top: top, topOrigin: topOrigin, frames: frames).filter { candidate in
+            SafariPageAnalysis.entries(candidate.snapshot).contains { $0.key?.hasPrefix("cc-") == true }
+        }
+    }
+
+    /// Every HTTPS sub-frame of this top page that is bound to exactly one visible iframe at
+    /// every level (see `candidates`), whatever it shows. Callers pick by content.
+    static func boundFrames(top: SafariPageSnapshot, topOrigin: String, frames: [SafariPageSnapshot]) -> [Candidate] {
         let subframes = frames.filter { !$0.isTop && $0.ancestorOrigins.last == topOrigin }
         return subframes.compactMap { frame in
             guard isHTTPSOrigin(frame.scriptOrigin), bound(frame, top: top, topOrigin: topOrigin, frames: subframes, depth: 0) else { return nil }
             let chain = frame.ancestorOrigins
             let embedder = chain.count >= 2 ? chain[chain.count - 2] : frame.scriptOrigin
-            let cards = SafariPageAnalysis.entries(frame).contains { $0.key?.hasPrefix("cc-") == true }
-            return cards ? Candidate(origin: frame.scriptOrigin, embedder: embedder, snapshot: frame) : nil
+            return Candidate(origin: frame.scriptOrigin, embedder: embedder, snapshot: frame)
         }
     }
 
@@ -89,5 +96,56 @@ nonisolated enum SafariCardFrames {
         guard let parts = URLComponents(string: value), parts.scheme == "https", let host = parts.host, !host.isEmpty,
               parts.path.isEmpty, parts.query == nil, parts.fragment == nil, parts.user == nil else { return false }
         return true
+    }
+}
+
+/// Sign-in forms inside frames (embedded login widgets, SSO frames).
+///
+/// A frame of the top page's own origin becomes the fill target by itself when the top page
+/// has no login fields: it is the same site. A frame of another origin (an identity
+/// provider's sign-in frame) is only ever offered as a choice the user makes by name, and then
+/// listed and filled for that frame's own origin: the app matches logins against it with the
+/// usual URI rules, so a login saved for the top site never reaches another origin's frame.
+nonisolated enum SafariLoginFrames {
+    /// What a login fill may put into a frame: no custom fields, which name page-specific boxes.
+    static let fieldKeys: Set<String> = ["username", "email", "current-password"]
+    /// At most this many other-origin frames are offered.
+    static let maxChoices = 3
+
+    struct Found: Equatable, Sendable {
+        /// The one same-origin login frame, when exactly one exists.
+        var sameOrigin: SafariCardFrames.Candidate?
+        /// Other-origin login frames, sorted, offered as "Fill in <host> frame".
+        var otherOrigins: [String] = []
+    }
+
+    static func hasLoginFields(_ snapshot: SafariPageSnapshot) -> Bool {
+        SafariPageAnalysis.entries(snapshot).contains { entry in
+            ["username", "current-password"].contains(entry.key ?? "") && SafariPageAnalysis.usable(entry.field, viewport: snapshot.viewport)
+        }
+    }
+
+    static func candidates(top: SafariPageSnapshot, topOrigin: String, frames: [SafariPageSnapshot]) -> [SafariCardFrames.Candidate] {
+        SafariCardFrames.boundFrames(top: top, topOrigin: topOrigin, frames: frames).filter { hasLoginFields($0.snapshot) }
+    }
+
+    /// Nothing when the top page itself has login fields: the page's own form comes first.
+    static func find(top: SafariPageSnapshot, topOrigin: String, frames: [SafariPageSnapshot]) -> Found {
+        guard !hasLoginFields(top) else { return Found() }
+        let found = candidates(top: top, topOrigin: topOrigin, frames: frames)
+        let same = found.filter { $0.origin == topOrigin }
+        let others = Array(Set(found.map(\.origin)).subtracting([topOrigin])).sorted().prefix(maxChoices)
+        // Two same-origin login frames: which one the user means is unclear, so neither.
+        return Found(sameOrigin: same.count == 1 ? same.first : nil, otherOrigins: Array(others))
+    }
+
+    /// "Fill in accounts.example.com frame".
+    static func choiceTitle(_ origin: String) -> String {
+        "Fill in \(URLComponents(string: origin)?.host ?? origin) frame"
+    }
+
+    /// Only the login keys a frame may take.
+    static func values(_ values: [String: String]) -> [String: String] {
+        values.filter { fieldKeys.contains($0.key) }
     }
 }

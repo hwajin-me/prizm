@@ -15,8 +15,11 @@ final class AppContainer: ObservableObject {
 
     let apiClient:     PrizmAPIClientImpl
     let crypto:        PrizmCryptoServiceImpl
-    let keychain:      KeychainServiceImpl
-    let biometricKeychain: BiometricKeychainServiceImpl
+    let keychain:      any KeychainService & Sendable
+    let biometricKeychain: any BiometricKeychainService
+    /// True for a fixture run (`FixtureIsolation`): every store below is in memory or in a
+    /// temporary folder, and the network refuses every request.
+    let isIsolated: Bool
     let vaultStore:    VaultRepositoryImpl
     let itemHistory:   any ItemHistoryRepository
     /// Username generation, including forwarded email aliases with Keychain-held service tokens.
@@ -42,6 +45,8 @@ final class AppContainer: ObservableObject {
     let settingsSyncViewModel: SettingsSyncViewModel
     let metadataIconLoader = MetadataIconLoader()
     let softwareUpdate: SoftwareUpdateViewModel
+    /// Settings › Vault Contexts. Organizations come from the active, unlocked vault.
+    let vaultContextsSettings: VaultContextsSettingsModel
     let settingsNavigation = SettingsNavigation()
     let quickAccessStatus = QuickAccessShortcutStatus()
     private var settingsSubscriptions = Set<AnyCancellable>()
@@ -96,8 +101,9 @@ final class AppContainer: ObservableObject {
 
     /// Update checks use their own ephemeral session; the save panel is the user's
     /// approval to write outside the sandbox container.
-    static func makeSoftwareUpdate() -> SoftwareUpdateViewModel {
-        let model = SoftwareUpdateViewModel(service: GitHubSoftwareUpdateService(),
+    static func makeSoftwareUpdate(session: URLSession? = nil) -> SoftwareUpdateViewModel {
+        let service = session.map { GitHubSoftwareUpdateService(session: $0) } ?? GitHubSoftwareUpdateService()
+        let model = SoftwareUpdateViewModel(service: service,
                                             currentVersion: SoftwareUpdateViewModel.runningVersion())
         model.chooseDestination = { suggestedName in
             let panel = NSSavePanel()
@@ -117,26 +123,79 @@ final class AppContainer: ObservableObject {
         isRunningTests ? InMemorySettingsStore() : UbiquitousSettingsStore()
     }
 
-    init() {
-        let settings = SettingsSyncRepositoryImpl(store: Self.makeSettingsStore(),
-            defaults: AppDefaults.store)
+    /// Everything that holds state outside this process: keychain, preferences, iCloud
+    /// settings, files, the system AutoFill index and the network.
+    struct Stores {
+        let keychain: any KeychainService & Sendable
+        let biometricKeychain: any BiometricKeychainService
+        let defaults: UserDefaults
+        let settings: any SettingsKeyValueStore
+        let offlineCache: EncryptedVaultCache
+        let itemHistory: any EncryptedVaultCacheLocation
+        let identities: any CredentialIdentityStore
+        /// Nil: each client keeps its own default session.
+        let network: URLSession?
+        let scratch: TransferScratch
+        /// Nil: each store keeps its default folder in the sandbox container.
+        let directory: URL?
+    }
+
+    /// The user's stores, or for a fixture run (`isolated`) stores that cannot reach them.
+    /// Fix: fixture runs used the real stores; a sign-in form showed the real server and
+    /// email, AutoFill filled the master password and it was sent to the real server.
+    static func makeStores(isolated: Bool) -> Stores {
+        #if DEBUG
+        if isolated {
+            let root = FixtureSandbox.makeRoot()
+            let keychain = EphemeralKeychain()
+            return Stores(
+                keychain: keychain, biometricKeychain: FixtureBiometricKeychain(),
+                defaults: FixtureIsolation.defaults, settings: InMemorySettingsStore(),
+                offlineCache: EncryptedVaultCache(
+                    location: FixtureStoreLocation(directory: root.appendingPathComponent("OfflineVault", isDirectory: true)),
+                    keychain: keychain),
+                itemHistory: FixtureStoreLocation(directory: root.appendingPathComponent("ItemHistory", isDirectory: true)),
+                identities: FixtureCredentialIdentities(),
+                network: FixtureNetwork.refusingSession,
+                scratch: TransferScratch(root: root.appendingPathComponent("Scratch", isDirectory: true)),
+                directory: root)
+        }
+        #endif
+        return Stores(
+            keychain: KeychainServiceImpl(), biometricKeychain: BiometricKeychainServiceImpl(),
+            defaults: AppDefaults.store, settings: makeSettingsStore(),
+            offlineCache: EncryptedVaultCache(), itemHistory: ItemHistoryLocation(),
+            identities: SystemCredentialIdentityStore(), network: nil, scratch: .standard, directory: nil)
+    }
+
+    /// `isolated` defaults to `FixtureIsolation.isActive`, the one place a fixture run is
+    /// recognized; everything after reads `isIsolated` or the stores made for it.
+    init(isolated: Bool = FixtureIsolation.isActive) {
+        #if DEBUG
+        // First, so no session is created before requests are refused.
+        if isolated { FixtureNetwork.install() }
+        #endif
+        let stores = Self.makeStores(isolated: isolated)
+        self.isIsolated = isolated
+        let settings = SettingsSyncRepositoryImpl(store: stores.settings, defaults: stores.defaults)
         self.settingsSyncRepository = settings
         self.settingsSyncViewModel = SettingsSyncViewModel(repository: settings)
-        self.softwareUpdate = Self.makeSoftwareUpdate()
-        let api           = PrizmAPIClientImpl()
+        self.softwareUpdate = Self.makeSoftwareUpdate(session: stores.network)
+        let api           = PrizmAPIClientImpl(session: stores.network ?? .shared, scratch: stores.scratch)
         let crypto        = PrizmCryptoServiceImpl()
-        let keychain      = KeychainServiceImpl()
-        let biometricKeychain = BiometricKeychainServiceImpl()
+        let keychain      = stores.keychain
+        let biometricKeychain = stores.biometricKeychain
         let forwarderTokens = ForwarderTokenStoreImpl(keychain: keychain)
         usernameGeneration = UsernameGeneration(
-            forwarder: ForwardedAliasGenerator(clients: EmailForwarderClients.all(), tokens: forwarderTokens),
+            forwarder: ForwardedAliasGenerator(clients: EmailForwarderClients.all(session: stores.network ?? .shared),
+                                               tokens: forwarderTokens),
             tokens: forwarderTokens)
         let keyCache      = VaultKeyCache()
-        let offlineCache = EncryptedVaultCache()
+        let offlineCache = stores.offlineCache
         let accessState = VaultAccessState()
         self.vaultAccessState = accessState
         let orgKeyCache   = OrgKeyCache()
-        let itemHistory = ItemHistoryRepositoryImpl(crypto: crypto, accountID: {
+        let itemHistory = ItemHistoryRepositoryImpl(crypto: crypto, location: stores.itemHistory, accountID: {
             String(data: try keychain.read(key: KeychainKey.activeUserId), encoding: .utf8)
         })
         self.itemHistory = itemHistory
@@ -147,7 +206,7 @@ final class AppContainer: ObservableObject {
 
         // Parsed off the main actor now, so the first AutoFill or Safari match does not wait for it.
         PublicSuffixList.shared.prewarm()
-        let credentialIdentities = CredentialIdentitySync(priorityFieldNames: {
+        let credentialIdentities = CredentialIdentitySync(store: stores.identities, priorityFieldNames: {
             FieldIntegrations.current.readNames(.priority)
         })
         let auth = AuthRepositoryImpl(
@@ -223,10 +282,13 @@ final class AppContainer: ObservableObject {
         self.keychain        = keychain
         self.biometricKeychain = biometricKeychain
         self.vaultStore      = vault
+        self.vaultContextsSettings = VaultContextsSettingsModel(organizations: { [vault] in
+            try await vault.organizations()
+        })
         self.refreshAutoFillRanks = {
             await credentialIdentities.preferencesChanged { try await vault.allItems() }
         }
-        self.faviconLoader   = FaviconLoader()
+        self.faviconLoader   = stores.network.map { FaviconLoader(session: $0) } ?? FaviconLoader()
         self.vaultKeyCache   = keyCache
         self.orgKeyCache     = orgKeyCache
         self.securityPrompts = prompts
@@ -250,7 +312,7 @@ final class AppContainer: ObservableObject {
             verifyPassword: { try await verifyMaster.execute($0) },
             collections: { try await vault.collections() }
         ))
-        let exchangeService = CredentialExchangeServiceImpl(vault: vault)
+        let exchangeService = Self.makeExchangeService(vault: vault, isolated: isolated)
         let exchangeDestination: @MainActor () -> CredentialExchangeDestination? = { [weak auth] in
             auth?.storedAccount().map { account in
                 let base = account.serverEnvironment.base
@@ -258,7 +320,14 @@ final class AppContainer: ObservableObject {
                                                      scope: AppleSyncScope.of(account))
             }
         }
-        let appleSyncStore = AppleSyncStateStoreImpl(keychain: keychain)
+        let exchangeAvailability: @MainActor @Sendable () -> String?
+        if isolated {
+            exchangeAvailability = { "Apple Passwords transfers are off in fixture runs: they would reach this Mac's real Passwords app." }
+        } else {
+            exchangeAvailability = { CredentialExchangeAvailability.problem() }
+        }
+        let appleSyncStore = AppleSyncStateStoreImpl(
+            keychain: keychain, directory: stores.directory?.appendingPathComponent("AppleSync", isDirectory: true))
         self.appleSyncStore = appleSyncStore
         let appleSync = AppleSyncViewModel(
             vault: vault,
@@ -269,7 +338,8 @@ final class AppContainer: ObservableObject {
             store: appleSyncStore,
             destination: exchangeDestination,
             verifyPassword: { try await verifyMaster.execute($0) },
-            reminders: AppleSyncReminderScheduler()
+            // Fixture runs schedule no notifications in the user's Notification Center.
+            reminders: isolated ? nil : AppleSyncReminderScheduler()
         )
         self.credentialExchange = CredentialExchangeViewModel(
             vault: vault,
@@ -277,9 +347,9 @@ final class AppContainer: ObservableObject {
             exporter: ExportCredentialsUseCaseImpl(service: exchangeService, vault: vault),
             create: CreateVaultItemUseCaseImpl(repository: vault),
             onePassword: OnePasswordImportUseCaseImpl(vault: vault),
-            history: CredentialTransferHistoryStoreImpl(),
+            history: CredentialTransferHistoryStoreImpl(directory: stores.directory),
             destination: exchangeDestination,
-            availability: { CredentialExchangeAvailability.problem() },
+            availability: exchangeAvailability,
             merger: vault,
             verifyPassword: { try await verifyMaster.execute($0) },
             appleSync: appleSync,
@@ -315,7 +385,11 @@ final class AppContainer: ObservableObject {
         AttachmentIconService.shared.download = downloadAttachmentUseCase
         AttachmentIconService.shared.delete = deleteAttachmentUseCase
         AttachmentIconService.shared.urlLoader = metadataIconLoader
-        self.tempFileManager           = AttachmentTempFileManager()
+        // A fixture must not purge the plaintext copies of the user's app (same container).
+        self.tempFileManager = stores.directory.map {
+            AttachmentTempFileManager(directory: $0.appendingPathComponent("Attachments", isDirectory: true),
+                                      transferScratch: stores.scratch)
+        } ?? AttachmentTempFileManager()
         // Each copy follows the policy in force when it was made (see SecretClipboard).
         settingsSyncViewModel.$settings
             .map(SecretClipboardPolicy.init(settings:))
@@ -329,7 +403,7 @@ final class AppContainer: ObservableObject {
         }
         auth.onAccountChanged = { [weak self] in self?.mirrorActiveAccount() }
         // Read off the main actor: a slow or prompting keychain must not delay the first window.
-        if !Self.isRunningTests {
+        if !Self.isRunningTests && !isolated {
             Task { [weak self, keychain] in
                 let account = await loadLaunchAccount(from: keychain)
                 // A sign-in or sign-out that finished first has already mirrored newer values.
@@ -337,6 +411,14 @@ final class AppContainer: ObservableObject {
                 mirror(account)
             }
         }
+    }
+
+    /// Apple Passwords import and export, or for a fixture run a service that refuses both.
+    private static func makeExchangeService(vault: VaultRepositoryImpl, isolated: Bool) -> any CredentialExchangeService {
+        #if DEBUG
+        if isolated { return FixtureCredentialExchange() }
+        #endif
+        return CredentialExchangeServiceImpl(vault: vault)
     }
 
     static func applyServer(_ settings: AppSettings, to auth: any AuthRepository) async throws {
@@ -391,6 +473,16 @@ final class AppContainer: ObservableObject {
 
     /// Creates a `LoginViewModel` pre-wired with the container's login use case.
     func makeLoginViewModel() -> LoginViewModel {
+        #if DEBUG
+        // The locked fixture's sign-in form must not reach a server or show this Mac's real
+        // server and email (see `LockedFixtureLogin`).
+        if LockedFixture.isEnabled {
+            let vm = LoginViewModel(loginUseCase: LockedFixtureLogin())
+            vm.serverURL = "https://vault.example.com"
+            vm.email = ""
+            return vm
+        }
+        #endif
         let vm = LoginViewModel(loginUseCase: loginUseCase)
         vm.serverURL = settingsSyncViewModel.settings.serverURL
         vm.email = settingsSyncViewModel.settings.accountEmail

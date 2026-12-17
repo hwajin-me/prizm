@@ -64,7 +64,8 @@ protocol PrizmAPIClientProtocol: Actor {
         twoFactorRemember:  Bool
     ) async throws -> TokenResponse
 
-    /// GET `/sync?excludeDomains=true` — returns the full encrypted vault.
+    /// GET `/sync?excludeDomains=false` — returns the full encrypted vault and the
+    /// account's equivalent domains.
     ///
     /// Requires a valid `Authorization: Bearer <accessToken>` header.
     /// Throws `SyncError.unauthorized` on HTTP 401.

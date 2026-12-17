@@ -21,7 +21,15 @@ nonisolated enum SafariPageMessage {
     static let fill = "prizm.fill"
     static let press = "prizm.press"
     static let readLogin = "prizm.readLogin"
-    static let all: Set<String> = [ping, snapshot, fill, press, readLogin]
+    /// Focus the page's webauthn box or press its passkey button (`SafariPasskeyCommand`).
+    static let passkey = "prizm.passkey"
+    /// Hand over (and forget) what the user typed into a submitted sign-in form
+    /// (`SafariSubmission`); the top frame always answers, a frame only with a capture.
+    static let takeSubmission = "prizm.takeSubmission"
+    /// Submit the form Prizm just filled in snapshot (`document`, `sequence`); the script refuses
+    /// unless that form was filled completely and has one submit control (`SafariSubmitResult`).
+    static let submit = "prizm.submit"
+    static let all: Set<String> = [ping, snapshot, fill, press, readLogin, passkey, takeSubmission, submit]
     /// Script → extension (`safari.extension.dispatchMessage`), only ever as an answer.
     static let reply = "prizm.reply"
 
@@ -230,6 +238,43 @@ nonisolated struct SafariPageSnapshot: Equatable, Sendable {
     var alerts: [String] = []
     /// True when the script stopped at a bound.
     var truncated = false
+    /// The page's own passkey sign-in, when the script found one (prizm-page.js
+    /// `passkeyAffordance`). Only the top frame's counts.
+    var passkey: SafariPasskeyAffordance?
+}
+
+/// How the page itself starts a passkey sign-in: a box with `autocomplete="… webauthn"`
+/// (WebAuthn conditional mediation: Safari lists passkeys once it has the focus) or a button
+/// or same-site link that says "sign in with a passkey". `ref` names the element in the
+/// script's latest reading; the script checks it again before acting.
+nonisolated struct SafariPasskeyAffordance: Equatable, Sendable {
+    enum Kind: String, Sendable { case conditional, button }
+    var kind: Kind
+    var ref: Int
+
+    init(kind: Kind, ref: Int) { self.kind = kind; self.ref = ref }
+
+    /// The snapshot's `passkey`; anything else (unknown kind, a fraction, out of range) is none.
+    init?(json: [String: SafariJSON]?) {
+        guard let json, let kind = json["kind"]?.string.flatMap(Kind.init(rawValue:)),
+              let number = json["ref"]?.number, let ref = Int(exactly: number),
+              (0...SafariPageMessage.maxFields + SafariPageMessage.maxControls).contains(ref) else { return nil }
+        self.init(kind: kind, ref: ref)
+    }
+}
+
+/// "prizm.passkey": start the page's passkey sign-in in snapshot (`document`, `sequence`).
+/// Nothing is filled and no value is sent: Safari's system sheet and Prizm's
+/// CredentialProvider do the sign-in, after the user chooses the passkey there.
+nonisolated struct SafariPasskeyCommand: Equatable, Sendable {
+    var document: String
+    var sequence: Int
+    var affordance: SafariPasskeyAffordance
+
+    var payload: [String: SafariJSON] {
+        ["document": .string(document), "sequence": .number(Double(sequence)),
+         "kind": .string(affordance.kind.rawValue), "ref": .number(Double(affordance.ref))]
+    }
 }
 
 /// "prizm.fill": values for exactly these elements of snapshot (`document`, `sequence`).
@@ -346,7 +391,8 @@ nonisolated extension SafariPageSnapshot {
                   focusedField: focusedField,
                   pageText: Self.bounded(json["pageText"]?.string, SafariPageMessage.maxPageText),
                   alerts: alertTexts,
-                  truncated: json["truncated"]?.bool ?? false)
+                  truncated: json["truncated"]?.bool ?? false,
+                  passkey: SafariPasskeyAffordance(json: json["passkey"]?.object))
     }
 
     static func bounded(_ value: String?, _ limit: Int) -> String {

@@ -34,12 +34,18 @@ final class SafariSaveLoginViewModel: Identifiable {
     @ObservationIgnored private let isWritable: @MainActor () async -> Bool
     @ObservationIgnored private let isCurrent: @MainActor () async -> Bool
     @ObservationIgnored private let copy: @MainActor (String) -> Void
+    /// Records "Never for This Site"; set only for automatic prompts (a submitted form).
+    @ObservationIgnored private let never: (@MainActor () -> Void)?
+    /// The automatic prompt offers "Never for This Site"; the user's own Save Login does not.
+    var offersNever: Bool { never != nil }
 
     init(origin: String, username: String, password: String, generated: Bool, candidates: [VaultItem],
          create: any CreateVaultItemUseCase, edit: any EditVaultItemUseCase,
          verifyPassword: @escaping @MainActor (Data) async throws -> Void,
          isWritable: @escaping @MainActor () async -> Bool, isCurrent: @escaping @MainActor () async -> Bool,
-         copy: @escaping @MainActor (String) -> Void = { SecretClipboard.shared.copy($0) }) {
+         copy: @escaping @MainActor (String) -> Void = { SecretClipboard.shared.copy($0) },
+         neverForThisSite: (@MainActor () -> Void)? = nil) {
+        self.never = neverForThisSite
         self.origin = origin
         self.insecure = origin.lowercased().hasPrefix("http:")
         self.generated = generated
@@ -103,6 +109,13 @@ final class SafariSaveLoginViewModel: Identifiable {
     }
 
     func cancel() { finish() }
+
+    /// The site goes on the "never" list (automatic prompts only), and nothing is saved.
+    func neverForThisSite() {
+        guard let never, !isFinished else { return }
+        never()
+        finish()
+    }
 
     /// For a generated password the page could not take: the user pastes it in. Goes through
     /// the app's clipboard owner, which marks it concealed and clears it per the user's policy.

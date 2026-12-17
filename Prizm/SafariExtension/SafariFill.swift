@@ -33,6 +33,24 @@ nonisolated struct SafariFillRequest: Decodable {
     /// of the tab, is renewed within this request after the item is matched to this target
     /// again. Without it such a grant is refused, as before.
     let renew: Bool?
+    /// "copy" and "reveal" (the popover's row actions): which of the listed login's values.
+    let field: String?
+    /// "summaries" and "fill": the vault context the Safari window resolved
+    /// (`SafariContextResolution`). A listing puts that context's logins first, or lists only
+    /// them (`SafariContextOrder`); a fill is refused for a login that context now hides.
+    let context: String?
+    /// "save" only: the login comes from the extension's automatic capture of a submitted form
+    /// (`SafariSubmissionWatcher`), not from the user's Save Login. The app then skips sites on
+    /// the "never" list, repeats and unchanged logins, and offers "Never for This Site".
+    let capture: Bool?
+    /// "icons" only: the popover's rows to show icons for, each with its own listing grant
+    /// (`requestIDs[i]` names `itemIDs[i]`), at most `SafariFillSession.maxIconItems`.
+    let itemIDs: [String]?
+    let requestIDs: [String]?
+
+    /// The popover's row actions. `reveal` shows a password in the popover only; `copy` puts
+    /// a value on the clipboard in the app. Neither reaches the page.
+    static let rowFields: [String: Set<String>] = ["copy": ["username", "password", "code"], "reveal": ["password"]]
 
     /// Document fills. Each fills one national or document number, so each needs the popup's
     /// named per-fill confirmation; companions (expiry, issue date, licence serial) ride along.
@@ -41,19 +59,47 @@ nonisolated struct SafariFillRequest: Decodable {
     static let kinds: Set<String> = Set(["card", "identity", "login", "otp"]).union(sensitiveKinds)
     private static let keys: Set<String> = ["version", "action", "origin", "topOrigin", "kind", "itemID", "confirmHTTP",
                                             "confirmFrame", "confirmSensitive", "tabID", "frameID", "requestID",
-                                            "username", "password", "saveToken", "rules", "minLength", "maxLength", "privateWindow", "renew"]
+                                            "username", "password", "saveToken", "rules", "minLength", "maxLength", "privateWindow", "renew", "field", "context", "capture",
+                                            "itemIDs", "requestIDs"]
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= 8192,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys).isSubset(of: keys) else { throw SafariFillError.invalid }
         let request = try JSONDecoder().decode(Self.self, from: data)
-        guard request.version == 1, ["summaries", "fill", "openApp", "save", "generate"].contains(request.action),
+        guard request.version == 1, ["summaries", "fill", "openApp", "save", "generate", "passkeys",
+                                       "count", "copy", "reveal", "icons"].contains(request.action),
               kinds.contains(request.kind),
               request.action != "fill" || request.itemID?.isEmpty == false,
               request.action != "fill" || !sensitiveKinds.contains(request.kind) || request.confirmSensitive == true,
               request.itemID?.utf8.count ?? 0 <= 256, request.requestID?.utf8.count ?? 0 <= 64,
-              request.renew == nil || request.action == "fill" else { throw SafariFillError.invalid }
+              request.renew == nil || request.action == "fill",
+              request.context == nil || (["summaries", "fill", "copy", "reveal", "icons"].contains(request.action) && request.context?.utf8.count ?? 0 <= 64),
+              request.capture == nil || (request.action == "save" && request.saveToken == nil),
+              (request.itemIDs == nil && request.requestIDs == nil) || request.action == "icons" else { throw SafariFillError.invalid }
+        // The toolbar badge and the row actions concern logins only; a row action names the
+        // listed row (item and grant) and one of the values that action allows.
+        if ["count", "copy", "reveal"].contains(request.action), request.kind != "login" { throw SafariFillError.invalid }
+        if let allowed = rowFields[request.action] {
+            guard let field = request.field, allowed.contains(field), request.itemID?.isEmpty == false,
+                  request.requestID?.isEmpty == false else { throw SafariFillError.invalid }
+        } else if request.field != nil {
+            throw SafariFillError.invalid
+        }
+        if request.action == "icons" {
+            // Rows of one listing, by item and grant; nothing about a single row or a value.
+            guard request.tabID != nil, let itemIDs = request.itemIDs, let requestIDs = request.requestIDs,
+                  !itemIDs.isEmpty, itemIDs.count == requestIDs.count, itemIDs.count <= SafariFillSession.maxIconItems,
+                  itemIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }),
+                  requestIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 64 }),
+                  request.itemID == nil, request.requestID == nil, request.confirmSensitive == nil,
+                  request.renew == nil else { throw SafariFillError.invalid }
+        }
+        if request.action == "passkeys" {
+            // Whether the top page's site has a passkey here: no item, grant or frame involved.
+            guard request.kind == "login", request.frameID ?? 0 == 0, request.itemID == nil, request.requestID == nil,
+                  request.confirmSensitive == nil else { throw SafariFillError.invalid }
+        }
         if ["save", "generate"].contains(request.action) {
             // Saving and generating concern the top page's own login only.
             guard request.kind == "login", request.frameID ?? 0 == 0,
@@ -88,9 +134,12 @@ nonisolated struct SafariFillRequest: Decodable {
                   p.path.isEmpty, p.query == nil, p.fragment == nil else { return false }
             return p.url != nil && value.utf8.count <= 2048
         }
-        // Only card fields may live in a confirmed cross-origin payment frame.
+        // A confirmed cross-origin frame takes cards (payment frames) or, listed and filled
+        // for the frame's own origin, a login (sign-in frames the user chose by name). Such
+        // rows' icons are asked for with the same target, so their grants match. Saving and
+        // generating stay on the top page (checked above for those actions).
         guard canonical(origin), canonical(topOrigin),
-              origin == topOrigin || (kind == "card" && confirmFrame),
+              origin == topOrigin || (["card", "login"].contains(kind) && confirmFrame && ["summaries", "fill", "icons"].contains(action)),
               httpAllowed(origin), httpAllowed(topOrigin) else { throw SafariFillError.origin }
     }
 }
@@ -122,6 +171,36 @@ nonisolated struct SafariFillSummary: Encodable, Equatable {
     var signIn: String? = nil
     /// Offered after a login fill: the item can also produce a one-time code here.
     var otp: Bool = false
+}
+
+/// Which pages a passkey's relying party covers.
+///
+/// Security goal: a passkey is offered (or its sign-in started) only on pages of its own site,
+/// never on a look-alike host or on another owner's site under a shared suffix such as
+/// `github.io`. Prizm only decides what to show; macOS and the CredentialProvider check the
+/// relying party again when the page asks for an assertion.
+///
+/// Rule: WebAuthn Level 3 §5.1.3 (and §5.1.4) accept an RP ID that "is a registrable domain
+/// suffix of or is equal to" the page's effective domain, defined in HTML §7.1.1 (origins,
+/// "is a registrable domain suffix of or is equal to"):
+/// - equal to the host: always;
+/// - otherwise both must be domains (no IP address), the RP ID must end the host at a label
+///   boundary, must not itself be a public suffix, and must not be a suffix of the host's
+///   public suffix (`example.com` never covers `bucket.s3.example.com`).
+/// Without the Public Suffix List nothing can be shown to be registrable, so only the exact
+/// host matches (fails closed).
+nonisolated enum PasskeyRelyingParty {
+    static func matches(rpId: String, host: String, suffixes: PublicSuffixList = .shared) -> Bool {
+        guard let party = PublicSuffixList.canonicalHost(rpId.lowercased()), !party.isEmpty,
+              let page = PublicSuffixList.canonicalHost(host.lowercased()), !page.isEmpty else { return false }
+        if party == page { return true }
+        guard !PublicSuffixList.isIPAddress(party), !PublicSuffixList.isIPAddress(page),
+              page.hasSuffix("." + party),
+              suffixes.registrableDomain(for: party) != nil,
+              let pageSuffix = suffixes.publicSuffix(for: page),
+              pageSuffix != party, !pageSuffix.hasSuffix("." + party) else { return false }
+        return true
+    }
 }
 
 nonisolated enum SafariFillProjection {
@@ -218,13 +297,36 @@ nonisolated enum SafariFillProjection {
     /// host or a registrable parent of it (WebAuthn Level 3 §5.1.3, "effective domain"). Only
     /// shown: macOS performs the sign-in, and its own check decides.
     static func hasPasskey(_ login: LoginContent, origin: String, suffixes: PublicSuffixList = .shared) -> Bool {
-        guard !login.passkeys.isEmpty, let raw = URLComponents(string: origin)?.host?.lowercased(),
-              let host = PublicSuffixList.canonicalHost(raw) else { return false }
+        guard !login.passkeys.isEmpty, let host = URLComponents(string: origin)?.host else { return false }
         return login.passkeys.contains { passkey in
-            guard let party = passkey.rpId.flatMap({ PublicSuffixList.canonicalHost($0.lowercased()) }) else { return false }
-            return party == host || (host.hasSuffix("." + party) && suffixes.registrableDomain(for: party) != nil)
+            passkey.rpId.map { PasskeyRelyingParty.matches(rpId: $0, host: host, suffixes: suffixes) } ?? false
         }
     }
+
+    /// The app's answer to "passkeys": how many passkeys this vault holds for the page's site
+    /// and the names of the logins they belong to, so the extension can offer (or start) the
+    /// system's passkey sign-in. Nothing else: no credential ID, user handle, relying party,
+    /// item ID or user name; macOS and the CredentialProvider do the sign-in. Logins that ask
+    /// for the master password again are counted but not named, as the popover hides them.
+    /// Only HTTPS pages: WebAuthn needs a secure context, and Prizm fills no login over HTTP.
+    static func passkeyAnswer(_ items: [VaultItem], origin: String, suffixes: PublicSuffixList = .shared) -> [String: Any] {
+        var count = 0
+        var names: [String] = []
+        if let parts = URLComponents(string: origin), parts.scheme == "https", let host = parts.host {
+            for item in items where item.isInActiveVault {
+                guard case .login(let login) = item.content else { continue }
+                let matching = login.passkeys.filter { key in
+                    key.rpId.map { PasskeyRelyingParty.matches(rpId: $0, host: host, suffixes: suffixes) } ?? false
+                }
+                guard !matching.isEmpty else { continue }
+                count += matching.count
+                if item.reprompt == 0, names.count < maxPasskeyNames { names.append(String(item.name.prefix(maxPasskeyNameLength))) }
+            }
+        }
+        return ["version": 1, "status": "ok", "count": count, "names": names]
+    }
+    static let maxPasskeyNames = 5
+    static let maxPasskeyNameLength = 64
 
     /// Name of the text field that imports use for tags.
     private static let tagsFieldName = "tags"
@@ -356,7 +458,55 @@ nonisolated enum SafariFillProjection {
             if let username = l.username, username.contains("@") { values["email"] = username }
         default: break
         }
-        return values.compactMapValues { $0 }.filter { !$0.value.isEmpty }
+        var result = values.compactMapValues { $0 }.filter { !$0.value.isEmpty }
+        for (key, value) in customFieldValues(item) { result[key] = value }
+        return result
+    }
+
+    /// The item's custom fields a page may take by name, id or label
+    /// (`SafariPageAnalysis.customAssignments`), keyed `customFieldKeyPrefix` + field name.
+    ///
+    /// - Text fields always; hidden fields, and links to a password or security code, only
+    ///   when the user may see them: never for a re-prompt item (already refused above), and
+    ///   for an organization item only when the server says `viewPassword` (no answer is no).
+    /// - Never: links to a passport, licence or Social Security number, which need their own
+    ///   kind and a named confirmation per fill; Boolean fields (no text to type); fields that
+    ///   hold Prizm's own data: settings (sign-in links, icons, priority, item type, tags) and
+    ///   everything under `prizm:` (sections and template fields, national numbers included).
+    /// - Bounded: the first `maxCustomFields` usable fields, names and values capped.
+    private static let reservedFieldPrefix = "prizm:"
+
+    static func customFieldValues(_ item: VaultItem,
+                                  configuration: FieldIntegrationSettings = FieldIntegrations.current) -> [String: String] {
+        guard item.reprompt == 0, !item.isDeleted else { return [:] }
+        switch item.content {
+        case .login, .card, .identity: break
+        default: return [:]
+        }
+        let mayReveal = item.organizationId == nil || item.access.viewPassword == true
+        let documents: Set<LinkedFieldId> = [.identitySsn, .identityPassportNumber, .identityLicenseNumber]
+        var out: [String: String] = [:]
+        for field in item.metadataFields {
+            guard out.count < SafariPageAnalysis.maxCustomFields else { break }
+            let name = field.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = SafariPageAnalysis.customFieldKeyPrefix + name
+            guard !name.isEmpty, name.count <= SafariPageAnalysis.maxCustomFieldName, out[key] == nil,
+                  !name.lowercased().hasPrefix(Self.reservedFieldPrefix), configuration.feature(reading: name) == nil,
+                  name.lowercased() != tagsFieldName else { continue }
+            let value: String?
+            switch field.type {
+            case .text: value = field.value
+            case .hidden: value = mayReveal ? field.value : nil
+            case .linked:
+                guard let target = field.linkedId, !documents.contains(target),
+                      mayReveal || !LinkedFieldValue.isConcealed(target) else { continue }
+                value = LinkedFieldValue.value(target, in: item.content)
+            case .boolean: value = nil
+            }
+            guard let value, !value.isEmpty, value.count <= SafariPageAnalysis.maxCustomFieldValue else { continue }
+            out[key] = value
+        }
+        return out
     }
 }
 
@@ -849,6 +999,10 @@ actor SafariFillSession {
         /// the same tab and top page, once the item is matched again against the fill's own
         /// target: the check a new listing would make, without its round trip.
         let renewable: Date
+        /// The vault context the listing was ordered by. A fill or row action that names no
+        /// context is checked against this one, always under the configuration as it is at
+        /// that moment (so no revision needs comparing: every check is a fresh one).
+        var context: String? = nil
     }
     /// The provider login a user is about to use after choosing a linked site item.
     nonisolated struct SignInHint: Sendable {
@@ -878,7 +1032,7 @@ actor SafariFillSession {
     private var memoryGeneration: UInt64?
     private var window = Date.distantPast
     private var count = 0
-    /// Rebuilt only when the vault's items or the field-name settings change.
+    /// Rebuilt only when the vault's items, the field-name settings or the equivalent domains change.
     private var index: SafariItemIndex?
     private var indexSettings: [String] = []
     private var indexRevision: UInt64?
@@ -893,7 +1047,11 @@ actor SafariFillSession {
     /// decides. After an edit only the changed items are parsed again.
     func index(for items: [VaultItem], revision: UInt64? = nil) -> SafariItemIndex {
         let integrations = FieldIntegrations.current
+        // Equivalent domains decide which site keys a page looks up: a sync that changes them
+        // must not leave listings cached from the old groups.
+        let domains = URIMatchEnvironment.shared.equivalentDomains
         let settings = integrations.readNames(.priority) + integrations.readNames(.signIn)
+            + ["equivalent-domains:\(domains.fingerprint)"]
         let sameSettings = settings == indexSettings
         if let index, sameSettings, let revision, revision == indexRevision { return index }
         let fingerprint = SafariItemIndex.fingerprint(items, settings: settings)
@@ -902,7 +1060,8 @@ actor SafariFillSession {
         if let index, index.fingerprint == fingerprint { return index }
         let state = signposter.beginInterval("index-build")
         // The field names decide which field is a link, so a change of settings starts over.
-        let built = SafariItemIndex(items: items, fingerprint: fingerprint, previous: sameSettings ? index : nil)
+        let built = SafariItemIndex(items: items, fingerprint: fingerprint, previous: sameSettings ? index : nil,
+                                    equivalentDomains: domains)
         signposter.endInterval("index-build", state)
         index = built
         indexSettings = settings
@@ -969,12 +1128,13 @@ actor SafariFillSession {
     func handlePending(_ data: Data, peerTrusted: Bool, generation: UInt64,
                        revisioned: @Sendable () async throws -> (items: [VaultItem], revision: UInt64?),
                        currentGeneration: @Sendable () async -> UInt64,
-                       oneTimeCode: @Sendable (_ seed: String) async throws -> String = { _ in throw SafariFillError.invalid }) async throws -> Data {
+                       oneTimeCode: @Sendable (_ seed: String) async throws -> String = { _ in throw SafariFillError.invalid },
+                       contexts: SafariContextState? = nil) async throws -> Data {
         guard peerTrusted else { throw SafariFillError.invalid }
         let (snapshot, revision) = try await revisioned()
         guard await currentGeneration() == generation else { invalidate(); throw SafariFillError.invalid }
         let request = try SafariFillRequest.decode(data)
-        var response = try handle(data, peerTrusted: true, generation: generation, items: snapshot, revision: revision)
+        var response = try handle(data, peerTrusted: true, generation: generation, items: snapshot, revision: revision, contexts: contexts)
         if request.action == "fill", request.kind == "otp" {
             // handle() has already matched itemID to the single-use grant, origin and eligibility.
             // The code is computed here, for the one chosen item only.
@@ -996,10 +1156,91 @@ actor SafariFillSession {
         guard count <= Self.requestsPerMinute else { throw SafariFillError.invalid }
     }
 
-    func handle(_ data: Data, peerTrusted: Bool, generation: UInt64, items: [VaultItem], revision: UInt64? = nil, now: Date = Date()) throws -> Data {
+    /// The toolbar badge asks on tab switches and navigations, so it has a budget of its own:
+    /// a busy page cannot use up the popover's, and each request costs a cached listing at most.
+    static let countsPerMinute = 240
+    private var countWindow = Date.distantPast
+    private var countsAdmitted = 0
+
+    /// Toolbar badge: how many logins the popover would list for this top page. Only a number
+    /// leaves the app and no grant is made, so nothing can be filled with this reply.
+    func matchCount(_ data: Data, peerTrusted: Bool, generation: UInt64, items: [VaultItem], revision: UInt64? = nil,
+                    now: Date = Date()) throws -> Data {
+        guard peerTrusted else { throw SafariFillError.invalid }
+        if now.timeIntervalSince(countWindow) >= 60 { countWindow = now; countsAdmitted = 0 }
+        countsAdmitted += 1
+        guard countsAdmitted <= Self.countsPerMinute else { throw SafariFillError.invalid }
+        let r = try SafariFillRequest.decode(data)
+        guard r.action == "count", r.origin == r.topOrigin else { throw SafariFillError.invalid }
+        let listing = cachedListing(for: r, lookup: index(for: items, revision: revision), items: items, generation: generation).listing
+        return try JSONSerialization.data(withJSONObject: ["version": 1, "status": "ok", "count": listing.eligible.count] as [String: Any])
+    }
+
+    /// Row icons (`icons`) have a budget of their own, as the badge does: the popover asks as
+    /// rows appear, and an answer holds no secret.
+    static let iconsPerMinute = 240
+    /// Rows per icons request; the popover splits longer lists.
+    static let maxIconItems = 50
+    private var iconWindow = Date.distantPast
+    private var iconsAdmitted = 0
+
+    /// The popover's row icons: the items whose listing grants check out as a row action's do
+    /// (`rowItem`: session, renewal window, tab, top page, frame origin, kind, item), still
+    /// listed for this target (`SafariFillProjection.eligible`) and shown by the window's
+    /// context. Grants are not used up. A row that does not check out is left out instead of
+    /// failing the request, so one stale row costs no other row its icon. Only items leave
+    /// here; the caller answers with icons the app already holds in memory.
+    func iconItems(_ r: SafariFillRequest, generation: UInt64, items: [VaultItem], revision: UInt64? = nil,
+                   now: Date = Date(), contexts: SafariContextState? = nil) throws -> [VaultItem] {
+        if now.timeIntervalSince(iconWindow) >= 60 { iconWindow = now; iconsAdmitted = 0 }
+        iconsAdmitted += 1
+        guard iconsAdmitted <= Self.iconsPerMinute else { throw SafariFillError.invalid }
+        guard r.action == "icons", let tab = r.tabID, let itemIDs = r.itemIDs, let requestIDs = r.requestIDs,
+              itemIDs.count == requestIDs.count, itemIDs.count <= Self.maxIconItems else { throw SafariFillError.invalid }
+        let lookup = index(for: items, revision: revision)
+        var found: [VaultItem] = []
+        for (itemID, requestID) in zip(itemIDs, requestIDs) {
+            guard let grant = grants[requestID], grant.generation == generation, grant.renewable > now, grant.tab == tab,
+                  grant.top == r.topOrigin, grant.origin == r.origin, grant.kind == r.kind, grant.item == itemID,
+                  let item = lookup.item(grant.item, in: items), SafariFillProjection.eligible(item, request: r),
+                  contexts?.allows(item, contextID: r.context ?? grant.context) ?? true,
+                  !found.contains(where: { $0.id == item.id }) else { continue }
+            found.append(item)
+        }
+        return found
+    }
+
+    /// The popover's row actions (copy, reveal): the item a listing grant names, checked as a
+    /// fill checks it (session, tab, top page, frame origin, kind, item, renewal window) but
+    /// not used up, so the row still fills afterwards. The item must still be saved for this
+    /// page. Which of its values may leave is decided by the caller (`SafariRowAccess`), which
+    /// also sees reprompt and collection permissions.
+    func rowItem(_ r: SafariFillRequest, generation: UInt64, items: [VaultItem], revision: UInt64? = nil,
+                 now: Date = Date(), contexts: SafariContextState? = nil) throws -> VaultItem {
+        guard SafariFillRequest.rowFields[r.action] != nil, let id = r.requestID, let tab = r.tabID, let grant = grants[id],
+              grant.generation == generation, grant.renewable > now, grant.tab == tab, grant.top == r.topOrigin,
+              grant.origin == r.origin, grant.kind == r.kind, grant.item == r.itemID else { throw SafariFillError.invalid }
+        guard let item = index(for: items, revision: revision).item(grant.item, in: items), !item.isDeleted,
+              case .login(let login) = item.content, login.uris.contains(where: { $0.matches(service: r.origin) }),
+              contexts?.allows(item, contextID: r.context ?? grant.context) ?? true else {
+            throw SafariFillError.noLongerListed
+        }
+        return item
+    }
+
+    /// `contexts`: the saved vault contexts and the unlocked account. A listing is ordered (or
+    /// narrowed) by the context it names; a fill is checked against the context it names (else
+    /// the one its grant was listed under) under the configuration as it is now. Nil, or no
+    /// contexts: everything exactly as without them.
+    func handle(_ data: Data, peerTrusted: Bool, generation: UInt64, items: [VaultItem], revision: UInt64? = nil, now: Date = Date(),
+                contexts: SafariContextState? = nil) throws -> Data {
         guard peerTrusted else { throw SafariFillError.invalid }
         try admit(now: now)
         let r = try SafariFillRequest.decode(data)
+        if r.action == "passkeys" {
+            // Counts and names only: no grant, hint or "last used" entry is made or touched.
+            return try JSONSerialization.data(withJSONObject: SafariFillProjection.passkeyAnswer(items, origin: r.origin))
+        }
         guard ["summaries", "fill"].contains(r.action) else { throw SafariFillError.invalid }
         guard let tab = r.tabID, let frame = r.frameID, tab >= 0, frame >= 0 else { throw SafariFillError.invalid }
         if memoryGeneration != generation {
@@ -1021,7 +1262,10 @@ actor SafariFillSession {
             // The tab decides first: the code page may be on another host of the same site.
             let justUsed = r.kind == "otp" ? tabLogins[tab]?.item : nil
             let recent = justUsed ?? lastUsed[recentKey] ?? (r.kind == "otp" ? lastUsed["login " + r.origin] : nil)
-            let ordered = SafariFillProjection.order(eligible, origin: r.origin, suggested: suggested ?? justUsed, recent: recent)
+            let matched = SafariFillProjection.order(eligible, origin: r.origin, suggested: suggested ?? justUsed, recent: recent)
+            // Only grants for rows that are listed are made: "only this context" also limits fills.
+            let context = contexts?.order(for: r.context)
+            let ordered = context.map { $0.apply(matched) } ?? matched
             var rows: [[String: Any]] = []
             if grants.count >= Self.maxGrants { grants = grants.filter { $0.value.expires > now } }
             if grants.count >= Self.maxGrants { grants.removeAll() }
@@ -1030,7 +1274,8 @@ actor SafariFillSession {
                 let id = UUID().uuidString
                 grants[id] = Grant(item: item.id, origin: r.origin, top: r.topOrigin, kind: r.kind, tab: tab, frame: frame,
                                    generation: generation, expires: now.addingTimeInterval(Self.grantLifetime),
-                                   renewable: now.addingTimeInterval(Self.grantRenewalWindow))
+                                   renewable: now.addingTimeInterval(Self.grantRenewalWindow),
+                                   context: context?.context.id)
                 var row: [String: Any]
                 if let known = kept.rows[item.id] {
                     row = known
@@ -1057,6 +1302,12 @@ actor SafariFillSession {
             guard let item = lookup.item(grant.item, in: items), SafariFillProjection.eligible(item, request: r),
                   exact || lookup.candidates(for: r, in: items).contains(where: { $0.id == item.id }) else {
                 throw exact ? SafariFillError.invalid : SafariFillError.noLongerListed
+            }
+            // The window's context now (the fill's own, else the listing's), under the saved
+            // configuration now: a login that an "only this context" choice or rule made after
+            // the listing hides is no longer listed, so its grant fills nothing, renewed or not.
+            guard contexts?.allows(item, contextID: r.context ?? grant.context) ?? true else {
+                throw SafariFillError.noLongerListed
             }
             let link = r.kind == "login" ? signIns(for: [item], index: lookup, items: items)[item.id] : nil
             if let link, case .login(let login) = item.content, login.password == nil {

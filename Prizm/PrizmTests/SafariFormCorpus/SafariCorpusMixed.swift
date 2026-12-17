@@ -92,3 +92,90 @@ extension SafariCorpusForm {
             """#),
     ]
 }
+
+extension SafariCorpusForm {
+    /// Recognition round: ARIA references, section tokens, split card dates, honeypots and
+    /// multilingual address, sign-in and code forms.
+    static let recognition: [SafariCorpusForm] = [
+        .init("login", "ARIA labels by reference", #"""
+            <form><span id=ul>Email or username</span><input x="username" aria-labelledby=ul name=f1>
+            <span id=pl>Password</span><input x="current-password" type=password aria-labelledby=pl name=f2><button>Log in</button></form>
+            """#),
+        .init("login", "email first, German", "de", #"""
+            <h1>Anmelden</h1><form><label for=e>E-Mail-Adresse</label><input x="username" id=e name=identifier type=email><button>Weiter</button></form>
+            """#),
+        .init("login", "phone sign-in, Korean", "ko", #"""
+            <h2>로그인</h2><form><label>휴대폰 번호<input x="username" name=mobile type=tel placeholder="01012345678"></label><label>비밀번호<input x="current-password" type=password name=pw></label><button>로그인</button></form>
+            """#),
+        .init("login", "honeypots and a footer newsletter", #"""
+            <h1>Sign in</h1><form action="/login"><label for=em>Email</label><input x="username" id=em name=email type=email>
+            <div style="position:absolute;left:-10000px;top:0" aria-hidden=true><label>Leave this empty<input x="-" name=website tabindex=-1 autocomplete=off></label></div>
+            <input x="-" name=email_confirm type=email style="display:none">
+            <label for=pw>Password</label><input x="current-password" id=pw name=password type=password><button>Sign in</button></form>
+            <footer><form action="/subscribe"><input x="email" type=email name=newsletter placeholder="Your email"><button>Subscribe</button></form></footer>
+            """#),
+        .init("login", "Spanish, username", "es", #"""
+            <form><label>Usuario<input x="username" name=usuario></label><label>Contraseña<input x="current-password" type=password name=clave></label><button>Entrar</button></form>
+            """#),
+        .init("sign-up", "hint by aria-describedby", #"""
+            <form><label for=n>Full name</label><input x="name" id=n name=fullname><label for=m>Email</label><input x="email" id=m name=mail type=email>
+            <label for=a>Create password</label><input x="new-password" id=a type=password name=pass aria-describedby=ah><p id=ah>At least 8 characters</p>
+            <label for=b>Confirm password</label><input x="confirm-password" id=b type=password name=pass2><button>Sign up</button></form>
+            """#),
+        .init("sign-up", "change password, German", "de", #"""
+            <h2>Passwort ändern</h2><form><label>Aktuelles Passwort<input x="current-password" type=password name=alt></label><label>Neues Passwort<input x="new-password" type=password name=neu></label><label>Neues Passwort wiederholen<input x="confirm-password" type=password name=neu2></label><button>Speichern</button></form>
+            """#),
+        .init("sign-up", "Japanese, kana and phone", "ja", #"""
+            <h2>会員登録</h2><form><dl><dt>メールアドレス</dt><dd><input x="email" name=mail type=email></dd><dt>パスワード</dt><dd><input x="new-password" type=password name=pw></dd><dt>パスワード（確認）</dt><dd><input x="confirm-password" type=password name=pw2></dd><dt>電話番号</dt><dd><input x="tel" name=tel type=tel></dd></dl><button>登録する</button></form>
+            """#),
+        .init("one-time code", "six boxes, Korean, token on the first", "ko", #"""
+            <h2>인증번호 6자리를 입력하세요</h2><form><input x="one-time-code" autocomplete=one-time-code maxlength=1 inputmode=numeric name=c1><input x="one-time-code" maxlength=1 inputmode=numeric name=c2><input x="one-time-code" maxlength=1 inputmode=numeric name=c3><input x="one-time-code" maxlength=1 inputmode=numeric name=c4><input x="one-time-code" maxlength=1 inputmode=numeric name=c5><input x="one-time-code" maxlength=1 inputmode=numeric name=c6><button>확인</button></form>
+            """#),
+        .init("one-time code", "Japanese confirmation code", "ja", #"""
+            <h2>2段階認証</h2><form><label>確認コード<input x="one-time-code" name=otp inputmode=numeric maxlength=6></label><button>確認</button></form>
+            """#),
+        .init("card", "checkout with month and year selects", #"""
+            <h2>Payment</h2><form><label>Name on card<input x="cc-name" name=holder></label><label>Card number<input x="cc-number" name=pan inputmode=numeric></label>
+            <label>Expiration<select x="cc-exp-month" name=exp_month><option value="">MM</option><option>01</option><option>02</option><option>03</option><option>04</option><option>05</option><option>06</option><option>07</option><option>08</option><option>09</option><option>10</option><option>11</option><option>12</option></select></label>
+            <select x="cc-exp-year" name=exp_year aria-label="Expiration year"><option value="">YY</option><option value="26">26</option><option value="27">27</option><option value="28">28</option><option value="29">29</option><option value="30">30</option><option value="31">31</option><option value="32">32</option><option value="33">33</option><option value="34">34</option><option value="35">35</option></select>
+            <label>CVC<input x="cc-csc" name=cvc maxlength=4 inputmode=numeric></label><button>Pay</button></form>
+            """#),
+        .init("card", "German, MM/JJ", "de", #"""
+            <form><label>Karteninhaber<input x="cc-name" name=inhaber></label><label>Kartennummer<input x="cc-number" name=nummer></label><label>Gültig bis<input x="cc-exp" name=gueltig placeholder="MM/JJ" maxlength=5></label><label>Prüfnummer<input x="cc-csc" name=pruef maxlength=4></label></form>
+            """#),
+        .init("card", "Korean selects", "ko", #"""
+            <form><label>카드 소유자<input x="cc-name" name=owner></label><label>카드 번호<input x="cc-number" name=cardno></label>
+            <label>유효기간 월<select x="cc-exp-month" name=mm><option value="">월</option><option>01</option><option>02</option><option>03</option><option>04</option><option>05</option><option>06</option><option>07</option><option>08</option><option>09</option><option>10</option><option>11</option><option>12</option></select></label><label>년<select x="cc-exp-year" name=yy><option value="">년</option><option value="26">26</option><option value="27">27</option><option value="28">28</option><option value="29">29</option><option value="30">30</option><option value="31">31</option><option value="32">32</option><option value="33">33</option><option value="34">34</option><option value="35">35</option></select></label><label>CVC<input x="cc-csc" name=cvc maxlength=3></label></form>
+            """#),
+        .init("address", "section tokens, shipping then billing", #"""
+            <form><h3>Ship to</h3><input x="name" autocomplete="section-ship shipping name" name=s1><input x="address-line1" autocomplete="section-ship shipping address-line1" name=s2><input x="address-level2" autocomplete="section-ship shipping address-level2" name=s3><input x="postal-code" autocomplete="section-ship shipping postal-code" name=s4>
+            <h3>Bill to</h3><input x="name" autocomplete="section-bill billing name" name=b1><input x="address-line1" autocomplete="section-bill billing address-line1" name=b2><input x="address-level2" autocomplete="section-bill billing address-level2" name=b3><input x="postal-code" autocomplete="section-bill billing postal-code" name=b4></form>
+            """#),
+        .init("address", "Korean road and detail address", "ko", #"""
+            <form><label>받는 분<input x="name" name=rcv></label><label>우편번호<input x="postal-code" name=zip></label><label>도로명 주소<input x="address-line1" name=road></label><label>상세주소<input x="address-line2" name=detail></label><label>휴대전화<input x="tel" name=hp></label></form>
+            """#),
+        .init("address", "German street and town", "de", #"""
+            <form><label>Vorname<input x="given-name" name=vn></label><label>Nachname<input x="family-name" name=nn></label><label>Straße und Hausnummer<input x="address-line1" name=strasse></label><label>Adresszusatz<input x="address-line2" name=zusatz></label><label>PLZ<input x="postal-code" name=plz></label><label>Ort<input x="address-level2" name=ort></label><label>Land<select x="country" name=land><option value=DE>Deutschland</option><option value=AT>Österreich</option><option value=CH>Schweiz</option></select></label></form>
+            """#),
+        .init("address", "French", "fr", #"""
+            <form><label>Adresse<input x="address-line1" name=adresse></label><label>Complément d’adresse<input x="address-line2" name=complement></label><label>Code postal<input x="postal-code" name=cp></label><label>Ville<input x="address-level2" name=ville></label><label>Pays<select x="country" name=pays><option value=FR>France</option><option value=BE>Belgique</option></select></label></form>
+            """#),
+        .init("address", "Spanish", "es", #"""
+            <form><label>Nombre<input x="given-name" name=nombre></label><label>Apellidos<input x="family-name" name=apellidos></label><label>Dirección<input x="address-line1" name=direccion></label><label>Piso, puerta<input x="address-line2" name=piso></label><label>Código postal<input x="postal-code" name=cp></label><label>Ciudad<input x="address-level2" name=ciudad></label><label>Provincia<input x="address-level1" name=provincia></label></form>
+            """#),
+        .init("person", "full identity", "en-US", #"""
+            <form><label>Title<select x="honorific-prefix" name=title><option value="">-</option><option>Mr</option><option>Ms</option><option>Dr</option></select></label>
+            <label>First name<input x="given-name" name=first></label><label>Middle name<input x="additional-name" name=middle></label><label>Last name<input x="family-name" name=last></label>
+            <label>Company<input x="organization" name=company></label><label>Email<input x="email" name=email type=email></label><label>Phone<input x="tel" name=phone type=tel></label>
+            <label>Address line 1<input x="address-line1" name=a1></label><label>Address line 2<input x="address-line2" name=a2></label><label>Address line 3<input x="address-line3" name=a3></label>
+            <label>City<input x="address-level2" name=city></label><label>State<input x="address-level1" name=state></label><label>ZIP code<input x="postal-code" name=zip></label>
+            <label>Country<select x="country" name=country><option value="">Select</option><option>United States</option><option>Canada</option><option>South Korea</option></select></label></form>
+            """#),
+        .init("address", "one street line", "en-US", #"""
+            <form><label>Full name<input x="name" name=fullname></label><label>Street address<input x="street-address" name=street></label><label>City<input x="address-level2" name=city></label></form>
+            """#),
+        .init("address", "one street box", "en-US", #"""
+            <form><label>Full name<input x="name" name=fullname></label><label>Street address<textarea x="street-address" name=street></textarea></label><label>City<input x="address-level2" name=city></label><label>Postcode<input x="postal-code" name=pc></label></form>
+            """#),
+    ]
+}

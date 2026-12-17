@@ -199,3 +199,48 @@ final class SafariPageAnalysisTests: XCTestCase {
         XCTAssertNil(ordered.first { $0.id == "exact" }?.reason.displayedSavedHost)
     }
 }
+
+/// Street address lines: one street box takes all lines, line boxes take a line each and the
+/// last one takes the rest.
+final class SafariStreetAddressTests: XCTestCase {
+    private func street(_ values: [String: String], boxes: [String]) -> [String: String] {
+        SafariPageAnalysis.streetValues(values, keys: Set(boxes)).filter { $0.key.hasPrefix("address-line") || $0.key == "street-address" }
+    }
+
+    func testOneStreetBoxTakesEveryLineWithoutBlankOnes() {
+        let out = street(["address-line1": " 1 Main St \n\n", "address-line2": "", "address-line3": "Apt 2"], boxes: ["street-address"])
+        XCTAssertEqual(out["street-address"], "1 Main St\nApt 2")
+    }
+
+    func testLinesPastedIntoLineOneAreSpreadOverTheLineBoxes() {
+        let out = street(["address-line1": "Flat 3\r\nRiver House\n12 High St\nShoreditch"], boxes: ["address-line1", "address-line2", "address-line3"])
+        XCTAssertEqual(out["address-line1"], "Flat 3")
+        XCTAssertEqual(out["address-line2"], "River House")
+        XCTAssertEqual(out["address-line3"], "12 High St, Shoreditch", "The overflow goes into the last box")
+    }
+
+    func testTheLastBoxPresentTakesTheRest() {
+        let two = street(["address-line1": "A\nB", "address-line2": "C"], boxes: ["address-line1", "address-line2"])
+        XCTAssertEqual(two["address-line1"], "A")
+        XCTAssertEqual(two["address-line2"], "B, C")
+        let one = street(["address-line1": "A", "address-line2": "B", "address-line3": "C"], boxes: ["address-line1"])
+        XCTAssertEqual(one["address-line1"], "A, B, C")
+    }
+
+    func testFewerLinesThanBoxesLeaveTheRestEmpty() {
+        let out = street(["address-line1": "1 Main St"], boxes: ["address-line1", "address-line2", "address-line3"])
+        XCTAssertEqual(out["address-line1"], "1 Main St")
+        XCTAssertNil(out["address-line2"])
+        XCTAssertNil(out["address-line3"])
+    }
+
+    func testKoreanRoadAddressThenDetail() {
+        let out = street(["address-line1": "서울특별시 강남구 테헤란로 123", "address-line2": "4층 401호"], boxes: ["address-line1", "address-line2"])
+        XCTAssertEqual(out["address-line1"], "서울특별시 강남구 테헤란로 123")
+        XCTAssertEqual(out["address-line2"], "4층 401호")
+    }
+
+    func testNoAddressChangesNothing() {
+        XCTAssertEqual(SafariPageAnalysis.streetValues(["given-name": "Ann"], keys: ["address-line1"]), ["given-name": "Ann"])
+    }
+}

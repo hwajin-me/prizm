@@ -126,6 +126,26 @@ actor FaviconLoader {
         return Self.image(of: outcome)
     }
 
+    /// The icon already in the memory cache for `domain`, as PNG, or nil. Never starts a
+    /// request and never reads `URLCache`: the Safari extension's popover is shown only the
+    /// icons the app has drawn itself, so asking from Safari reveals no host to the icon
+    /// service. The thumbnail is at most `thumbnailPixels` square, so the PNG is small.
+    func cachedFaviconPNG(for domain: String) -> Data? {
+        let host = PublicAddressPolicy.normalized(domain)
+        guard let image = cache.object(forKey: host as NSString) else { return nil }
+        return Self.png(image)
+    }
+
+    /// Encodes an already decoded icon as PNG (ImageIO); nil when it has no bitmap.
+    nonisolated static func png(_ image: NSImage) -> Data? {
+        guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, bitmap, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
     /// Clears the in-memory cache (e.g. on sign-out or low-memory warning).
     func clearCache() {
         generation += 1

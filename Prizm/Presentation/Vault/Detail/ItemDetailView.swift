@@ -97,12 +97,17 @@ struct ItemDetailView: View {
         ItemPermissions(item: item, collections: collections)
     }
 
-    /// Width of the detail pane, for centering the bounded content column.
-    @State private var paneWidth: CGFloat = 0
+    @State private var paneSize: CGSize = .zero
 
     private var sideMargin: CGFloat {
-        max(0, (paneWidth - ControlMetrics.detailContentMax) / 2)
+        let width = paneSize.width
+        let inset = min(Spacing.pageMargin, width * 0.035)
+        // Let wide panes grow while keeping actions within reach on very large displays.
+        return max(inset, (width - ControlMetrics.detailContentMax) * 0.15,
+                   (width - ControlMetrics.detailContentMax * 1.5) / 2)
     }
+
+    private var compactHeight: Bool { paneSize.height < ControlMetrics.mainWindowMinHeight }
 
     var body: some View {
         if let item {
@@ -144,11 +149,12 @@ struct ItemDetailView: View {
             .environment(\.itemEditBlockedReason, permissions(for: item).edit ? nil : ItemPermissions.readOnlyReason)
             .id(item.id)
             .formStyle(.grouped)
-            // Centered column of bounded width, so on a wide window copy and open buttons stay
-            // near their values. Margins rather than a narrower frame: the form keeps one
-            // background across the whole pane and still scrolls from its edges.
             .contentMargins(.horizontal, sideMargin, for: .scrollContent)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .contentMargins(.vertical, compactHeight ? Spacing.small : Spacing.footerPadding, for: .scrollContent)
+            #if os(iOS)
+            .listSectionSpacing(compactHeight ? Spacing.cardTop : Spacing.pageMargin)
+            #endif
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { paneSize = $0 }
             .onChange(of: item.id) { _, _ in iconError = nil }
             .onDisappear {
                 iconError = nil
@@ -237,7 +243,10 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private func itemHeader(for item: VaultItem) -> some View {
-        HStack(alignment: .center, spacing: Spacing.rowHorizontal) {
+        let layout = paneSize.width < InterfaceAppearance.points(360)
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.headerGap))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Spacing.rowHorizontal))
+        layout {
             // Click, drop or paste on the icon to change it; saved at once (ItemIconEditor.swift).
             ItemDetailIconControl(item: item, collections: collections, readOnly: readOnly,
                                   makeEditViewModel: makeEditViewModel) {
@@ -249,6 +258,7 @@ struct ItemDetailView: View {
             VStack(alignment: .leading, spacing: Spacing.headerGap) {
                 Text(item.name.isEmpty ? "Untitled" : item.name)
                     .font(Typography.pageTitle)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(AccessibilityID.Detail.itemName)
@@ -270,8 +280,8 @@ struct ItemDetailView: View {
         // Section headers get the small header font by default; the title keeps its own.
         .textCase(nil)
         .foregroundStyle(.primary)
-        .padding(.top, Spacing.headerGap)
-        .padding(.bottom, Spacing.pageHeaderBottom)
+        .padding(.top, compactHeight ? Spacing.none : Spacing.headerGap)
+        .padding(.bottom, compactHeight ? Spacing.small : Spacing.pageHeaderBottom)
     }
 
     /// Where the item lives. Labelled rows replace the old unlabelled Folder/Organization cards.

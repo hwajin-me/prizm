@@ -76,8 +76,13 @@ struct LoginView: View {
                             Divider().padding(.leading, Spacing.lockFieldInset)
                         }
                         LockFieldRow {
+                            // No `.username` content type: with it, the field and the secure field
+                            // below form a login form for macOS Password AutoFill, whose panel
+                            // (AutoFillPanelService) then opened under the focused field: an empty
+                            // glass panel over the email and password fields when it had nothing to
+                            // offer, and one that could fill and submit a saved password unasked.
+                            // The master password is typed here, as on the unlock screen.
                             TextField("Email", text: $viewModel.email)
-                                .textContentType(.username)
                                 .focused($focusedField, equals: .email)
                                 .autocorrectionDisabled()
                                 .onSubmit { focusedField = .password }

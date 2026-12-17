@@ -17,3 +17,36 @@ struct SafariInlineMenuToggle: View {
         }
     }
 }
+
+/// Settings line for "Sign in with passkeys automatically" (off by default). The value lives in
+/// the App Group the Safari extension reads at every page load
+/// (`SafariPasskeyAutoSignInPreference`).
+struct SafariPasskeyAutoSignInToggle: View {
+    @State private var isOn = SafariPasskeyAutoSignInPreference.isEnabled()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Toggle("Sign in with passkeys automatically", isOn: $isOn)
+                .onChange(of: isOn) { _, enabled in SafariPasskeyAutoSignInPreference.setEnabled(enabled) }
+            Text("When a sign-in page offers a passkey and Prizm holds exactly one for the site, Safari’s passkey sheet opens once as the page loads. HTTPS pages in the active tab only; after you close the sheet, Prizm waits 10 minutes before offering it on that site again.")
+                .font(Typography.utility)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Settings line for "Submit forms after filling" (off by default), read by the Safari extension
+/// after each fill (`SafariAutoSubmitPreference`).
+struct SafariAutoSubmitToggle: View {
+    @State private var isOn = SafariAutoSubmitPreference.isEnabled()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Toggle("Submit forms after filling", isOn: $isOn)
+                .onChange(of: isOn) { _, enabled in SafariAutoSubmitPreference.setEnabled(enabled) }
+            Text("After Prizm fills a complete sign-in form, it presses that form’s own sign-in button once. Not when another form on the page also asks for a password, or when Prizm filled only part of the form.")
+                .font(Typography.utility)
+                .foregroundStyle(.secondary)
+        }
+    }
+}

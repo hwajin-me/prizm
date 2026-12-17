@@ -10,6 +10,7 @@ nonisolated enum AppDefaults {
     nonisolated(unsafe) static let store: UserDefaults = {
         #if DEBUG
         if isTesting { return InMemoryDefaults() }
+        if FixtureIsolation.isActive { return FixtureIsolation.defaults }
         #endif
         return .standard
     }()
@@ -30,6 +31,40 @@ nonisolated enum AppDefaults {
 
     static var isTesting: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+}
+
+/// Whether this process is a fixture run (any `--ui-test…` launch argument).
+///
+/// Security goal: a Debug build shares Prizm's bundle identifier, App Group and keychain
+/// access group with the copy the user relies on. A fixture run once showed the real server
+/// and email on its sign-in form, macOS AutoFill filled the saved master password and the
+/// sign-in went to the real server. While this is true, `AppContainer` wires only in-memory
+/// and temporary stores and a network that refuses every request, `AppDefaults.store` is
+/// `defaults`, and `SharedPreferences.store` is nil.
+///
+/// Release builds have no fixtures, so it is always false there.
+nonisolated enum FixtureIsolation {
+    /// Also matches `--ui-testing`, which older UI journeys pass: never the real stores there either.
+    static let argumentPrefix = "--ui-test"
+
+    static func isFixture(arguments: [String]) -> Bool {
+        arguments.contains { $0.hasPrefix(argumentPrefix) }
+    }
+
+    #if DEBUG
+    static let isActive: Bool = isFixture(arguments: CommandLine.arguments)
+    /// The fixture's preferences: never `.standard`, never the App Group, never on disk.
+    nonisolated(unsafe) static let defaults: UserDefaults = InMemoryDefaults()
+    #else
+    static let isActive = false
+    #endif
+
+    /// Called before every real keychain operation (`SystemSecItemClient`). A fixture that
+    /// gets here was wired to the real keychain by mistake: stop the Debug build at once
+    /// rather than read or overwrite the user's saved sessions.
+    static func assertRealKeychainAllowed() {
+        assert(!isActive, "Fixture run reached the real keychain; it must use its in-memory keychain.")
     }
 }
 

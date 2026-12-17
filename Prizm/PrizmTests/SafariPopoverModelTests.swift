@@ -17,6 +17,12 @@ private final class FakePage: SafariFrameChannel {
     var typed = ""
     private(set) var snapshots = 0
     private(set) var fills: [[String: SafariJSON]] = []
+    /// The snapshot's `passkey` (prizm-page.js `passkeyAffordance`); none when nil.
+    var passkey: SafariJSON?
+    private(set) var passkeyPresses: [[String: SafariJSON]] = []
+    /// `prizm.submit` requests, and the answer each gets.
+    private(set) var submits: [[String: SafariJSON]] = []
+    var submitReply: [String: SafariJSON] = ["status": .string("ok")]
     let tab = SafariTabID(rawValue: 7)
 
     func activeTab() async -> SafariTabID? { tab }
@@ -40,8 +46,15 @@ private final class FakePage: SafariFrameChannel {
             if snapshotTimesOut { throw SafariPageChannelError.timeout }
             snapshots += 1
             onSnapshot?()
-            if let content { return ["snapshot": .object(content.json())] }
-            return ["snapshot": Self.loginSnapshot(origin: info?.origin ?? "", form: snapshots > snapshotsWithoutForm)]
+            var json = content?.json() ?? Self.loginSnapshot(origin: info?.origin ?? "", form: snapshots > snapshotsWithoutForm).object ?? [:]
+            if let passkey { json["passkey"] = passkey }
+            return ["snapshot": .object(json)]
+        case SafariPageMessage.passkey:
+            passkeyPresses.append(payload)
+            return ["status": .string("ok")]
+        case SafariPageMessage.submit:
+            submits.append(payload)
+            return submitReply
         case SafariPageMessage.fill:
             fills.append(payload)
             return ["status": .string(fillStatuses.isEmpty ? "ok" : fillStatuses.removeFirst())]
@@ -90,12 +103,20 @@ private final class FakeApp: @unchecked Sendable {
     var rows: [[String: Any]] = [["id": "a", "title": "Shop", "requestID": "r1"]]
     /// Added to every fill answer, as the app adds `codeCopied`.
     var fillExtras: [String: Any] = [:]
+    /// The "passkeys" answer: how many passkeys the vault holds for the site, and whose.
+    var passkeyCount = 0
+    var passkeyNames: [String] = []
     /// Rows for one kind instead of `rows`.
     var rowsByKind: [String: [[String: Any]]] = [:]
+    /// The "icons" answer's `icons` object (item ID to base64 by "custom" / "favicon").
+    var icons: [String: Any] = [:]
+    func requests(_ action: String) -> [[String: Any]] { lock.withLock { log.filter { $0["action"] as? String == action } } }
     var kinds: [String] { lock.withLock { log.compactMap { $0["kind"] as? String } } }
 
     var actions: [String] { lock.withLock { log.compactMap { $0["action"] as? String } } }
     var requestIDs: [String] { lock.withLock { log.compactMap { $0["requestID"] as? String } } }
+    /// The vault context each listing named; listings without one are left out.
+    var contextIDs: [String] { lock.withLock { log.compactMap { $0["context"] as? String } } }
     var privateFlags: [Bool] { lock.withLock { log.compactMap { $0["privateWindow"] as? Bool } } }
     private var listings = 0
 
@@ -106,6 +127,8 @@ private final class FakeApp: @unchecked Sendable {
             let action = request["action"] as? String ?? ""
             try Task.checkCancellation()
             let fillExtras = lock.withLock { self.fillExtras }
+            let passkeys = lock.withLock { (count: self.passkeyCount, names: self.passkeyNames) }
+            let icons = lock.withLock { self.icons }
             let (failure, status, rows, listing): (SafariFillError?, String?, [[String: Any]], Int) = lock.withLock {
                 log.append(request)
                 if action == "summaries" { listings += 1 }
@@ -121,6 +144,8 @@ private final class FakeApp: @unchecked Sendable {
             let reply: [String: Any] = switch action {
             case "fill": (["version": 1, "status": "ok", "fields": ["username": "ann", "current-password": "pw"]] as [String: Any]).merging(fillExtras) { _, extra in extra }
             case "generate": ["version": 1, "status": "ok", "password": "Generated-Pass-42", "saveToken": "token-1"]
+            case "passkeys": ["version": 1, "status": "ok", "count": passkeys.count, "names": passkeys.names]
+            case "icons": ["version": 1, "status": "ok", "icons": icons]
             default: ["version": 1, "status": "ok", "items": granted]
             }
             return try JSONSerialization.data(withJSONObject: reply)
@@ -137,12 +162,25 @@ final class SafariPopoverModelTests: XCTestCase {
     private var dismissals = 0
     private var clock = ContinuousClock.now
 
+    /// No vault contexts unless a test sets some; never the App Group's.
+    private var contexts = VaultContextConfiguration()
+    /// "Submit forms after filling"; off, as by default.
+    private var autoSubmit = false
+    private var filledLogins: [SafariFilledLogin] = []
+    /// Made on first use: the test case's own init is not on the main actor.
+    private var windowContexts: SafariWindowContexts?
+
     private func makeModel() -> SafariPopoverModel {
         page = page ?? FakePage()
         app = app ?? FakeApp()
+        let contexts = self.contexts
+        let windowContexts = self.windowContexts ?? SafariWindowContexts(choices: VaultContextWindowChoices())
+        self.windowContexts = windowContexts
         return SafariPopoverModel(.init(channel: page, app: app.client, dismiss: { [weak self] in self?.dismissals += 1 }, recordUse: { [weak self] in self?.used.append($0) },
                                         defaults: AppDefaults.ephemeral(), retryInterval: .seconds(3600), retryLimit: .zero,
-                                        now: { [unowned self] in self.clock }))
+                                        now: { [unowned self] in self.clock }, contexts: { contexts }, windowContexts: windowContexts,
+                                        autoSubmit: { [unowned self] in self.autoSubmit },
+                                        loginFilled: { [weak self] in self?.filledLogins.append($0) }))
     }
 
     func testNoAccessWhenSafariHidesThePage() async {
@@ -429,6 +467,40 @@ final class SafariPopoverModelTests: XCTestCase {
         let model = makeModel()
         await model.refresh()
         XCTAssertEqual(app.privateFlags, [true])
+    }
+
+    // MARK: - Row icons
+
+    func testRowIconsAreAskedForWithEachRowsOwnGrantAndTarget() async throws {
+        app = FakeApp()
+        app.rows = [["id": "a", "title": "Shop"], ["id": "b", "title": "Shop 2"]]
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        app.icons = ["a": ["favicon": png.base64EncodedString()], "other": ["custom": png.base64EncodedString()]]
+        let model = makeModel()
+        await model.open()
+        let icons = await model.icons(for: ["a", "b", "unlisted"])
+        XCTAssertEqual(icons["a"]?.favicon, png)
+        XCTAssertNil(icons["a"]?.custom)
+        XCTAssertNil(icons["b"], "The app had no icon for it")
+        XCTAssertNil(icons["other"], "Only rows asked for are kept")
+        let sent = app.requests("icons")
+        XCTAssertEqual(sent.count, 1)
+        let request = try XCTUnwrap(sent.first)
+        XCTAssertEqual(Set(request["itemIDs"] as? [String] ?? []), ["a", "b"], "Unlisted items are never asked for")
+        XCTAssertEqual(request["requestIDs"] as? [String], ["grant-1", "grant-1"], "Each row's own listing grant")
+        XCTAssertEqual(request["kind"] as? String, "login")
+        XCTAssertNil(request["itemID"])
+        XCTAssertNil(request["requestID"])
+    }
+
+    func testLongListsAskForIconsInParts() async throws {
+        app = FakeApp()
+        app.rows = (0..<60).map { index -> [String: Any] in ["id": "item\(index)", "title": "Shop \(index)"] }
+        let model = makeModel()
+        await model.open()
+        _ = await model.icons(for: model.rows.map(\.itemID))
+        let sizes = app.requests("icons").map { ($0["itemIDs"] as? [String] ?? []).count }
+        XCTAssertEqual(sizes, [SafariFillSession.maxIconItems, 60 - SafariFillSession.maxIconItems])
     }
 
     func testListingDoesNotWaitForThePageSnapshot() async throws {
@@ -808,5 +880,159 @@ final class SafariPopoverModelTests: XCTestCase {
         let inline = await model.inline(["action": .string("list"), "kind": .string("login")], tab: page.tab, enabled: true)
         let filled = await model.inline(["action": .string("fill"), "ref": .number(0), "listing": try XCTUnwrap(inline["listing"])], tab: page.tab, enabled: true)
         XCTAssertEqual(filled["codeCopied"]?.bool, true, "The inline menu says it too, without the code")
+    }
+
+    // MARK: - Sign in with passkey
+
+    private static let passkeyButton: SafariJSON = .object(["kind": .string("button"), "ref": .number(1)])
+
+    func testSignInWithPasskeyIsOfferedAndStartsThePagesOwnSignIn() async {
+        page = FakePage()
+        page.passkey = Self.passkeyButton
+        app = FakeApp()
+        app.passkeyCount = 1
+        app.passkeyNames = ["Shop"]
+        let model = makeModel()
+        await model.open()
+        XCTAssertEqual(model.passkeySignIn?.names, ["Shop"])
+        XCTAssertEqual(model.passkeySignIn?.count, 1)
+        await model.signInWithPasskey()
+        XCTAssertEqual(page.passkeyPresses.count, 1)
+        XCTAssertEqual(page.passkeyPresses.first?["kind"]?.string, "button")
+        XCTAssertEqual(page.passkeyPresses.first?["ref"]?.number, 1)
+        XCTAssertEqual(page.passkeyPresses.first?["document"]?.string, "0123456789abcdef")
+        XCTAssertEqual(dismissals, 1, "The popover closes so the system sheet has the page")
+        // Nothing is filled and no values are asked for.
+        XCTAssertTrue(page.fills.isEmpty)
+        XCTAssertFalse(app.actions.contains("fill"))
+    }
+
+    func testNoPasskeyRowWithoutTheVaultsPasskeyOrThePagesOffer() async {
+        page = FakePage()
+        app = FakeApp()
+        app.passkeyCount = 1
+        var model = makeModel()
+        await model.open()
+        XCTAssertNil(model.passkeySignIn)
+        XCTAssertFalse(app.actions.contains("passkeys"), "A page without a passkey sign-in is not asked about")
+        model.close()
+        page.passkey = Self.passkeyButton
+        app.passkeyCount = 0
+        model = makeModel()
+        await model.open()
+        XCTAssertNil(model.passkeySignIn)
+        await model.signInWithPasskey()
+        XCTAssertTrue(page.passkeyPresses.isEmpty)
+    }
+
+    func testInlineMenuOffersSignInWithPasskeyOncePerListing() async throws {
+        page = FakePage()
+        page.passkey = .object(["kind": .string("conditional"), "ref": .number(0)])
+        app = FakeApp()
+        app.passkeyCount = 1
+        app.passkeyNames = ["Shop"]
+        let model = makeModel()
+        let listed = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        let row = try XCTUnwrap(listed["passkey"]?.object)
+        XCTAssertEqual(row["title"]?.string, "Sign in with passkey")
+        XCTAssertEqual(Set(row.keys), ["title", "subtitle"], "Names only reach the page")
+        let choice: [String: SafariJSON] = ["action": .string("passkey"), "listing": try XCTUnwrap(listed["listing"])]
+        let started = await inline(model, choice)
+        XCTAssertEqual(started["status"]?.string, "ok")
+        XCTAssertEqual(page.passkeyPresses.first?["kind"]?.string, "conditional")
+        let again = await inline(model, choice)
+        XCTAssertEqual(again["status"]?.string, "failed")
+        XCTAssertEqual(page.passkeyPresses.count, 1)
+        XCTAssertTrue(page.fills.isEmpty)
+    }
+
+    func testInlineMenuHasNoPasskeyRowWithoutAPasskey() async throws {
+        page = FakePage()
+        page.passkey = Self.passkeyButton
+        app = FakeApp()
+        let model = makeModel()
+        let listed = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        XCTAssertNil(listed["passkey"])
+        let started = await inline(model, ["action": .string("passkey"), "listing": try XCTUnwrap(listed["listing"])])
+        XCTAssertEqual(started["status"]?.string, "failed")
+        XCTAssertTrue(page.passkeyPresses.isEmpty)
+    }
+
+    // MARK: - Vault contexts
+
+    private static let workContexts = VaultContextConfiguration(
+        contexts: [VaultContext(id: "work", name: "Work"), VaultContext(id: "personal", name: "Personal", symbol: "house")],
+        rules: [VaultContextRule(pattern: "shop.test", contextID: "work")], defaultContextID: nil)
+
+    func testListingNamesTheContextAndTheHeaderSaysWhy() async {
+        contexts = Self.workContexts
+        let model = makeModel()
+        await model.open()
+        XCTAssertEqual(model.contexts.map(\.id), ["work", "personal"])
+        XCTAssertEqual(model.vaultContext.hint, "Work · shop.test rule")
+        XCTAssertEqual(app.contextIDs, ["work"])
+        // The window's choice overrides the rule and is kept for the next opening.
+        await model.chooseContext(.context(id: "personal"))
+        XCTAssertEqual(model.vaultContext.hint, "Personal · chosen for this window")
+        model.close()
+        await model.open()
+        XCTAssertEqual(model.contextChoice, .context(id: "personal"))
+        XCTAssertEqual(app.contextIDs.last, "personal")
+        // "No Context": the listing names none.
+        let listings = app.contextIDs.count
+        await model.chooseContext(.noContext)
+        XCTAssertEqual(app.contextIDs.count, listings)
+    }
+
+    func testNoContextsChangeNothing() async {
+        let model = makeModel()
+        await model.open()
+        XCTAssertTrue(model.contexts.isEmpty)
+        XCTAssertNil(model.vaultContext.hint)
+        XCTAssertTrue(app.contextIDs.isEmpty, "No listing names a context")
+        XCTAssertEqual(model.rows.map(\.id), ["a"])
+    }
+
+    // MARK: - After a login fill
+
+    func testAutoSubmitPressesTheFilledFormOnceWhenOn() async throws {
+        autoSubmit = true
+        let model = makeModel()
+        await model.open()
+        let row = try XCTUnwrap(model.rows.first)
+        await model.choose(row)
+        XCTAssertEqual(page.fills.count, 1)
+        XCTAssertEqual(page.submits.count, 1)
+        // The same document and reading as the fill, so the script presses that form only.
+        XCTAssertEqual(page.submits.first?["document"], page.fills.first?["document"])
+        XCTAssertEqual(page.submits.first?["sequence"], page.fills.first?["sequence"])
+        XCTAssertEqual(filledLogins.map(\.itemID), ["a"])
+        XCTAssertEqual(filledLogins.first?.filledPassword, true)
+        XCTAssertEqual(dismissals, 1)
+    }
+
+    func testNoSubmitWhenOffAndARefusalIsAccepted() async throws {
+        let model = makeModel()
+        await model.open()
+        await model.choose(try XCTUnwrap(model.rows.first))
+        XCTAssertTrue(page.submits.isEmpty, "Off by default")
+        XCTAssertEqual(filledLogins.count, 1, "The fill is still reported (submission watch, next step)")
+
+        autoSubmit = true
+        page.submitReply = ["status": .string("refused"), "reason": .string("multiForm")]
+        let again = makeModel()
+        await again.open()
+        await again.choose(try XCTUnwrap(again.rows.first))
+        XCTAssertEqual(page.submits.count, 1, "Asked once; the refusal stands")
+        XCTAssertEqual(dismissals, 2, "The fill itself succeeded")
+    }
+
+    func testInlineFillAlsoSubmitsWhenOn() async throws {
+        autoSubmit = true
+        let model = makeModel()
+        let listed = await inline(model, ["action": .string("list"), "kind": .string("login")])
+        let filled = await inline(model, ["action": .string("fill"), "ref": .number(0), "listing": try XCTUnwrap(listed["listing"])])
+        XCTAssertEqual(filled["status"]?.string, "ok")
+        XCTAssertEqual(page.submits.count, 1)
     }
 }

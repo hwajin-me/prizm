@@ -16,5 +16,5 @@ struct SafariCorpusForm: Sendable {
     init(_ category: String, _ name: String, _ html: String) { self.init(category, name, "en", html) }
 
     static let all: [SafariCorpusForm] =
-        [logins, signUps, oneTimeCodes, addresses, people, documents, payments, businesses, travel, mixed].flatMap { $0 }
+        [logins, signUps, oneTimeCodes, addresses, people, documents, payments, businesses, travel, mixed, recognition].flatMap { $0 }
 }

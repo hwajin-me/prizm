@@ -295,16 +295,17 @@ struct VaultBrowserView: View {
     /// The signed-in account (opens the account menu), then status text plus one borderless
     /// sync control, in one floating glass panel: it is a control layer (account menu, sync),
     /// and the last rows scroll on under it instead of ending at a bar.
+    /// A plain sidebar footer, as at the bottom of the Mail and Passwords sidebars: no surface
+    /// of its own (a rounded glass panel read as a text field). The sidebar's soft bottom
+    /// scroll edge keeps it legible over rows passing underneath.
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: Spacing.headerGap) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             AccountFooterView()
             sidebarSyncStatus
+                .frame(minHeight: InterfaceAppearance.points(40))
         }
         .padding(.horizontal, Spacing.rowHorizontal)
-        .padding(.vertical, Spacing.headerGap)
-        .glassSurface(RoundedRectangle(cornerRadius: ControlMetrics.sidebarFooterCornerRadius, style: .continuous))
-        .padding(.horizontal, Spacing.headerGap)
-        .padding(.bottom, Spacing.headerGap)
+        .padding(.vertical, Spacing.small)
     }
 
     private var sidebarSyncStatus: some View {
@@ -325,9 +326,12 @@ struct VaultBrowserView: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "arrow.triangle.2.circlepath")
+                        .imageScale(.medium)
                 }
             }
+            .modifier(VaultActionHover())
             .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
             .help(viewModel.isReadOnly ? "Reconnect (⌘R)" : "Sync Now (⌘R)")
             .accessibilityLabel(viewModel.isSyncing ? "Syncing" : (viewModel.isReadOnly ? "Reconnect" : "Sync Now"))
             .keyboardShortcut("r", modifiers: .command)
@@ -432,24 +436,28 @@ struct VaultBrowserView: View {
                     itemListPane
                 }
                 .toolbar {
-                    // Everything that creates something shares one glass group.
+                    // Preserve native toolbar insets and let the list scroll under the actions.
                     ToolbarItemGroup(placement: .navigation) {
                         Menu {
                             newItemEntries
                         } label: {
                             Label("New Item", systemImage: "plus")
                         }
+                        .modifier(VaultActionHover())
                         .help("New Item (⌘N for a Login)")
                         .accessibilityIdentifier(AccessibilityID.Create.newItemButton)
-                        .menuIndicator(.visible)
+                        // One symbol, no chevron: the system draws an icon-only item as a circle.
+                        .menuIndicator(.hidden)
                         .vaultMutationControl()
                         // An organization's "Disable Send" policy: unavailable, and the tooltip says why.
                         let sendRefusal = PolicyEvaluator.sendRefusal(policies: OrganizationPolicyState.shared.effective)
                         Button("New Send…", systemImage: "paperplane") { showCreateSend = true }
+                            .modifier(VaultActionHover())
                             .help(sendRefusal ?? "New Send")
                             .disabled(sendRefusal != nil)
                             .vaultMutationControl()
                     }
+                    .sharedBackgroundVisibility(.hidden)
                 }
                 // The Verification Codes list shows name, code, countdown, and COPY on one line,
                 // so it needs a wider column than the regular item list.
@@ -755,8 +763,11 @@ struct VaultBrowserView: View {
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) {
             Button("Edit") { performMenuAction(.edit, item: item) }
-                // Accent glass, or the opaque prominent style with Reduce Transparency.
-                .modifier(FloatingActionStyle(prominent: true))
+                // The toolbar already draws the glass capsule: an explicit .glassProminent
+                // here stacked a second glass layer inside it (the odd inner area) and sized
+                // the button differently from its icon neighbours. .borderedProminent lets the
+                // toolbar tint its own capsule and keeps Reduce Transparency working.
+                .buttonStyle(.borderedProminent)
                 .help(permissions.blockedReason(for: .edit) ?? "Edit (⌘E)")
                 .disabled(viewModel.editSheetOpen || permissions.blockedReason(for: .edit) != nil)
                 .accessibilityIdentifier(AccessibilityID.Edit.editButton)
@@ -1076,5 +1087,18 @@ private struct MultiSelectionView: View {
             .disabled(readOnly)
             .help(readOnly ? VaultAccessError.readOnly.localizedDescription : "")
         }
+    }
+}
+
+struct VaultActionHover: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: 30, minHeight: 30)
+            .contentShape(Rectangle())
+            .background(.primary.opacity(enabled && hovering ? 0.12 : 0), in: Circle())
+            .onHover { hovering = $0 }
     }
 }

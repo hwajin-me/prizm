@@ -158,6 +158,13 @@ actor VaultRepositoryImpl: VaultRepository {
         logger.info("Organization policies: \(policies.count, privacy: .public) enabled")
     }
 
+    /// Published to the process-wide matcher (Safari, Quick Access and the item list all match
+    /// through `LoginURI.match`), checked against the session like the policies.
+    func replaceEquivalentDomains(_ domains: EquivalentDomains, expectedGeneration: UInt64) throws {
+        guard expectedGeneration == sessionGeneration else { throw SyncError.sessionChanged }
+        URIMatchConfiguration.apply(domains)
+    }
+
     /// The policies that apply to this user, from what this actor holds (no hop).
     var currentEffectivePolicies: EffectivePolicies {
         PolicyEvaluator.effective(policies: policyStore, organizations: organizationStore)
@@ -180,6 +187,7 @@ actor VaultRepositoryImpl: VaultRepository {
         organizationStore = []
         collectionStore   = []
         policyStore       = []
+        URIMatchConfiguration.reset()
         lastSyncedAt      = nil
         selectionIndex.removeAll()
         searchIndex.removeAll()

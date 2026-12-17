@@ -93,7 +93,8 @@ final class LoginMatchRankingTests: XCTestCase {
         XCTAssertNil(match("https://example.com", "https://shop.example.com", .host))
         XCTAssertNotNil(match("https://example.com", "https://example.com/a", .host))
         XCTAssertNil(match("https://example.com/a", "https://shop.example.com/a", .startsWith))
-        XCTAssertNil(match("https://example.com", "https://example.com", .regularExpression))
+        // A pattern matches as a sibling: listed, never chosen without the user (URIMatchRulesTests).
+        XCTAssertEqual(match(#"^https://example\.com/"#, "https://example.com", .regularExpression)?.closeness, .sibling)
         XCTAssertNil(match("https://example.com", "https://example.com", .never))
     }
 

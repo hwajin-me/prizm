@@ -467,6 +467,8 @@ actor SyncRepositoryImpl: SyncRepository {
         // Same session check as the items: policies belong to this account's vault state.
         try await vaultRepository.replaceOrganizationPolicies(PolicyMapper.map(syncResponse.policies),
                                                               expectedGeneration: vaultGeneration)
+        try await vaultRepository.replaceEquivalentDomains(EquivalentDomainsMapper.map(syncResponse.domains),
+                                                           expectedGeneration: vaultGeneration)
 
         try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
         // Reported under the local account ID: the profile's ID is the server's UUID, which two

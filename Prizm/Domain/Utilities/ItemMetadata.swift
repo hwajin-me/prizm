@@ -254,9 +254,10 @@ nonisolated enum SharedPreferences {
     static let fieldIntegrationsKey = "customFields.integrations"
     static let maximumSharedBytes = 16 * 1024
 
-    /// Nil under XCTest, so tests never touch the real shared container.
+    /// Nil under XCTest and in fixture runs (`FixtureIsolation`), so neither touches the
+    /// shared container the user's installed app and its extensions read.
     static var store: UserDefaults? {
-        AppDefaults.isTesting ? nil : UserDefaults(suiteName: appGroup)
+        AppDefaults.isTesting || FixtureIsolation.isActive ? nil : UserDefaults(suiteName: appGroup)
     }
 
     static func loginOrder(in store: UserDefaults? = SharedPreferences.store) -> LoginOrder {

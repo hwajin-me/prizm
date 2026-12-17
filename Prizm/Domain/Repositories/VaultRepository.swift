@@ -66,6 +66,10 @@ protocol VaultRepository: AnyObject, Sendable {
     /// so one account's policies never reach another account's vault.
     func replaceOrganizationPolicies(_ policies: [OrganizationPolicy], expectedGeneration: UInt64) async throws
 
+    /// Replaces the account's equivalent domains after a sync, for base-domain URI matching.
+    /// Refused like the policies when the session changed meanwhile; cleared on lock.
+    func replaceEquivalentDomains(_ domains: EquivalentDomains, expectedGeneration: UInt64) async throws
+
     /// Items assigned to the given collection, sorted alphabetically by name.
     func items(for collection: String) async throws -> [VaultItem]
 
@@ -139,6 +143,7 @@ extension VaultRepository {
     // Defaults for stores without organization support (test doubles, AutoFill): no policies.
     func organizationPolicies() async -> [OrganizationPolicy] { [] }
     func replaceOrganizationPolicies(_ policies: [OrganizationPolicy], expectedGeneration: UInt64) async throws {}
+    func replaceEquivalentDomains(_ domains: EquivalentDomains, expectedGeneration: UInt64) async throws {}
 
     /// The policies that apply to this user, with role exemptions applied.
     func effectivePolicies() async throws -> EffectivePolicies {

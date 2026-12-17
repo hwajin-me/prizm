@@ -8,8 +8,10 @@ import Foundation
 /// Logins are keyed by the registrable domain of each web URI (the exact host when the Public
 /// Suffix List has no answer). `LoginURI.match` only ever matches a web page whose host is the
 /// saved host or shares its registrable domain, so the key gives a superset of the matches;
-/// the full eligibility check still runs on that small set. App links, mobile-app identifiers,
-/// regular expressions and "never" rules cannot match a web page and are not indexed.
+/// the full eligibility check still runs on that small set. A page also looks up the keys of
+/// its site's equivalent domains (`EquivalentDomains`), and every login with a regular
+/// expression URI, which no site key can describe. App links, mobile-app identifiers and
+/// "never" rules cannot match a web page and are not indexed.
 ///
 /// Parsing addresses is the expensive part, so a new index takes over what the previous one
 /// worked out for every item whose addresses, code and link are unchanged.
@@ -20,6 +22,8 @@ nonisolated struct SafariItemIndex: Sendable {
         let sites: [String]
         let hasCode: Bool
         let isLinked: Bool
+        /// Has a regular-expression URI, which may match any page.
+        let hasPattern: Bool
     }
 
     let fingerprint: Int
@@ -29,14 +33,22 @@ nonisolated struct SafariItemIndex: Sendable {
     let identities: [Int]
     /// Logins whose one-time-code seed parses; read when the index is built, never per row.
     let withCode: Set<Int>
+    /// Logins with a regular-expression URI, in vault order: candidates for every page.
+    let patternLogins: [Int]
+    /// The account's equivalent domains when the index was built; part of `SafariFillSession`'s
+    /// index settings, so a change rebuilds the index and drops cached listings.
+    let equivalentDomains: EquivalentDomains
     /// Items with a "Sign in with" link; their chains are read from the vault when listed.
     let linked: Set<String>
     let entries: [String: Entry]
     /// Items whose addresses had to be parsed for this index (all of them without `previous`).
     let parsedCount: Int
 
-    init(items: [VaultItem], fingerprint: Int, previous: SafariItemIndex? = nil, suffixes: PublicSuffixList = .shared) {
+    init(items: [VaultItem], fingerprint: Int, previous: SafariItemIndex? = nil, suffixes: PublicSuffixList = .shared,
+         equivalentDomains: EquivalentDomains = URIMatchEnvironment.shared.equivalentDomains) {
         self.fingerprint = fingerprint
+        self.equivalentDomains = equivalentDomains
+        var patternLogins: [Int] = []
         var positions: [String: Int] = [:]
         var logins: [String: [Int]] = [:]
         var cards: [Int] = []
@@ -63,6 +75,7 @@ nonisolated struct SafariItemIndex: Sendable {
             switch item.content {
             case .login:
                 for site in entry.sites { logins[site, default: []].append(index) }
+                if entry.hasPattern { patternLogins.append(index) }
                 if entry.hasCode { withCode.insert(index) }
             case .card: cards.append(index)
             case .identity: identities.append(index)
@@ -72,15 +85,17 @@ nonisolated struct SafariItemIndex: Sendable {
         }
         self.positions = positions; self.logins = logins; self.cards = cards
         self.identities = identities; self.withCode = withCode; self.linked = linked
-        self.entries = entries; self.parsedCount = parsedCount
+        self.entries = entries; self.parsedCount = parsedCount; self.patternLogins = patternLogins
     }
 
     private static func entry(_ item: VaultItem, signature: Int, siteOfHost: inout [String: String],
                               suffixes: PublicSuffixList) -> Entry {
         var sites: [String] = []
         var hasCode = false
+        var hasPattern = false
         if case .login(let login) = item.content {
             for uri in login.uris {
+                if uri.matchType == .regularExpression { hasPattern = true }
                 guard let host = webHost(uri) else { continue }
                 let site: String
                 if let known = siteOfHost[host] { site = known } else {
@@ -93,7 +108,7 @@ nonisolated struct SafariItemIndex: Sendable {
         }
         // Most items have no custom fields: skip parsing metadata for them.
         let isLinked = !item.metadataFields.isEmpty && item.itemMetadata.signInWith != nil
-        return Entry(signature: signature, sites: sites, hasCode: hasCode, isLinked: isLinked)
+        return Entry(signature: signature, sites: sites, hasCode: hasCode, isLinked: isLinked, hasPattern: hasPattern)
     }
 
     /// Covers every input of `entry`, so an edit that leaves the revision date alone is seen too.
@@ -185,8 +200,7 @@ nonisolated struct SafariItemIndex: Sendable {
         switch request.kind {
         case "login": return logins(forOrigin: request.origin, in: items, suffixes: suffixes)
         case "otp":
-            let site = Self.site(ofOrigin: request.origin, suffixes: suffixes)
-            positions = (site.flatMap { logins[$0] } ?? []).filter(withCode.contains)
+            positions = loginPositions(forOrigin: request.origin, suffixes: suffixes).filter(withCode.contains)
         case "card": positions = cards
         default: positions = identities
         }
@@ -194,8 +208,19 @@ nonisolated struct SafariItemIndex: Sendable {
     }
 
     func logins(forOrigin origin: String, in items: [VaultItem], suffixes: PublicSuffixList = .shared) -> [VaultItem] {
+        loginPositions(forOrigin: origin, suffixes: suffixes).compactMap { $0 < items.count ? items[$0] : nil }
+    }
+
+    /// The page's site, its equivalent domains' sites and every pattern login, in vault order.
+    private func loginPositions(forOrigin origin: String, suffixes: PublicSuffixList) -> [Int] {
         guard let site = Self.site(ofOrigin: origin, suffixes: suffixes) else { return [] }
-        return (logins[site] ?? []).compactMap { $0 < items.count ? items[$0] : nil }
+        let direct = logins[site] ?? []
+        let equivalents = equivalentDomains.equivalents(of: site)
+        guard !equivalents.isEmpty || !patternLogins.isEmpty else { return direct }
+        var found = Set(direct)
+        for domain in equivalents { found.formUnion(logins[Self.site(domain, suffixes: suffixes)] ?? []) }
+        found.formUnion(patternLogins)
+        return found.sorted()
     }
 
     func item(_ id: String?, in items: [VaultItem]) -> VaultItem? {

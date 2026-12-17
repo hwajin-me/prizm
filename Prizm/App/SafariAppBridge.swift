@@ -21,11 +21,15 @@ import os
     /// Save Login and Generate Password. Nil: the bridge answers those with "rejected".
     private let saves: SafariSaveCoordinator?
     /// `activeAccountID`: the account whose vault the app has open (AutoFill requests name theirs).
+    /// `favicons`: the app's website icon loader, read from its memory cache only (`icons`).
     static func start(root: RootViewModel, vault: VaultRepositoryImpl, saves: SafariSaveCoordinator? = nil,
-                      activeAccountID: @escaping @MainActor () -> String?) {
-        guard !AppContainer.isRunningTests else { return }
+                      favicons: FaviconLoader? = nil, activeAccountID: @escaping @MainActor () -> String?) {
+        // A fixture run would open its socket in the App Group the installed Prizm's Safari
+        // extension uses, and answer it with sample items (see `FixtureIsolation`).
+        guard !AppContainer.isRunningTests, !FixtureIsolation.isActive else { return }
         let bridge = SafariAppBridge(root: root, vault: vault, saves: saves)
         bridge.activeAccountID = activeAccountID
+        bridge.favicons = favicons
         retained = bridge
         // Quitting ends every vault session: the extension must not keep showing rows.
         bridge.terminating = NotificationCenter.default.addObserver(
@@ -195,6 +199,8 @@ import os
         }
     }
     private var activeAccountID: @MainActor () -> String? = { nil }
+    /// Nil: rows get custom icons only.
+    private var favicons: FaviconLoader?
     /// The Safari epoch the published `AutofillSessionID` belongs to. Until the screen watcher
     /// has published a new ID after a lock or switch, the epochs differ and requests wait out.
     private var publishedEpoch: UInt64?
@@ -381,6 +387,19 @@ import os
         if ["save", "generate"].contains(parsed.action) {
             return await save(parsed, root: root, epoch: epoch, generation: generation)
         }
+        if parsed.action == "count" {
+            return await count(request, root: root, epoch: epoch, generation: generation)
+        }
+        if SafariFillRequest.rowFields[parsed.action] != nil {
+            return await rowAction(parsed, root: root, epoch: epoch, generation: generation)
+        }
+        if parsed.action == "icons" {
+            return await icons(parsed, root: root, epoch: epoch, generation: generation)
+        }
+        // Vault contexts (work, personal): a listing is ordered or narrowed by the window's context,
+        // and a fill is checked against it again. Read from the App Group per request, so a change
+        // in Settings applies at once.
+        let contexts = SafariContextState(configuration: VaultContextStore().configuration(), accountID: activeAccountID())
         do {
             let vault = self.vault
             let response = try await session.handlePending(request, peerTrusted: true, generation: generation,
@@ -390,7 +409,7 @@ import os
                 }, currentGeneration: { await vault.sessionGeneration },
                 oneTimeCode: { seed in
                     try await GenerateTOTPCodeUseCaseImpl(crypto: PrizmCryptoServiceImpl()).execute(seed: seed, at: Date()).digits
-                })
+                }, contexts: contexts)
             let currentGeneration = await vault.sessionGeneration
             guard root.isVaultUnlocked, !root.safariBlocked, root.safariEpoch == epoch, currentGeneration == generation else { await session.invalidate(); return locked }
             // The login's values are on their way to the page: its code follows on the clipboard.
@@ -431,6 +450,112 @@ import os
         }
     }
 
+    /// Toolbar badge: a number from the session's cached listing, no grant and no value.
+    private func count(_ request: Data, root: RootViewModel, epoch: UInt64, generation: UInt64) async -> Data {
+        do {
+            let snapshot = try await vault.itemsSnapshot()
+            let reply = try await session.matchCount(request, peerTrusted: true, generation: generation,
+                                                     items: snapshot.items, revision: snapshot.revision)
+            let currentGeneration = await vault.sessionGeneration
+            guard root.isVaultUnlocked, !root.safariBlocked, root.safariEpoch == epoch, currentGeneration == generation else {
+                return SafariSaveReply.status("locked")
+            }
+            return reply
+        } catch {
+            Self.log.error("Safari badge count refused: \(String(describing: type(of: error)), privacy: .public)")
+            return SafariSaveReply.status("rejected")
+        }
+    }
+
+    /// The popover's row actions: copy a listed login's user name, password or current code
+    /// through `SecretClipboard` (concealed, auto-cleared, cleared on lock), or reveal its
+    /// password to the popover. The row's listing grant names the item (`SafariFillSession.rowItem`);
+    /// reprompt and the collection's password visibility decide (`SafariRowAccess`). A copied
+    /// value never leaves the app; a revealed one goes to the popover only, never to the page.
+    /// Values are never logged.
+    private func rowAction(_ request: SafariFillRequest, root: RootViewModel, epoch: UInt64, generation: UInt64) async -> Data {
+        guard let field = request.field.flatMap(SafariRowAccess.Field.init(rawValue:)),
+              let action = SafariRowAccess.Action(rawValue: request.action) else { return SafariSaveReply.status("rejected") }
+        do {
+            try await session.admit()
+            let snapshot = try await vault.itemsSnapshot()
+            let contexts = SafariContextState(configuration: VaultContextStore().configuration(), accountID: activeAccountID())
+            let item = try await session.rowItem(request, generation: generation, items: snapshot.items, revision: snapshot.revision,
+                                                 contexts: contexts)
+            var canViewPassword = true
+            if item.organizationId != nil {
+                let collections = try await vault.collections()
+                canViewPassword = item.canViewPassword(in: CollectionIndex(collections))
+            }
+            let value: String
+            switch try SafariRowAccess.source(item, field: field, action: action, canViewPassword: canViewPassword) {
+            case .value(let text):
+                value = text
+            case .seed(let seed):
+                value = try await GenerateTOTPCodeUseCaseImpl(crypto: PrizmCryptoServiceImpl()).execute(seed: seed, at: Date()).digits
+            }
+            // The generation last (an await), then the main actor's state with no await before
+            // the copy or the reply: a lock, unlock or account switch while the item was read
+            // cannot put the previous session's value on the clipboard or into the popover.
+            let currentGeneration = await vault.sessionGeneration
+            guard root.isVaultUnlocked, !root.safariBlocked, root.safariEpoch == epoch, currentGeneration == generation else {
+                await session.invalidate()
+                return SafariSaveReply.status("locked")
+            }
+            if action == .copy {
+                SecretClipboard.shared.copy(value)
+                return SafariSaveReply.status("ok")
+            }
+            return try JSONSerialization.data(withJSONObject: ["version": 1, "status": "ok", "value": value] as [String: Any])
+        } catch let refusal as SafariRowAccess.Refusal {
+            return SafariSaveReply.status(refusal.rawValue)
+        } catch SafariFillError.noLongerListed {
+            return SafariSaveReply.status("noMatch")
+        } catch {
+            Self.log.error("Safari row action refused: \(String(describing: type(of: error)), privacy: .public)")
+            return SafariSaveReply.status("rejected")
+        }
+    }
+
+    /// The popover's row icons, for rows whose listing grants still check out
+    /// (`SafariFillSession.iconItems`, which also applies the window's context and a budget
+    /// of its own). Only what the app already holds in memory: the favicon loader's cache and
+    /// the custom icon cache (`AttachmentIconService`). Nothing here starts a request, a
+    /// download or a decryption, so an icon the app has not drawn yet is left out and the
+    /// popover shows its fallback. Every image is re-encoded as PNG and checked again
+    /// (`SafariIconAnswer`). No item name, host or URL is logged.
+    private func icons(_ request: SafariFillRequest, root: RootViewModel, epoch: UInt64, generation: UInt64) async -> Data {
+        do {
+            let snapshot = try await vault.itemsSnapshot()
+            let contexts = SafariContextState(configuration: VaultContextStore().configuration(), accountID: activeAccountID())
+            let items = try await session.iconItems(request, generation: generation, items: snapshot.items, revision: snapshot.revision,
+                                                    contexts: contexts)
+            let configuration = FieldIntegrations.current
+            var found: [(id: String, icons: SafariIconAnswer.Icons)] = []
+            for item in items {
+                let metadata = ItemMetadata(fields: item.metadataFields, configuration: configuration)
+                // The icon the app's list draws for the item (`ItemListRow.customIcon`).
+                let custom = ItemIconAttachment.icon(metadata: metadata.icon, attachments: item.attachments)
+                    .flatMap { AttachmentIconService.shared.cachedImage(item: item, icon: $0) }
+                    .flatMap(FaviconLoader.png)
+                var favicon: Data?
+                if case .login = item.content, let host = item.primaryHost, let favicons {
+                    favicon = await favicons.cachedFaviconPNG(for: host)
+                }
+                found.append((item.id, SafariIconAnswer.Icons(custom: custom, favicon: favicon)))
+            }
+            let currentGeneration = await vault.sessionGeneration
+            guard root.isVaultUnlocked, !root.safariBlocked, root.safariEpoch == epoch, currentGeneration == generation else {
+                await session.invalidate()
+                return SafariSaveReply.status("locked")
+            }
+            return try SafariIconAnswer.reply(found)
+        } catch {
+            Self.log.error("Safari row icons refused: \(String(describing: type(of: error)), privacy: .public)")
+            return SafariSaveReply.status("rejected")
+        }
+    }
+
     /// Routes Save Login / Generate Password to the coordinator, which only ever opens a
     /// sheet the user confirms. The shared rate limit applies; lock races discard everything.
     private func save(_ request: SafariFillRequest, root: RootViewModel, epoch: UInt64, generation: UInt64) async -> Data {
@@ -451,6 +576,53 @@ import os
             }
             return SafariSaveReply.status(status)
         }
+    }
+}
+
+/// What the popover may receive as a row icon: PNG, JPEG, GIF or WebP by their file
+/// signatures, at most 64 KB each, base64 in the reply. Anything else (SVG, ICO, HEIC, HTML)
+/// is dropped here, so the extension never decodes a format it did not ask for. The answer
+/// stays within one socket packet (`SafariSocket.limit`); rows past `replyBudget` are left out
+/// and the popover asks for them again when they are shown.
+nonisolated enum SafariIconAnswer {
+    struct Icons: Equatable {
+        var custom: Data?
+        var favicon: Data?
+    }
+
+    static let maximumBytes = 65_536
+    /// Raw bytes per answer: base64 adds a third, and the packet limit is 256 KB.
+    static let replyBudget = 160 * 1024
+
+    /// `data` when it is one of the allowed formats and small enough, else nil.
+    static func accepted(_ data: Data?) -> Data? {
+        guard let data, data.count <= maximumBytes else { return nil }
+        let bytes = [UInt8](data.prefix(12))
+        func starts(_ signature: [UInt8], at offset: Int = 0) -> Bool {
+            bytes.count >= offset + signature.count && Array(bytes[offset..<(offset + signature.count)]) == signature
+        }
+        let png: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        let isImage = starts(png) || starts([0xFF, 0xD8, 0xFF])
+            || starts(Array("GIF87a".utf8)) || starts(Array("GIF89a".utf8))
+            || (starts(Array("RIFF".utf8)) && starts(Array("WEBP".utf8), at: 8))
+        return isImage ? data : nil
+    }
+
+    /// `{"version":1,"status":"ok","icons":{itemID:{"custom":base64,"favicon":base64}}}`, in
+    /// the order given; rows with no accepted icon are left out.
+    static func reply(_ found: [(id: String, icons: Icons)]) throws -> Data {
+        var remaining = replyBudget
+        var icons: [String: [String: String]] = [:]
+        for (id, row) in found {
+            var entry: [String: String] = [:]
+            for (key, data) in [("custom", row.custom), ("favicon", row.favicon)] {
+                guard let data = accepted(data), data.count <= remaining else { continue }
+                remaining -= data.count
+                entry[key] = data.base64EncodedString()
+            }
+            if !entry.isEmpty { icons[id] = entry }
+        }
+        return try JSONSerialization.data(withJSONObject: ["version": 1, "status": "ok", "icons": icons] as [String: Any])
     }
 }
 

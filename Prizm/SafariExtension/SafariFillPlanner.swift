@@ -14,8 +14,39 @@ nonisolated extension SafariPageAnalysis {
 
     /// One form only: the visible form with the most fields that have a value. Ambiguous
     /// national-number boxes count, so their form is refused rather than another one chosen.
-    static func plan(values: [String: String], snapshot: SafariPageSnapshot, preferredLanguages: [String] = Locale.preferredLanguages) -> FillPlan {
-        let values = expanded(values)
+    /// The item's custom fields (`customFieldKeyPrefix` keys) then fill boxes of that form by
+    /// name, id or label; with no such form, the form they match best (`customAssignments`).
+    static func plan(values all: [String: String], snapshot: SafariPageSnapshot, preferredLanguages: [String] = Locale.preferredLanguages) -> FillPlan {
+        var standard: [String: String] = [:]
+        var custom: [(name: String, value: String)] = []
+        for (key, value) in all {
+            if key.hasPrefix(customFieldKeyPrefix) {
+                custom.append((String(key.dropFirst(customFieldKeyPrefix.count)), value))
+            } else {
+                standard[key] = value
+            }
+        }
+        // Dictionary order is random: a stable order keeps "first match wins" repeatable.
+        custom.sort { $0.name < $1.name }
+        let base = standardPlan(values: standard, snapshot: snapshot, preferredLanguages: preferredLanguages)
+        guard !custom.isEmpty else { return base.plan }
+        switch base.plan {
+        case .ambiguous:
+            return .ambiguous
+        case .fill(let assignments):
+            let extra = customAssignments(custom, snapshot: snapshot, form: base.form, taken: Set(assignments.map(\.element)))
+            return .fill(assignments + extra)
+        case .nothing:
+            let extra = customAssignments(custom, snapshot: snapshot, form: nil, taken: [])
+            return extra.isEmpty ? .nothing : .fill(extra)
+        }
+    }
+
+    /// `form` is the form the plan filled (`.some(nil)` for fields outside any form), or nil
+    /// when nothing was filled.
+    private static func standardPlan(values: [String: String], snapshot: SafariPageSnapshot,
+                                     preferredLanguages: [String]) -> (plan: FillPlan, form: Int??) {
+        var values = expanded(values)
         let national = nationalKeys.first { values[$0] != nil }
         func isNational(_ key: String?) -> Bool { key != nil && (key == national || (national == "ssn" && key == "ssn-last4")) }
         let all = entries(snapshot, values: values)
@@ -30,10 +61,11 @@ nonisolated extension SafariPageAnalysis {
         var chosen: Int?? = nil
         var best = 0
         for form in order { if let s = stats[form], s.visible, s.count > best { chosen = .some(form); best = s.count } }
-        guard best > 0, let form = chosen else { return .nothing }
-        let scoped = all.filter { $0.field.form == form }
+        guard best > 0, let form = chosen else { return (.nothing, nil) }
+        let scoped = oneAddressGroup(all.filter { $0.field.form == form }, focused: snapshot.focusedField)
+        values = streetValues(values, keys: Set(scoped.compactMap(\.key)))
         if national != nil, !scoped.contains(where: { isNational($0.key) }) {
-            return scoped.contains(where: { $0.key == "national-ambiguous" }) ? .ambiguous : .nothing
+            return (scoped.contains(where: { $0.key == "national-ambiguous" }) ? .ambiguous : .nothing, nil)
         }
         var context = Context(languages: [snapshot.language] + preferredLanguages + ["en"])
         var out: [SafariFillCommand.Assignment] = []
@@ -116,7 +148,7 @@ nonisolated extension SafariPageAnalysis {
             if let max = field.maxLength, field.tag != "select", value.count > max { continue }
             set(field, value)
         }
-        return out.isEmpty ? .nothing : .fill(out)
+        return out.isEmpty ? (.nothing, nil) : (.fill(out), .some(form))
     }
 
     struct Context {
@@ -572,4 +604,84 @@ nonisolated extension SafariPageAnalysis {
 
 nonisolated private extension Character {
     var isASCIIDigit: Bool { isASCII && isNumber }
+}
+
+// MARK: - Custom fields
+
+/// The item's own custom fields, matched to boxes by the names the user gave them
+/// (Bitwarden's custom-field autofill). Values come from `SafariFillProjection.customFieldValues`.
+nonisolated extension SafariPageAnalysis {
+    /// Prefix of the fill values that are custom fields: `custom-field:` + the field's name.
+    static let customFieldKeyPrefix = "custom-field:"
+    static let maxCustomFields = 20
+    static let maxCustomFieldName = 128
+    /// Bitwarden's limit for a custom field value.
+    static let maxCustomFieldValue = 5_000
+
+    /// Assignments for custom fields, each box filled at most once, in two passes so a name
+    /// or id the page set exactly always wins over a label:
+    /// 1. the box's `name` or `id` attribute equals the field's name (case-sensitive, as HTML);
+    /// 2. the box's label or ARIA label equals the field's name, ignoring case, spacing and a
+    ///    trailing ":" or "*".
+    ///
+    /// - Security goal: a page must not collect custom values the user cannot see. Only usable
+    ///   boxes are considered (`usable`: visible, enabled, writable, not `type=hidden`, not
+    ///   off-canvas, transparent, clipped or covered), the same honeypot rules as every fill.
+    ///   Selects, checkboxes and other non-text controls are never filled.
+    /// - One form only, as every plan: `form` is the form the standard plan filled. With none
+    ///   (nil), the form with the most matches wins (earliest on ties), and only when one of its
+    ///   boxes is in view.
+    /// - Bounded: `maxCustomFields` values against `SafariPageMessage.maxFields` boxes.
+    static func customAssignments(_ custom: [(name: String, value: String)], snapshot: SafariPageSnapshot,
+                                  form: Int??, taken: Set<Int>) -> [SafariFillCommand.Assignment] {
+        let wanted = Array(custom.prefix(maxCustomFields))
+        guard !wanted.isEmpty else { return [] }
+        let boxes = snapshot.fields.filter { field in
+            (field.tag == "input" || field.tag == "textarea") && !taken.contains(field.element)
+                && usable(field, viewport: snapshot.viewport) && (form.map { field.form == $0 } ?? true)
+        }
+        guard !boxes.isEmpty else { return [] }
+        var used: Set<Int> = []
+        var chosen: [(box: SafariFieldSnapshot, value: String)] = []
+        var open = wanted.filter { !$0.value.isEmpty && $0.value.count <= maxCustomFieldValue }
+        func fits(_ box: SafariFieldSnapshot, _ value: String) -> Bool { box.maxLength.map { value.count <= $0 } ?? true }
+        func take(_ matches: (SafariFieldSnapshot, String) -> Bool) {
+            open = open.filter { entry in
+                guard let box = boxes.first(where: { !used.contains($0.element) && matches($0, entry.name) && fits($0, entry.value) })
+                else { return true }
+                used.insert(box.element)
+                chosen.append((box, entry.value))
+                return false
+            }
+        }
+        take { box, name in box.name == name || box.idAttribute == name }
+        take { box, name in
+            let target = labelKey(name)
+            return !target.isEmpty && (labelKey(box.label) == target || labelKey(box.ariaLabel) == target)
+        }
+        guard !chosen.isEmpty else { return [] }
+        chosen.sort { $0.box.element < $1.box.element }
+        if form == nil {
+            // Several forms matched: keep the one with the most matches, as the standard plan does.
+            var counts: [Int?: Int] = [:]
+            var order: [Int?] = []
+            for entry in chosen {
+                if counts[entry.box.form] == nil { order.append(entry.box.form) }
+                counts[entry.box.form, default: 0] += 1
+            }
+            // `max(by:)` keeps the first of equal elements: the form earliest in the page wins a tie.
+            guard let winner = order.max(by: { (counts[$0] ?? 0) < (counts[$1] ?? 0) }) else { return [] }
+            chosen = chosen.filter { $0.box.form == winner }
+            guard chosen.contains(where: { inView($0.box.rect, viewport: snapshot.viewport) }) else { return [] }
+        }
+        return chosen.map { .init(element: $0.box.element, value: $0.value) }
+    }
+
+    /// A label reduced for comparison: lower case, single spaces, without a trailing
+    /// ":" or "*" (required-field marks).
+    static func labelKey(_ text: String) -> String {
+        var words = text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        while let last = words.last, last == ":" || last == "*" || last == " " { words.removeLast() }
+        return words
+    }
 }

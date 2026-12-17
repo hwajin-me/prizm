@@ -114,7 +114,10 @@ struct ItemListView: View {
                 list
             }
         }
-        .safeAreaInset(edge: .top, spacing: Spacing.none) {
+        // safeAreaBar (not safeAreaInset + .background(.bar)): the system fades the list under
+        // the notice with the same soft scroll-edge blur as the toolbar, instead of a hard
+        // opaque strip and divider.
+        .safeAreaBar(edge: .top, spacing: Spacing.none) {
             if let includeConcealed, includeConcealed.wrappedValue {
                 // Visible while on, so concealed values are never searched without the user knowing.
                 HStack(spacing: Spacing.headerGap) {
@@ -127,7 +130,6 @@ struct ItemListView: View {
                 }
                 .padding(.horizontal, Spacing.rowHorizontal)
                 .padding(.vertical, Spacing.small)
-                .background(.bar)
                 .accessibilityElement(children: .combine)
             }
         }
@@ -161,8 +163,12 @@ struct ItemListView: View {
                 } label: {
                     Label("Sort and Filter", systemImage: filter == .all ? "arrow.up.arrow.down" : "line.3.horizontal.decrease.circle.fill")
                 }
+                // One symbol, no chevron: the system draws an icon-only item as a circle.
+                .menuIndicator(.hidden)
+                .modifier(VaultActionHover())
                 .help("Sort and Filter")
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .alert(pendingTrash.count == 1 ? "Move to Trash?" : "Move \(pendingTrash.count) Items to Trash?",
                isPresented: Binding(get: { !pendingTrash.isEmpty }, set: { if !$0 { pendingTrash = [] } })) {
@@ -204,6 +210,8 @@ struct ItemListView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, Spacing.small, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, ControlMetrics.listRowMinHeight)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .focused(focus)

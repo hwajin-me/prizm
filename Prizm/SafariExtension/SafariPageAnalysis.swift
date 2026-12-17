@@ -95,6 +95,67 @@ nonisolated enum SafariPageAnalysis {
         "address-line1", "address-line2", "address-line3", "address-level1", "address-level2", "postal-code", "country", "country-name",
         "organization", "organization-title", "bday", "bday-day", "bday-month", "bday-year", "sex", "nationality"]
 
+    // MARK: - Street address and address groups
+
+    /// The item's address lines, in order: a line 1 pasted with line breaks counts as several
+    /// lines; blank lines and surrounding spaces are dropped. A Korean address keeps its order:
+    /// 도로명 or 지번 address first, 상세주소 after it.
+    static func addressLines(_ values: [String: String]) -> [String] {
+        let stored = ["address-line1", "address-line2", "address-line3"].compactMap { values[$0] }
+        let source = stored.isEmpty ? [values["street-address"] ?? ""] : stored
+        return source.flatMap { $0.components(separatedBy: .newlines) }
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The street values for the boxes this page has (`keys`). One street-address box takes
+    /// every line (the plan joins them with ", " unless the box is a textarea); separate line
+    /// boxes take a line each, and the last box present takes whatever is left, joined with
+    /// ", ", so no line is lost and none is invented.
+    static func streetValues(_ values: [String: String], keys: Set<String>) -> [String: String] {
+        let lines = addressLines(values)
+        guard !lines.isEmpty else { return values }
+        var out = values
+        out["street-address"] = lines.joined(separator: "\n")
+        let boxes = ["address-line1", "address-line2", "address-line3"].filter(keys.contains)
+        for (index, key) in boxes.enumerated() {
+            if index == boxes.count - 1 {
+                let rest = lines.dropFirst(index)
+                out[key] = rest.isEmpty ? nil : rest.joined(separator: ", ")
+            } else {
+                out[key] = index < lines.count ? lines[index] : nil
+            }
+        }
+        return out
+    }
+
+    /// Which address a box belongs to: its autocomplete `section-*` name, else "shipping" or
+    /// "billing" from its token or from its section heading; nil when it says nothing.
+    static func addressGroup(_ field: SafariFieldSnapshot) -> String? {
+        let tokens = field.autocomplete.split(separator: " ").map(String.init)
+        if let section = tokens.first(where: { $0.hasPrefix("section-") }) { return section }
+        if tokens.contains("shipping") { return "shipping" }
+        if tokens.contains("billing") { return "billing" }
+        var reading = Evidence()
+        readContexts(field.legend.isEmpty ? field.heading : field.legend, into: &reading)
+        switch (reading.own.contains("#shipping"), reading.own.contains("#billing")) {
+        case (true, false): return "shipping"
+        case (false, true): return "billing"
+        default: return nil
+        }
+    }
+
+    /// A form asking for a shipping and a billing address (or two `section-*` groups) gets
+    /// one of them: the one with the focused box, else the first. The other may be a
+    /// different person's or the same; the user fills it on purpose, never as a side effect.
+    static func oneAddressGroup(_ entries: [(field: SafariFieldSnapshot, key: String?)], focused: Int?) -> [(field: SafariFieldSnapshot, key: String?)] {
+        let grouped = entries.map { entry in identityKeys.contains(entry.key ?? "") ? addressGroup(entry.field) : nil }
+        var groups: [String] = []
+        for group in grouped.compactMap({ $0 }) where !groups.contains(group) { groups.append(group) }
+        guard groups.count > 1 else { return entries }
+        let chosen = entries.indices.first { entries[$0].field.element == focused }.flatMap { grouped[$0] } ?? groups[0]
+        return entries.indices.filter { grouped[$0] == nil || grouped[$0] == chosen }.map { entries[$0] }
+    }
+
     /// Which kind of fill this page most likely wants.
     static func detectKind(_ snapshot: SafariPageSnapshot) -> String? {
         let all = matches(snapshot)
@@ -479,6 +540,10 @@ nonisolated extension SafariPageAnalysis {
         ("#pin", 1, "pin|pin code|security pin|暗証番号|간편비밀번호|결제비밀번호"),
         ("#last-four", 1, "last 4|last four|last 4 digits|last four digits|last 4 digits of|final 4|final four|뒤 4자리|뒤4자리|마지막4자리|下4桁|last4"),
         ("#first-digits", 1, "앞6자리|앞자리|front 6"),
+        ("#shipping", 1, "shipping|shipping address|ship to|delivery|delivery address|deliver to|배송|배송지|배송지정보|받는분|お届け先|配送先|lieferadresse|lieferanschrift|livraison|adresse de livraison|envío|dirección de envío|entrega|spedizione"),
+        ("#billing", 1, "billing|billing address|bill to|invoice address|payment address|청구|청구지|청구지주소|請求先|ご請求先|rechnungsadresse|facturation|adresse de facturation|facturación|dirección de facturación|fatturazione"),
+        // A mailing-list box asks for an address to write to, never for an account name.
+        ("#newsletter", 1, "newsletter|newsletters|subscribe|subscription|get updates|get deals|email updates|join our mailing list|mailing list|뉴스레터|구독|구독하기|ニュースレター|メルマガ|メールマガジン|購読|订阅|newsletter abonnieren|abonnieren|abonnez vous|s'abonner|suscribirse|suscríbete|iscriviti"),
     ]
 }
 
@@ -1080,7 +1145,8 @@ nonisolated extension SafariPageAnalysis {
             let typed = fields.indices.filter { takes($0) && roles[$0] != "other" }
             if typed.count == 1, let only = typed.first, !fields.contains(where: { $0.type == "password" }) {
                 let contexts = formContexts.union(evidence[only].section)
-                if contexts.contains("#login") && !contexts.contains("#signup") && !contexts.contains("#otp"),
+                let mailing = formContexts.contains("#newsletter") || evidence[only].own.contains("#newsletter")
+                if contexts.contains("#login") && !contexts.contains("#signup") && !contexts.contains("#otp") && !mailing,
                    roles[only] == nil || contact.contains(roles[only] ?? "") {
                     alternates[only] = roles[only]; roles[only] = "username"
                 }

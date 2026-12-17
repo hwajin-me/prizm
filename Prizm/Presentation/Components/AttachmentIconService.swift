@@ -237,6 +237,17 @@ final class AttachmentIconService {
                         cost: thumbnail.bytesPerRow * thumbnail.height)
     }
 
+    /// The custom icon already in memory for this item, or nil: never downloads, decrypts or
+    /// fetches. For the Safari popover, which shows only icons the app has drawn itself.
+    /// A symbol icon has no image, so it is nil too.
+    func cachedImage(item: VaultItem, icon: ItemMetadata.Icon) -> NSImage? {
+        switch icon {
+        case .attachment(let id): cache.object(forKey: Self.cacheKey(item: item, id: id) as NSString)
+        case .url(let url): cache.object(forKey: url.absoluteString as NSString)
+        case .symbol: nil
+        }
+    }
+
     /// Icons that could not be shown, so a list row does not download them again on every
     /// appearance. Cleared on lock; a new item revision has a new key.
     private var failedKeys: Set<String> = []

@@ -26,11 +26,14 @@ protocol CredentialVault {
     func unlock(password: Data, scope: CredentialListScope) async throws -> [VaultItem]
     func unlockWithBiometrics(scope: CredentialListScope) async throws -> [VaultItem]
     var hasPartialVault: Bool { get }
+    /// The local account ID of the unlocked vault, for vault-context ranking; nil when locked.
+    var unlockedAccountID: String? { get }
     func credential(record: String) async throws -> LoginContent
     func lock() async
 }
 
 extension CredentialVault {
+    var unlockedAccountID: String? { nil }
     func unlock(password: Data) async throws -> [VaultItem] { try await unlock(password: password, scope: .all) }
     func unlockWithBiometrics() async throws -> [VaultItem] { try await unlockWithBiometrics(scope: .all) }
 }
@@ -45,8 +48,10 @@ extension LoginURI {
 
     /// Match parsed hosts rather than suffixes, preventing example.com.evil.test
     /// from receiving example.com credentials.
-    nonisolated func matches(service: String, suffixes: PublicSuffixList = .shared) -> Bool {
-        match(service: service, suffixes: suffixes) != nil
+    nonisolated func matches(service: String, suffixes: PublicSuffixList = .shared,
+                             equivalentDomains: EquivalentDomains = URIMatchEnvironment.shared.equivalentDomains,
+                             patterns: URIPatternMatcher = .shared) -> Bool {
+        match(service: service, suffixes: suffixes, equivalentDomains: equivalentDomains, patterns: patterns) != nil
     }
 
     /// How this saved URI matches a requested service, or nil when it does not.
@@ -56,12 +61,18 @@ extension LoginURI {
     ///   registrable domain from the Public Suffix List, so `a.example.co.kr` matches
     ///   `b.example.co.kr` but never `other.co.kr`, and `alice.github.io` never `bob.github.io`.
     ///   When the list is unavailable, or the host is an IP address or a single label, base
-    ///   domain falls back to the exact host. `.host` needs the same host and port; `.exact`
-    ///   and `.startsWith` compare the whole URL; regular expressions are never trusted for
-    ///   AutoFill; `.never` never matches.
+    ///   domain falls back to the exact host. Base domain also matches the account's
+    ///   equivalent domains (`EquivalentDomains`), ranked as a sibling. `.host` needs the same
+    ///   host and port; `.exact` and `.startsWith` compare the whole URL; `.regularExpression`
+    ///   searches the requested web address with a bounded pattern (`URIPatternMatcher`),
+    ///   ranked as a sibling; `.never` never matches.
     /// - A saved `https://` URI never matches an `http://` page, and ports must agree.
-    nonisolated func match(service: String, suffixes: PublicSuffixList = .shared) -> LoginURIMatch? {
+    nonisolated func match(service: String, suffixes: PublicSuffixList = .shared,
+                           equivalentDomains: EquivalentDomains = URIMatchEnvironment.shared.equivalentDomains,
+                           patterns: URIPatternMatcher = .shared) -> LoginURIMatch? {
         guard matchType != .never else { return nil }
+        // A pattern is not an address: it must not go through the address checks below.
+        if matchType == .regularExpression { return patternMatch(service: service, patterns: patterns) }
         let kind = LoginLink.classify(uri)
         guard kind != .rejected else { return nil }
         if kind == .deepLink {
@@ -108,7 +119,10 @@ extension LoginURI {
             if savedHost == requestedHost { return sameHost }
             // Never across a public suffix: both hosts must have the same registrable domain.
             guard let base = suffixes.registrableDomain(for: savedHost),
-                  base == suffixes.registrableDomain(for: requestedHost) else { return nil }
+                  base == suffixes.registrableDomain(for: requestedHost) else {
+                return equivalentMatch(savedHost: savedHost, requestedHost: requestedHost,
+                                       suffixes: suffixes, domains: equivalentDomains)
+            }
             // "www." names the same site as its parent for closeness (not for the base-domain check above).
             let savedSite = savedHost.hasPrefix("www.") && savedHost.dropFirst(4).contains(".") ? String(savedHost.dropFirst(4)) : savedHost
             if savedSite == requestedHost || "www." + requestedHost == savedHost { return sameHost }
@@ -126,9 +140,36 @@ extension LoginURI {
             // (path, query and fragment) must begin with the saved one.
             return saved.scheme == requested.scheme && port(saved) == port(requested)
                 && savedHost == requestedHost && requested.absoluteString.hasPrefix(saved.absoluteString) ? sameHost : nil
-        case .regularExpression: return nil // Arbitrary regex origins are never trusted for AutoFill.
-        case .never: return nil
+        case .regularExpression, .never: return nil // Handled before the address checks.
         }
+    }
+
+    /// Bitwarden equivalent domains for the "Base domain" rule: the saved and requested base
+    /// domains (the exact hosts when the Public Suffix List has no answer) share a group.
+    private nonisolated func equivalentMatch(savedHost: String, requestedHost: String, suffixes: PublicSuffixList,
+                                             domains: EquivalentDomains) -> LoginURIMatch? {
+        guard !domains.isEmpty else { return nil }
+        let savedBase = suffixes.registrableDomain(for: savedHost) ?? savedHost
+        let requestedBase = suffixes.registrableDomain(for: requestedHost) ?? requestedHost
+        guard domains.areEquivalent(savedBase, requestedBase) else { return nil }
+        let labels = savedHost.split(separator: ".").count + requestedHost.split(separator: ".").count
+        return LoginURIMatch(closeness: .sibling, distance: LoginURIMatch.equivalentDomainDistance + labels,
+                             savedHost: savedHost)
+    }
+
+    /// The "Regular expression" rule: the saved pattern is searched in the requested web
+    /// address, normalized like the other rules (lower-case scheme and host, "/" for no path).
+    /// App links and identifiers are never searched; an address with user info never matches.
+    private nonisolated func patternMatch(service: String, patterns: URIPatternMatcher) -> LoginURIMatch? {
+        guard LoginLink.classify(service) == .web,
+              var parts = URLComponents(string: service.contains("://") ? service : "https://" + service),
+              parts.user == nil, parts.password == nil,
+              let host = parts.host, !host.isEmpty else { return nil }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = host.lowercased()
+        if parts.path.isEmpty { parts.path = "/" }
+        guard let address = parts.url?.absoluteString, patterns.matches(pattern: uri, in: address) else { return nil }
+        return LoginURIMatch(closeness: .sibling, distance: LoginURIMatch.patternDistance, savedHost: nil)
     }
 }
 
@@ -173,6 +214,10 @@ nonisolated struct CredentialPickerQuery: Sendable {
     var priorityFieldNames: [String] = [LoginMatchRanking.defaultPriorityFieldName]
     var lastUsed: [String: Date] = [:]
     var search = ""
+    /// The work/personal context for the page (`VaultContextResolver`) and the account the
+    /// items came from. Nil for either leaves the order exactly as before.
+    var vaultContext: VaultContext?
+    var accountID: String?
 
     func matchesPasskey(_ item: VaultItem) -> Bool {
         guard let passkeyRP, case .login(let login) = item.content else { return false }
@@ -201,8 +246,12 @@ nonisolated struct CredentialPickerQuery: Sendable {
             eligible.append(item)
         }
         if Task.isCancelled { return [] }
-        let ordered = LoginMatchRanking.rank(eligible, services: services, order: order, lastUsed: lastUsed,
-                                             priorityFieldNames: priorityFieldNames)
+        // The context's logins first (or only), each group in the usual order; passkeys for the
+        // relying party still lead, as the request asks for them.
+        let ordered = VaultContextRanking.ranking(
+            LoginMatchRanking.rank(eligible, services: services, order: order, lastUsed: lastUsed,
+                                   priorityFieldNames: priorityFieldNames),
+            context: vaultContext, accountID: accountID)
         return ordered.filter { passkeyIDs.contains($0.id) } + ordered.filter { !passkeyIDs.contains($0.id) }
     }
 

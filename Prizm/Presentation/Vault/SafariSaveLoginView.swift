@@ -27,8 +27,11 @@ struct SafariSaveLoginView: View {
                     if model.target == .new {
                         TextField("Name", text: $model.name)
                     }
+                    // No `.username` content type: the value comes from the page Safari submitted,
+                    // and with the master password field below macOS Password AutoFill would
+                    // treat this sheet as a sign-in form, open its panel over the fields and
+                    // offer to replace both with a saved login.
                     TextField("Username", text: $model.username)
-                        .textContentType(.username)
                     LabeledContent("Password") {
                         HStack(spacing: Spacing.headerGap) {
                             Text(model.revealPassword ? model.password : String(repeating: "•", count: min(model.password.count, 16)))
@@ -84,6 +87,14 @@ struct SafariSaveLoginView: View {
                         if model.generated && !model.isFinished { confirmDiscard = true } else { model.cancel() }
                     }
                         .keyboardShortcut(.cancelAction)
+                }
+                if model.offersNever {
+                    // Automatic prompts only: stops them for this site; Save Login still works.
+                    ToolbarItem(placement: .secondaryAction) {
+                        Button("Never for This Site") { model.neverForThisSite() }
+                            .help("Prizm stops offering to save logins you submit on this site. Save Login in the Safari popover still works there.")
+                            .disabled(model.isSaving)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(model.isSaving ? "Saving…" : (model.target == .new ? "Save" : "Update Password")) { Task { await model.save() } }

@@ -33,7 +33,7 @@ final class SafariPageScriptTests: XCTestCase {
     /// are not reliably visible to the next one in a content world.
     private static let shim = """
         globalThis.__prizm = {replies: [], listener: null};
-        globalThis.__prizmInlineTest = {};
+        globalThis.__prizmInlineTest = {trusted: true, visible: true};
         globalThis.safari = {self: {addEventListener: function (type, listener) { if (type === 'message') globalThis.__prizm.listener = listener; }},
                              extension: {dispatchMessage: function (name, info) { globalThis.__prizm.replies.push({name: name, info: info}); }}};
         """
@@ -689,6 +689,333 @@ final class SafariPageScriptTests: XCTestCase {
         try await assertAccepted()
         let chosen = try await inlineActions()
         XCTAssertEqual(chosen.last, "popover")
+    }
+
+    // MARK: - Passkeys
+
+    /// The snapshot as the script reports it (the `passkey` entry included).
+    private func rawSnapshot() async throws -> [String: SafariJSON] {
+        let replies = try await send(SafariPageMessage.snapshot, SafariSnapshotRequest(controls: true, pageText: false).payload)
+        return try XCTUnwrap(replies.first?["snapshot"]?.object)
+    }
+
+    private func passkey(_ body: String) async throws -> (kind: String?, ref: Int?, snapshot: [String: SafariJSON]) {
+        try await load(body)
+        let raw = try await rawSnapshot()
+        let entry = raw["passkey"]?.object
+        return (entry?["kind"]?.string, entry?["ref"]?.number.map { Int($0) }, raw)
+    }
+
+    func testAWebAuthnBoxIsReportedForConditionalPasskeys() async throws {
+        let found = try await passkey("<form><label for=u>Email</label><input id=u name=email autocomplete='username webauthn'><input type=password name=pw></form>")
+        XCTAssertEqual(found.kind, "conditional")
+        let field = found.snapshot["fields"]?.array?.first?.object
+        XCTAssertEqual(found.ref, field?["element"]?.number.map { Int($0) }, "The webauthn box itself")
+    }
+
+    func testPasskeyButtonsAreReportedInSeveralLanguages() async throws {
+        for button in ["<button type=button>Sign in with a passkey</button>", "<button type=button aria-label='Use a passkey'><svg></svg></button>",
+                       "<button type=button>패스키로 로그인</button>", "<a href='/passkey'>パスキーでサインイン</a>", "<button type=button>Mit Passkey anmelden</button>",
+                       "<button type=button>Se connecter avec une clé d’accès</button>", "<button type=button>Iniciar sesión con una llave de acceso</button>"] {
+            let found = try await passkey("<form><input name=email><input type=password name=pw>\(button)</form>")
+            XCTAssertEqual(found.kind, "button", button)
+        }
+    }
+
+    func testPasskeyLookalikesAreNotReported() async throws {
+        for decoy in ["<button type=button>Create a passkey</button>", "<a href='/help/passkeys'>Learn more about passkeys</a>", "<button type=button>Manage passkeys</button>",
+                      "<a href='https://elsewhere.test/passkey'>Sign in with a passkey</a>", "<button type=button style='display:none'>Sign in with a passkey</button>",
+                      "<button type=button>패스키 등록</button>", "<p>Sign in with a passkey</p>",
+                      "<button type=button>Sign in with a passkey to keep your account safe and never type a password again</button>"] {
+            let found = try await passkey("<form><input name=email><input type=password name=pw>\(decoy)</form>")
+            XCTAssertNil(found.kind, decoy)
+        }
+    }
+
+    func testPasskeyActionPressesTheReportedButtonOnly() async throws {
+        let found = try await passkey("<form><input name=email><button type=button id=pk onclick='window.pressed = (window.pressed || 0) + 1'>Sign in with a passkey</button></form>")
+        let raw = found.snapshot
+        let document = try XCTUnwrap(raw["document"]?.string), sequence = try XCTUnwrap(raw["sequence"]?.number)
+        let ref = try XCTUnwrap(found.ref)
+        let refused = try await send("prizm.passkey", ["document": .string(document), "sequence": .number(sequence), "kind": .string("button"), "ref": .number(Double(ref + 1))])
+        XCTAssertEqual(refused.first?["status"]?.string, "gone", "Another element is never pressed")
+        let stale = try await send("prizm.passkey", ["document": .string(document), "sequence": .number(sequence + 1), "kind": .string("button"), "ref": .number(Double(ref))])
+        XCTAssertEqual(stale.first?["status"]?.string, "stale")
+        let pressed = try await send("prizm.passkey", ["document": .string(document), "sequence": .number(sequence), "kind": .string("button"), "ref": .number(Double(ref))])
+        XCTAssertEqual(pressed.first?["status"]?.string, "ok")
+        let count = try await webView.evaluateJavaScript("window.pressed || 0", contentWorld: .page) as? Int
+        XCTAssertEqual(count, 1)
+        let forged = try await send("prizm.passkey", ["kind": .string("button"), "ref": .number(Double(ref))])
+        XCTAssertTrue(forged.isEmpty, "Without this document's token the script stays silent")
+    }
+
+    func testPasskeyActionFocusesTheWebAuthnBox() async throws {
+        let found = try await passkey("<form><input id=u name=email autocomplete='username webauthn'></form>")
+        let raw = found.snapshot
+        let reply = try await send("prizm.passkey", ["document": .string(try XCTUnwrap(raw["document"]?.string)), "sequence": .number(try XCTUnwrap(raw["sequence"]?.number)),
+                                                     "kind": .string("conditional"), "ref": .number(Double(try XCTUnwrap(found.ref)))])
+        XCTAssertEqual(reply.first?["status"]?.string, "ok")
+        let focused = try await webView.evaluateJavaScript("document.activeElement && document.activeElement.id", contentWorld: .page) as? String
+        XCTAssertEqual(focused, "u")
+    }
+
+    func testCommandBackslashAsksForTheShortcutOnlyWhenRealKeysPressIt() async throws {
+        try await load(Self.loginForm)
+        let press = """
+            (() => {
+                document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '\\\\', code: 'Backslash', metaKey: true, bubbles: true, cancelable: true}));
+                return 'ok';
+            })();
+            """
+        // The harness stands in for real input unless told otherwise: here, a key the page made up.
+        _ = try await webView.evaluateJavaScript("globalThis.__prizmInlineTest.trusted = false; 'ok'", contentWorld: world)
+        _ = try await webView.evaluateJavaScript(press, contentWorld: world)
+        let synthetic = try await inlineActions()
+        XCTAssertEqual(synthetic, [], "A key the page made up is ignored")
+        // The harness stands in for a real key press only when it says so.
+        _ = try await webView.evaluateJavaScript("globalThis.__prizmInlineTest.trusted = true; 'ok'", contentWorld: world)
+        _ = try await webView.evaluateJavaScript(press, contentWorld: world)
+        let real = try await inlineActions()
+        XCTAssertEqual(real, ["shortcut"])
+        _ = try await webView.evaluateJavaScript(press.replacingOccurrences(of: "metaKey: true", with: "metaKey: true, shiftKey: true"), contentWorld: world)
+        let shifted = try await inlineActions()
+        XCTAssertEqual(shifted, ["shortcut"], "⇧⌘\\ is not the shortcut")
+    }
+
+    func testAPasskeyForThePageIsTheFirstRowAndAsksPrizmToUseIt() async throws {
+        try await load(Self.loginForm, onScreen: true)
+        try await focus("u")
+        try await answerInline("{status: 'ok', enabled: true}")
+        let list = "{status: 'ok', listing: 4, passkey: {title: 'Shop', subtitle: 'Passkey for ann@shop.test'}, items: [{ref: 0, title: 'Shop', subtitle: 'ann@shop.test'}]}"
+        try await inlineKey("u", "ArrowDown", alt: true)
+        try await answerInline(list)
+        let first = try await webView.evaluateJavaScript("""
+            (() => {
+                const row = globalThis.__prizmInlineTest.root.querySelector('.row');
+                return [row.querySelector('.glyph') !== null, row.textContent].join('|');
+            })();
+            """, contentWorld: world) as? String
+        XCTAssertEqual(first, "true|ShopPasskey for ann@shop.test", "The passkey row comes first, with its symbol")
+        try await settle()
+        _ = try await webView.evaluateJavaScript("globalThis.__prizmInlineTest.trusted = false; 'ok'", contentWorld: world)
+        try await clickRow(0)
+        let untrusted = try await inlineActions()
+        XCTAssertFalse(untrusted.contains("passkey"), "A click the page made up is refused")
+        let why = try await refusal()
+        XCTAssertEqual(why, "untrusted")
+        _ = try await webView.evaluateJavaScript("globalThis.__prizmInlineTest.trusted = true; 'ok'", contentWorld: world)
+        try await inlineKey("u", "ArrowDown", alt: true)
+        try await answerInline(list.replacingOccurrences(of: "listing: 4", with: "listing: 5"))
+        try await settle()
+        try await clickRow(0)
+        try await assertAccepted()
+        let requests = try await inlineRequests()
+        let chosen = try XCTUnwrap(requests.last)
+        XCTAssertEqual(chosen["action"] as? String, "passkey")
+        XCTAssertEqual(chosen["listing"] as? Int, 5)
+    }
+
+    // MARK: - Theme
+
+    /// Opens the list of the login field with `state` as the setting's answer and returns the
+    /// list's classes and, per row, whether it has an icon tile and that tile's text.
+    private func themedList(_ state: String, items: String = "[{ref: 0, title: 'Shop', subtitle: 'ann@shop.test'}]") async throws -> (classes: String, tiles: [String]) {
+        try await load(Self.loginForm, onScreen: true)
+        try await focus("u")
+        try await answerInline(state)
+        try await inlineKey("u", "ArrowDown", alt: true)
+        try await answerInline("{status: 'ok', listing: 1, items: \(items)}")
+        let raw = try await webView.evaluateJavaScript("""
+            (() => {
+                const root = globalThis.__prizmInlineTest.root;
+                const tiles = Array.from(root.querySelectorAll('.row')).map(row => {
+                    const tile = row.querySelector('.tile');
+                    return tile ? (tile.querySelector('img') ? 'img' : tile.textContent || 'type') : '-';
+                });
+                return JSON.stringify({classes: root.querySelector('.menu').className, tiles});
+            })();
+            """, contentWorld: world) as? String
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(raw).utf8)) as? [String: Any])
+        return (object["classes"] as? String ?? "", object["tiles"] as? [String] ?? [])
+    }
+
+    func testTheListFollowsTheChosenColorSchemeAndTextSize() async throws {
+        let dark = try await themedList("{status: 'ok', enabled: true, colorScheme: 'dark', textSize: 'large'}")
+        XCTAssertEqual(dark.classes, "menu theme-dark size-large")
+        let light = try await themedList("{status: 'ok', enabled: true, colorScheme: 'light', textSize: 'small'}")
+        XCTAssertEqual(light.classes, "menu theme-light size-small")
+        let unknown = try await themedList("{status: 'ok', enabled: true, colorScheme: 'sepia'}")
+        XCTAssertEqual(unknown.classes, "menu theme-system size-default", "Absent or unknown values are the defaults")
+    }
+
+    func testRowIconsFollowTheSetting() async throws {
+        let hidden = try await themedList("{status: 'ok', enabled: true, showIcons: false}")
+        XCTAssertEqual(hidden.tiles, ["-"], "No icons when the user hides them")
+        let monogram = try await themedList("{status: 'ok', enabled: true, showIcons: true, iconSource: 'monogram'}")
+        XCTAssertEqual(monogram.tiles, ["S"])
+        let pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+        let favicon = try await themedList("{status: 'ok', enabled: true, iconSource: 'favicon'}",
+                                           items: "[{ref: 0, title: 'Shop', icon: '\(pixel)'}, {ref: 1, title: 'Mail', icon: 'https://elsewhere.test/favicon.ico'}]")
+        XCTAssertEqual(favicon.tiles, ["img", "M"], "Only an inline image is shown; a URL is never fetched, a monogram stands in")
+        let type = try await themedList("{status: 'ok', enabled: true, iconSource: 'type'}")
+        XCTAssertEqual(type.tiles, ["type"])
+    }
+
+    // MARK: - Submissions and auto-submit
+
+    /// A sign-in form whose submission stays on this page (the test has nowhere to go).
+    private static let staying = """
+        <form id=f onsubmit="event.preventDefault(); window.sent = (window.sent || 0) + 1"><label for=u>Email</label><input id=u name=email autocomplete=username>
+        <label for=p>Password</label><input id=p name=password type=password autocomplete=current-password><button id=go type=submit>Sign in</button></form>
+        """
+
+    private func take() async throws -> [String: SafariJSON]? {
+        try await send("prizm.takeSubmission", [:]).first
+    }
+
+    func testASubmittedLoginIsHeldInMemoryUntilTakenOnce() async throws {
+        try await load(Self.staying, onScreen: true)
+        try await focus("p")
+        try await page("document.getElementById('u').value = ' ann@shop.test '; document.getElementById('p').value = 'pw-1'; document.getElementById('f').requestSubmit()")
+        let first = try await take()
+        let taken = try XCTUnwrap(first)
+        XCTAssertEqual(taken["status"]?.string, "ok")
+        let submission = try XCTUnwrap(taken["submission"]?.object)
+        XCTAssertEqual(submission["origin"]?.string, "https://shop.test")
+        XCTAssertEqual(submission["trigger"]?.string, "submit")
+        XCTAssertEqual(submission["confirmed"]?.bool, true)
+        XCTAssertEqual(submission["username"]?.string, "ann@shop.test")
+        XCTAssertEqual(submission["passwords"]?.array?.first?.object?["value"]?.string, "pw-1")
+        XCTAssertEqual(submission["passwords"]?.array?.first?.object?["autocomplete"]?.string, "current-password")
+        let again = try await take()
+        XCTAssertEqual(again?["status"]?.string, "none", "Taken once, then gone")
+        let storage = try await webView.evaluateJavaScript("[localStorage.length, sessionStorage.length, document.cookie].join('|')", contentWorld: .page) as? String
+        XCTAssertEqual(storage, "0|0|", "Nothing in storage the page can read")
+    }
+
+    /// A credential is kept whole or not at all: a shortened password must never be offered
+    /// for saving over a working one.
+    func testOverlongCredentialsAreNotCapturedAndLongOnesStayWhole() async throws {
+        try await load(Self.staying, onScreen: true)
+        try await focus("p")
+        try await page("document.getElementById('u').value = 'ann'; document.getElementById('p').value = 'a'.repeat(4096); document.getElementById('f').requestSubmit()")
+        let atCap = try await take()?["submission"]?.object
+        XCTAssertEqual(atCap?["passwords"]?.array?.first?.object?["value"]?.string?.count, 4096, "Exactly at the cap: kept intact")
+        try await page("document.getElementById('p').value = 'a'.repeat(4097); document.getElementById('f').requestSubmit()")
+        let over = try await take()
+        XCTAssertEqual(over?["status"]?.string, "none", "One character over: nothing kept")
+        try await page("document.getElementById('u').value = 'u'.repeat(4097); document.getElementById('p').value = 'pw'; document.getElementById('f').requestSubmit()")
+        let longName = try await take()
+        XCTAssertEqual(longName?["status"]?.string, "none")
+    }
+
+    func testASinglePageSignInCountsOnceThePasswordBoxGoes() async throws {
+        try await load("""
+            <div id=box><input id=u autocomplete=username><input id=p type=password><button id=go type=button onclick="setTimeout(() => document.getElementById('box').remove(), 100)">Log in</button></div>
+            """, onScreen: true)
+        try await focus("p")
+        try await page("document.getElementById('u').value = 'ann'; document.getElementById('p').value = 'pw-2'; document.getElementById('go').click()")
+        try await Task.sleep(for: .milliseconds(1200))
+        let submission = try await take()?["submission"]?.object
+        XCTAssertEqual(submission?["trigger"]?.string, "spa")
+        XCTAssertEqual(submission?["confirmed"]?.bool, true)
+        XCTAssertEqual(submission?["username"]?.string, "ann")
+    }
+
+    func testNothingIsHeldWithoutAPasswordOrBeforeAnyPasswordFocus() async throws {
+        try await load(Self.staying, onScreen: true)
+        try await page("document.getElementById('u').value = 'ann'; document.getElementById('p').value = 'pw'; document.getElementById('f').requestSubmit()")
+        let unarmed = try await take()
+        XCTAssertEqual(unarmed?["status"]?.string, "none", "Nothing is listened to before a password box had the focus")
+        try await focus("p")
+        try await page("document.getElementById('p').value = ''; document.getElementById('f').requestSubmit()")
+        let empty = try await take()
+        XCTAssertEqual(empty?["status"]?.string, "none")
+    }
+
+    private func fillLogin() async throws -> (SafariPageSnapshot, [String: SafariJSON]?) {
+        let taken = try await snapshot()
+        let command = try loginAssignments(taken)
+        return (taken, try await send(SafariPageMessage.fill, command.payload).first)
+    }
+
+    func testAutoSubmitPressesTheFilledFormsOwnSubmitControl() async throws {
+        try await load(Self.staying, onScreen: true)
+        let (taken, filled) = try await fillLogin()
+        XCTAssertEqual(filled?["status"]?.string, "ok")
+        let pressed = try await send("prizm.submit", ["document": .string(taken.document), "sequence": .number(Double(taken.sequence))]).first
+        XCTAssertEqual(pressed?["status"]?.string, "ok")
+        let sent = try await webView.evaluateJavaScript("window.sent || 0", contentWorld: .page) as? Int
+        XCTAssertEqual(sent, 1)
+        let twice = try await send("prizm.submit", ["document": .string(taken.document), "sequence": .number(Double(taken.sequence))]).first
+        XCTAssertEqual(twice?["reason"]?.string, "noFill", "One press per fill")
+    }
+
+    func testAutoSubmitIsRefusedOnPagesWithAnotherPasswordForm() async throws {
+        try await load(Self.staying + "<form><input name=new type=password autocomplete=new-password><button>Register</button></form>", onScreen: true)
+        let (taken, _) = try await fillLogin()
+        let reply = try await send("prizm.submit", ["document": .string(taken.document), "sequence": .number(Double(taken.sequence))]).first
+        XCTAssertEqual(reply?["reason"]?.string, "multiForm")
+        let sent = try await webView.evaluateJavaScript("window.sent || 0", contentWorld: .page) as? Int
+        XCTAssertEqual(sent, 0)
+    }
+
+    func testAutoSubmitIsRefusedAfterAPartialFill() async throws {
+        try await load(Self.staying, onScreen: true)
+        // The page swaps the password box once the user name is typed: the fill stops there.
+        try await page("document.getElementById('u').addEventListener('input', () => { const p = document.getElementById('p'); p.replaceWith(p.cloneNode()); })")
+        let (taken, filled) = try await fillLogin()
+        XCTAssertEqual(filled?["status"]?.string, "changed")
+        let reply = try await send("prizm.submit", ["document": .string(taken.document), "sequence": .number(Double(taken.sequence))]).first
+        XCTAssertEqual(reply?["reason"]?.string, "partial")
+    }
+
+    /// Runs the page script inside the child frame `fr` and returns its snapshot reply, or
+    /// the reply to `fill` when `fill` is set.
+    private func inFrame(_ request: String) async throws -> String? {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("SafariExtension/Resources/prizm-page.js")
+        let source = Self.shim + "\n" + (try String(contentsOf: script, encoding: .utf8)) + "\n'ok';"
+        return try await webView.evaluateJavaScript("""
+            (() => {
+                const frame = document.getElementById('fr').contentWindow;
+                if (!frame.__prizm) frame.eval(\(String(reflecting: source)));
+                frame.__prizm.replies = [];
+                \(request)
+                return JSON.stringify(frame.__prizm.replies.map(r => r.info));
+            })();
+            """, contentWorld: world) as? String
+    }
+
+    private static let frameForm = "<form><label for=u>Email</label><input id=u autocomplete=username><label for=p>Password</label><input id=p type=password autocomplete=current-password></form>"
+
+    func testAChildFrameReportsItsLoginFormWithItsOwnOrigin() async throws {
+        try await load("<iframe id=fr></iframe>")
+        // A frame with a real origin: a blob document made by the page has the page's origin.
+        try await page("""
+            const blob = new Blob([\(String(reflecting: Self.frameForm))], {type: 'text/html'});
+            document.getElementById('fr').src = URL.createObjectURL(blob);
+            """)
+        try await Task.sleep(for: .milliseconds(300))
+        let raw = try await inFrame("frame.__prizm.listener({name: 'prizm.snapshot', message: {id: 'f1'}});")
+        let reply = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(raw).utf8)) as? [[String: Any]]).first
+        let snapshot = try XCTUnwrap(reply?["snapshot"] as? [String: Any])
+        XCTAssertEqual(snapshot["isTop"] as? Bool, false)
+        XCTAssertEqual(snapshot["scriptOrigin"] as? String, "https://shop.test", "The frame's own origin, for the extension to bind to")
+        XCTAssertEqual((snapshot["fields"] as? [[String: Any]])?.compactMap { $0["autocomplete"] as? String }, ["username", "current-password"])
+    }
+
+    func testAFrameWithoutAnOriginIsNeverFilled() async throws {
+        try await load("<iframe id=fr srcdoc=\"\(Self.frameForm)\"></iframe>")
+        try await Task.sleep(for: .milliseconds(200))
+        let raw = try await inFrame("""
+            frame.__prizm.listener({name: 'prizm.snapshot', message: {id: 'f1'}});
+            const s = frame.__prizm.replies[0].info.snapshot;
+            frame.__prizm.listener({name: 'prizm.fill', message: {id: 'f2', document: s.document, sequence: s.sequence, assignments: [{element: 0, value: 'ann'}]}});
+            """)
+        let replies = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(raw).utf8)) as? [[String: Any]])
+        XCTAssertEqual((replies.first?["snapshot"] as? [String: Any])?["scriptOrigin"] as? String, "null")
+        XCTAssertEqual(replies.last?["status"] as? String, "invalid", "No origin, no fill")
     }
 
     /// Loading the script does nothing: no listeners on the page, no observers, no timers.

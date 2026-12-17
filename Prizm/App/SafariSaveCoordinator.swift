@@ -28,6 +28,9 @@ final class SafariSaveCoordinator {
         var activate: @MainActor () -> Void = { NSApp.activate() }
         var pendingLifetime: Duration = .seconds(SafariSavePolicy.pendingLifetime)
         var fallbackDelay: Duration = .seconds(SafariSavePolicy.generatedFallbackDelay)
+        /// The App Group, where "Never for This Site" answers live (`SafariSaveNeverList`).
+        var shared: UserDefaults? = SharedPreferences.store
+        var now: @MainActor () -> Date = { Date() }
     }
 
     /// Present with `.sheet(item:)` on the main window.
@@ -57,6 +60,18 @@ final class SafariSaveCoordinator {
     /// Bumped by every discard; a presentation that awaited across one must not appear.
     @ObservationIgnored private var discards = 0
     @ObservationIgnored private var lockObserver: (any NSObjectProtocol)?
+    /// Automatic captures already offered (`SafariCaptureOffer.key`) and when: the same
+    /// submission reported twice (by the navigation and by a timer) prompts once.
+    @ObservationIgnored private var offeredCaptures: [Int: Date] = [:]
+    /// What each automatic prompt (open or waiting) came from: checked again before a waiting
+    /// one appears, since "Never for This Site" or a newer submission may have come meanwhile.
+    @ObservationIgnored private var captures: [UUID: Capture] = [:]
+
+    private struct Capture: Equatable {
+        let host: String
+        let origin: String
+        let username: String
+    }
     private let logger = Logger(subsystem: "com.prizm", category: "SafariSave")
 
     init(_ dependencies: Dependencies) {
@@ -78,6 +93,8 @@ final class SafariSaveCoordinator {
         generated.removeAll()
         fallbacks.values.forEach { $0.cancel() }
         fallbacks.removeAll()
+        offeredCaptures.removeAll()
+        captures.removeAll()
     }
 
     /// - Returns: the popup's reply. It carries a freshly generated password for "generate"
@@ -102,6 +119,9 @@ final class SafariSaveCoordinator {
             }
         } else {
             guard let password = request.password, !password.isEmpty else { throw SafariFillError.invalid }
+            if request.capture == true {
+                return try await offerCapture(origin: request.origin, username: request.username ?? "", password: password, generation: generation)
+            }
             try await present(origin: request.origin, username: request.username ?? "", password: password,
                               generated: false, generation: generation)
         }
@@ -154,7 +174,28 @@ final class SafariSaveCoordinator {
         }
     }
 
-    private func present(origin: String, username: String, password: String, generated: Bool, generation: UInt64) async throws {
+    /// A form the user submitted in Safari (`SafariFillRequest.capture`): prompts only for a new
+    /// login or a changed password, never for a site on the "never" list, and once per
+    /// submission within `SafariCaptureOffer.window`.
+    private func offerCapture(origin: String, username: String, password: String, generation: UInt64) async throws -> [String: Any] {
+        guard let host = URLComponents(string: origin)?.host, !SafariSaveNeverList.contains(host, in: dependencies.shared) else {
+            return ["version": 1, "status": "never"]
+        }
+        let now = dependencies.now()
+        offeredCaptures = offeredCaptures.filter { now.timeIntervalSince($0.value) < SafariCaptureOffer.window }
+        let key = SafariCaptureOffer.key(origin: origin, username: username, password: password)
+        guard offeredCaptures[key] == nil else { return ["version": 1, "status": "duplicate"] }
+        offeredCaptures[key] = now
+        let shown = try await present(origin: origin, username: username, password: password, generated: false,
+                                      generation: generation, capture: true)
+        return ["version": 1, "status": shown ? "ok" : "unchanged"]
+    }
+
+    /// `capture`: an automatic prompt. It is skipped (false) when the site's login already has
+    /// exactly this user name and password, and it offers "Never for This Site".
+    @discardableResult
+    private func present(origin: String, username: String, password: String, generated: Bool, generation: UInt64,
+                         capture: Bool = false) async throws -> Bool {
         let epoch = discards
         let items = try await dependencies.items()
         guard await dependencies.currentGeneration() == generation else { throw SafariFillError.invalid }
@@ -172,12 +213,20 @@ final class SafariSaveCoordinator {
         }
         guard await dependencies.currentGeneration() == generation, discards == epoch else { throw SafariFillError.invalid }
         let dependencies = dependencies
+        let candidates = SafariSavePolicy.candidates(items, origin: origin).filter { $0.canEdit(in: collections) }
+        if capture, case .unchanged = SafariSavePolicy.decision(candidates, username: username, password: password) { return false }
+        var never: (@MainActor () -> Void)?
+        if capture, let host = URLComponents(string: origin)?.host {
+            let shared = dependencies.shared
+            never = { SafariSaveNeverList.add(host, in: shared) }
+        }
         let model = SafariSaveLoginViewModel(
             origin: origin, username: username, password: password, generated: generated,
-            candidates: SafariSavePolicy.candidates(items, origin: origin).filter { $0.canEdit(in: collections) },
+            candidates: candidates,
             create: dependencies.create, edit: dependencies.edit, verifyPassword: dependencies.verifyPassword,
             isWritable: { await dependencies.accessMode() == .online },
-            isCurrent: { await dependencies.currentGeneration() == generation })
+            isCurrent: { await dependencies.currentGeneration() == generation },
+            neverForThisSite: never)
         model.onFinish = { [weak self, weak model] in
             guard let self, let model else { return }
             self.finished(model)
@@ -189,7 +238,36 @@ final class SafariSaveCoordinator {
             model.discard()
             self.finished(model)
         }
+        if capture, let host = URLComponents(string: origin)?.host?.lowercased() {
+            let made = Capture(host: host, origin: origin, username: username)
+            captures[model.id] = made
+            // A newer submission of the same login replaces one still waiting: one prompt, the latest.
+            for waiting in queue where captures[waiting.id] == made { drop(waiting) }
+        }
         if presented == nil { show(model) } else { queue.append(model) }
+        return true
+    }
+
+    /// A waiting automatic prompt that may no longer appear: gone without a trace.
+    private func drop(_ model: SafariSaveLoginViewModel) {
+        queue.removeAll { $0 === model }
+        expiries.removeValue(forKey: model.id)?.cancel()
+        captures[model.id] = nil
+        model.discard()
+    }
+
+    /// The next waiting sheet, skipping automatic prompts for sites the user has since put on
+    /// the "never" list (possibly in the sheet that just closed).
+    private func showNext() {
+        while !queue.isEmpty {
+            let next = queue.removeFirst()
+            if let capture = captures[next.id], SafariSaveNeverList.contains(capture.host, in: dependencies.shared) {
+                drop(next)
+                continue
+            }
+            show(next)
+            return
+        }
     }
 
     private func show(_ model: SafariSaveLoginViewModel) {
@@ -200,9 +278,10 @@ final class SafariSaveCoordinator {
     /// Saved, cancelled or expired: the next waiting sheet, if any, takes its place.
     private func finished(_ model: SafariSaveLoginViewModel) {
         expiries.removeValue(forKey: model.id)?.cancel()
+        captures[model.id] = nil
         if presented === model {
             presented = nil
-            if !queue.isEmpty { show(queue.removeFirst()) }
+            showNext()
         } else {
             queue.removeAll { $0 === model }
         }

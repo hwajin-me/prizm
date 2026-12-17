@@ -236,7 +236,7 @@ final class AutofillFollowUpTests: XCTestCase {
     }
 
     @MainActor
-    private func openAndFill(listing ids: [String] = ["a"], safari: Safari, log: AppLog = AppLog(),
+    private func openAndFill(listing ids: [String] = ["a"], siblings: Set<String> = [], safari: Safari, log: AppLog = AppLog(),
                              opens: Bool = true, prepare: (SafariOpenAndFill) -> Void = { _ in }) async -> SafariOpenAndFill {
         let filler = SafariOpenAndFill(.init(
             channel: safari,
@@ -244,7 +244,11 @@ final class AutofillFollowUpTests: XCTestCase {
                 let action = message["action"]?.string ?? ""
                 log.actions.append(action)
                 if action == "summaries" {
-                    return ["status": .string("ok"), "items": .array(ids.map { .object(["id": .string($0), "title": .string($0), "requestID": .string("grant-\($0)")]) })]
+                    return ["status": .string("ok"), "items": .array(ids.map { id -> SafariJSON in
+                        var row: [String: SafariJSON] = ["id": .string(id), "title": .string(id), "requestID": .string("grant-\(id)")]
+                        if siblings.contains(id) { row["sibling"] = .bool(true) }
+                        return .object(row)
+                    })]
                 }
                 log.onFill?()
                 return ["status": .string("ok"), "fields": .object(["username": .string("ann"), "current-password": .string("pw")])]
@@ -259,6 +263,18 @@ final class AutofillFollowUpTests: XCTestCase {
         filler.open(itemID: "a", url: URL(string: "https://shop.test/login")!)
         await filler.settled()
         return filler
+    }
+
+    /// Red-team P1: a login that matches this host only as a sibling, an equivalent domain or a
+    /// regular expression is never filled without the user's choice.
+    @MainActor
+    func testOpenAndFillNeverFillsASiblingMatch() async {
+        let safari = Safari()
+        let log = AppLog()
+        let filler = await openAndFill(siblings: ["a"], safari: safari, log: log)
+        XCTAssertEqual(filler.lastOutcome, .notListed)
+        XCTAssertTrue(safari.fills.isEmpty)
+        XCTAssertFalse(log.actions.contains("fill"), "No grant is even asked for")
     }
 
     @MainActor

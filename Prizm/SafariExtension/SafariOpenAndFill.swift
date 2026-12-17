@@ -122,7 +122,7 @@ final class SafariOpenAndFill {
         try Task.checkCancellation()
         guard listed["status"]?.string == "ok",
               let row = (listed["items"]?.array ?? []).compactMap(\.object).first(where: { $0["id"]?.string == fill.itemID }),
-              let requestID = row["requestID"]?.string else { return .notListed }
+              SafariAutomaticFill.accepts(row), let requestID = row["requestID"]?.string else { return .notListed }
         var asking = base
         asking["action"] = .string("fill")
         asking["itemID"] = .string(fill.itemID)

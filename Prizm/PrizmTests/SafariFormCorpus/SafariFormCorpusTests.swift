@@ -132,6 +132,12 @@ final class SafariFormCorpusTests: XCTestCase {
         }
         print(String(format: "all: recall %.1f%%, precision %.1f%%, wrong sensitive fills %d", total.recall * 100, total.precision * 100, total.wrongSensitive))
         problems.forEach { print($0) }
+        // Xcode's test log drops standard output: TEST_RUNNER_PRIZM_CORPUS_DUMP=1 writes the
+        // report to the runner's temporary folder for a person to read.
+        if ProcessInfo.processInfo.environment["PRIZM_CORPUS_DUMP"] != nil {
+            let report = tallies.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value.recognized)/\($0.value.expected), correct \($0.value.correct)/\($0.value.filled)" } + problems
+            try? report.joined(separator: "\n").write(to: FileManager.default.temporaryDirectory.appendingPathComponent("prizm-corpus.txt"), atomically: true, encoding: .utf8)
+        }
         XCTAssertGreaterThanOrEqual(total.recall, 0.95, "Overall recall")
         XCTAssertGreaterThanOrEqual(total.precision, 0.95, "Overall precision")
         XCTAssertEqual(total.wrongSensitive, 0, "Secrets or ID numbers in a wrong box")
@@ -147,9 +153,11 @@ final class SafariFormCorpusTests: XCTestCase {
     }
 
     /// Fills the form with `values` through the script and returns the boxes' values by name.
-    private func fill(_ category: String, _ name: String, _ values: [String: String], read names: [String]) async throws -> [String: String] {
+    /// `before`: page script run before the snapshot (focusing a box, say).
+    private func fill(_ category: String, _ name: String, _ values: [String: String], read names: [String], before: String? = nil) async throws -> [String: String] {
         let corpus = try form(name, in: category)
         _ = try await load(corpus.html, language: corpus.language)
+        if let before { _ = try await webView.evaluateJavaScript(before + "; 'ok'", contentWorld: .page) }
         let page = try await snapshot()
         guard case .fill(let assignments) = SafariPageAnalysis.plan(values: values, snapshot: page, preferredLanguages: []) else {
             XCTFail("\(name): nothing planned"); return [:]
@@ -196,6 +204,41 @@ final class SafariFormCorpusTests: XCTestCase {
 
         let country = try await fill("address", "US, country by code", ["country": "KR", "given-name": "Ji"], read: ["countryCode"])
         XCTAssertEqual(country, ["countryCode": "KR"])
+    }
+
+    func testStreetAddressLinesFollowTheBoxesOfThePage() async throws {
+        let lines = ["address-line1": "1 Main St\n\nUnit 4", "address-line2": "Building B", "address-level2": "Springfield", "name": "Ann Lee"]
+        let textarea = try await fill("address", "one street box", lines, read: ["street"])
+        XCTAssertEqual(textarea, ["street": "1 Main St\nUnit 4\nBuilding B"], "A textarea keeps one line per line")
+        let single = try await fill("address", "one street line", lines, read: ["street"])
+        XCTAssertEqual(single, ["street": "1 Main St, Unit 4, Building B"], "One line joins them with commas")
+        let german = try await fill("address", "German street and town", ["address-line1": "Hauptstr. 5\nHinterhaus\n2. OG", "given-name": "Anna"],
+                                    read: ["strasse", "zusatz"])
+        XCTAssertEqual(german, ["strasse": "Hauptstr. 5", "zusatz": "Hinterhaus, 2. OG"])
+        let korean = try await fill("address", "Korean road and detail address", ["address-line1": "서울특별시 강남구 테헤란로 123", "address-line2": "4층 401호", "name": "홍길동"],
+                                    read: ["road", "detail"])
+        XCTAssertEqual(korean, ["road": "서울특별시 강남구 테헤란로 123", "detail": "4층 401호"])
+    }
+
+    func testShippingAndBillingAreFilledOneAtATime() async throws {
+        let values = ["name": "Ann Lee", "given-name": "Ann", "family-name": "Lee", "address-line1": "1 Main St", "address-level2": "Springfield", "postal-code": "12345"]
+        let tokens = try await fill("address", "section tokens, shipping then billing", values, read: ["s1", "s2", "b1", "b2"])
+        XCTAssertEqual(tokens, ["s1": "Ann Lee", "s2": "1 Main St", "b1": "", "b2": ""], "The first address only")
+        let focused = try await fill("address", "section tokens, shipping then billing", values, read: ["s1", "b1"], before: "document.querySelector('[name=b1]').focus()")
+        XCTAssertEqual(focused, ["s1": "", "b1": "Ann Lee"], "The address the user is in")
+        let headings = try await fill("address", "shipping and billing", values, read: ["shipping[first_name]", "billing[first_name]"])
+        XCTAssertEqual(headings, ["shipping[first_name]": "Ann", "billing[first_name]": ""])
+    }
+
+    func testHoneypotsAndMailingListsAreNeverFilled() async throws {
+        let login = try await fill("login", "honeypots and a footer newsletter", ["username": "ann@example.com", "current-password": "pw"],
+                                   read: ["email", "password", "website", "email_confirm", "newsletter"])
+        XCTAssertEqual(login, ["email": "ann@example.com", "password": "pw", "website": "", "email_confirm": "", "newsletter": ""])
+        let corpus = try form("search and newsletter only", in: "travel")
+        _ = try await load(corpus.html, language: corpus.language)
+        let page = try await snapshot()
+        XCTAssertEqual(SafariPageAnalysis.plan(values: ["username": "ann@example.com", "current-password": "pw"], snapshot: page, preferredLanguages: []), .nothing,
+                       "A login is never typed into a newsletter or search box")
     }
 
     func testSecondPassengerAndEmergencyContactAreNotFilled() async throws {

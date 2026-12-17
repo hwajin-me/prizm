@@ -67,6 +67,18 @@ final class SafariPopoverModel {
         var bridgeProblem: @MainActor () -> Bool = { false }
         /// How long "Verification code copied" stays before the popover closes after a fill.
         var copiedNoteDuration: Duration = .milliseconds(1200)
+        /// Extra fields of an inline-menu row from the Safari display settings: `icon` (a data:
+        /// URL of an icon Prizm already holds), `monogram` and `color`. Never a web address.
+        var inlineRowFields: @MainActor (Row) -> [String: String] = { _ in [:] }
+        /// Vault contexts and site rules (Settings › Vault Contexts), read at every listing.
+        var contexts: @MainActor () -> VaultContextConfiguration = { VaultContextStore().configuration() }
+        /// Each window's context choice; shared by every opening while Safari runs.
+        var windowContexts: SafariWindowContexts = .shared
+        /// "Submit forms after filling" (`SafariAutoSubmitPreference`), read after each fill.
+        var autoSubmit: @MainActor () -> Bool = { false }
+        /// After every login fill (popover, inline menu, ⌘\): the extension starts watching for
+        /// the submission and remembers the login for the tab's next sign-in step.
+        var loginFilled: @MainActor (SafariFilledLogin) -> Void = { _ in }
     }
 
     enum Phase: Equatable {
@@ -165,6 +177,22 @@ final class SafariPopoverModel {
     var passkeyRows: [Row] {
         offer.passkey == nil ? [] : Array(rows.filter { $0.kind == .login && $0.passkey }.prefix(3))
     }
+    /// "Sign in with passkey", the top row: the vault holds a passkey for this site and the
+    /// page offers its own passkey sign-in (`SafariPageSnapshot.passkey`). Choosing it starts
+    /// that sign-in on the page; macOS's sheet and Prizm's CredentialProvider do the rest.
+    private(set) var passkeySignIn: SafariPasskeyLookup?
+
+    /// The user's vault contexts; empty hides the header's switcher and changes nothing.
+    private(set) var contexts: [VaultContext] = []
+    /// This window's switcher setting.
+    private(set) var contextChoice: VaultContextChoice = .automatic
+    /// The context for this page and why; its `hint` is the header's "Work · company.com rule".
+    private(set) var vaultContext = SafariContextResolution(context: nil, reason: .notConfigured)
+    /// The window the popover belongs to; nil when Safari does not say (no switching then).
+    private(set) var window: SafariWindowID?
+    /// Sign-in frames of other origins on this page (`SafariLoginFrames`): offered by name only,
+    /// "Fill in accounts.example.com frame", and then listed for that frame's own origin.
+    private(set) var frameChoices: [String] = []
     var passkeyHelp: String {
         offer.passkey == .autofill
             ? "Click the user name box on the page and choose this passkey in the macOS AutoFill list."
@@ -246,7 +274,11 @@ final class SafariPopoverModel {
         let topOrigin: String
         let frameOrigin: String
         var confirmHTTP: Bool
+        /// A frame of the top page's own origin holds the login form (`SafariLoginFrames`).
+        var inFrame = false
         var isFrame: Bool { frameOrigin != topOrigin }
+        /// Filled through the frame's document rather than the top page.
+        var toFrame: Bool { isFrame || inFrame }
     }
 
     init(_ dependencies: Dependencies) {
@@ -354,6 +386,8 @@ final class SafariPopoverModel {
         notice = nil
         page = nil
         offer = SafariPageOffer()
+        passkeySignIn = nil
+        frameChoices = []
         let activeTab = await dependencies.channel.activeTab()
         guard live() else { return }
         guard let tab = activeTab else { return finish(.notWebPage) }
@@ -364,6 +398,9 @@ final class SafariPopoverModel {
         isPrivate = info.isPrivate
         guard let origin = info.origin else { return finish(.notWebPage) }
         self.origin = origin
+        let resolved = await resolveContext(tab: tab, origin: origin)
+        guard live() else { return }
+        (contexts, contextChoice, window, vaultContext) = (resolved.contexts, resolved.choice, resolved.window, resolved.resolution)
         if detectKind, let known = kindsByOrigin[origin] { kind = known }
         let requested = kind
         showRemembered(origin: origin, kind: requested)
@@ -402,6 +439,14 @@ final class SafariPopoverModel {
                     guard live() else { return }
                 }
             }
+        }
+        if kind == .login, top.passkey != nil, origin.hasPrefix("https://") {
+            await lookUpPasskeys(tab: tab, origin: origin, live: live)
+            guard live() else { return }
+        }
+        if kind == .login, origin.hasPrefix("https://"), !top.frames.isEmpty, !SafariLoginFrames.hasLoginFields(top) {
+            await findLoginFrames(top, tab: tab, origin: origin, live: live)
+            guard live() else { return }
         }
         if [.login, .otp].contains(kind) && Self.insecure(origin) {
             // Saving and generating still work; filling a login over HTTP does not.
@@ -508,7 +553,7 @@ final class SafariPopoverModel {
     private func fetchRows(_ kind: SafariFillKind, tab: SafariTabID, origin: String, first: Bool, live: () -> Bool) async {
         let listed = Target(tab: tab, kind: kind, topOrigin: origin, frameOrigin: origin, confirmHTTP: false)
         let reply: [String: SafariJSON]
-        let app = dependencies.app, message = request("summaries", listed)
+        let app = dependencies.app, message = request("summaries", listed, extra: Self.contextField(vaultContext))
         let asking = Task { try await app.request(message) }
         listingRequest = asking
         do {
@@ -699,6 +744,162 @@ final class SafariPopoverModel {
         return message
     }
 
+    // MARK: - Vault contexts
+
+    private struct ResolvedContext {
+        var contexts: [VaultContext]
+        var choice: VaultContextChoice
+        var window: SafariWindowID?
+        var resolution: SafariContextResolution
+    }
+
+    /// The context for `tab`'s page: its window's choice, else the site rules and default.
+    /// Windows Safari no longer lists lose their choice here.
+    private func resolveContext(tab: SafariTabID, origin: String) async -> ResolvedContext {
+        let configuration = dependencies.contexts()
+        guard !configuration.isEmpty else {
+            return ResolvedContext(contexts: [], choice: .automatic, window: nil,
+                                   resolution: SafariContextResolution(context: nil, reason: .notConfigured))
+        }
+        let open = await dependencies.channel.windows()
+        dependencies.windowContexts.keepOnly(open)
+        let window = await dependencies.channel.window(of: tab)
+        let choice = dependencies.windowContexts.choice(for: window)
+        let resolution = SafariContextResolution.resolve(configuration, choice: choice, host: URLComponents(string: origin)?.host)
+        return ResolvedContext(contexts: configuration.contexts, choice: choice, window: window, resolution: resolution)
+    }
+
+    /// The listing names the resolved context; the app orders (or narrows) the rows by it.
+    private static func contextField(_ resolution: SafariContextResolution) -> [String: SafariJSON] {
+        resolution.context.map { ["context": .string($0.id)] } ?? [:]
+    }
+
+    /// The header's switcher: remembered for this window while it is open, then lists again.
+    func chooseContext(_ choice: VaultContextChoice) async {
+        guard let window, choice != contextChoice else { return }
+        dependencies.windowContexts.set(choice, for: window)
+        await refresh()
+    }
+
+    // MARK: - After a login fill
+
+    /// Tells the extension (submission watch, next sign-in step), then, with "Submit forms
+    /// after filling" on, presses the filled form's own submit control: in the document that was
+    /// filled and no other, once. The page script refuses a partial fill, several password
+    /// forms or a form without one submit control; a refusal is only logged.
+    private func afterLoginFill(itemID: String, target: Target, sent: SentFill) async {
+        guard target.kind == .login else { return }
+        let password = SafariAutoSubmit.fillsPassword(sent.command, in: sent.snapshot)
+        dependencies.loginFilled(SafariFilledLogin(
+            tab: target.tab, itemID: itemID, origin: target.frameOrigin, topOrigin: target.topOrigin, inFrame: target.toFrame,
+            filledPassword: password, pageHasPassword: SafariLoginStepPolicy.asksForPassword(sent.snapshot)))
+        guard SafariAutoSubmit.shouldSubmit(enabled: dependencies.autoSubmit(), kind: target.kind, filledPassword: password) else { return }
+        let payload: [String: SafariJSON] = ["document": .string(sent.command.document), "sequence": .number(Double(sent.command.sequence))]
+        do {
+            let reply = target.toFrame
+                ? try await dependencies.channel.sendToDocument(SafariPageMessage.submit, payload, to: target.tab,
+                                                                expectedOrigin: target.topOrigin, timeout: dependencies.replyTimeout)
+                : try await dependencies.channel.send(SafariPageMessage.submit, payload, to: target.tab,
+                                                      expectedOrigin: target.topOrigin, timeout: dependencies.replyTimeout)
+            if reply["status"]?.string != "ok" {
+                let reason = reply["reason"]?.string.flatMap { SafariAutoSubmit.refusals.contains($0) ? $0 : nil } ?? (reply["status"]?.string ?? "")
+                logger.info("Form not submitted: \(reason, privacy: .public)")
+            }
+        } catch {
+            logger.debug("Form not submitted: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    // MARK: - Sign-in frames
+
+    /// The top page has no sign-in form but frames do: a same-origin one becomes the fill target
+    /// of the listed logins; other origins become choice rows.
+    private func findLoginFrames(_ top: SafariPageSnapshot, tab: SafariTabID, origin: String, live: () -> Bool) async {
+        do {
+            let frames = try await frameSnapshots(tab: tab, origin: origin, expected: top.frames.count + 1)
+            guard live() else { return }
+            let found = SafariLoginFrames.find(top: top, topOrigin: origin, frames: frames)
+            if let same = found.sameOrigin, var listed = targets[.login], listed.tab == tab, listed.topOrigin == origin {
+                listed.inFrame = true
+                targets[.login] = listed
+                chosenFrame = (same.origin, same.snapshot, dependencies.now())
+            }
+            frameChoices = found.otherOrigins
+        } catch {
+            logger.debug("Sign-in frames not read: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    /// "Fill in <host> frame": lists the logins saved for that frame's own origin (the app's
+    /// URI rules decide), filled only into that frame.
+    func chooseLoginFrame(_ frameOrigin: String) async {
+        guard !busy, frameChoices.contains(frameOrigin), let tab, let topOrigin = origin else { return }
+        let session = self.session
+        busy = true
+        defer { if session == self.session { busy = false } }
+        let target = Target(tab: tab, kind: .login, topOrigin: topOrigin, frameOrigin: frameOrigin, confirmHTTP: false)
+        do {
+            try await verify(target)
+            let reply = try await dependencies.app.request(request("summaries", target))
+            try ensureLive(session)
+            guard reply["status"]?.string == "ok" else { return appStatus(reply["status"]?.string) }
+            let listed = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: .login, first: true) }.filter { $0.signIn == nil }
+            kind = .login
+            targets[.login] = target
+            frameChoices = []
+            rows = listed
+            notice = Notice(text: listed.isEmpty
+                            ? "No logins are saved for \(URLComponents(string: frameOrigin)?.host ?? frameOrigin)."
+                            : "Logins for the sign-in frame from \(frameOrigin). Choose one to fill it there.", isError: false)
+        } catch let error where session != self.session {
+            logger.debug("Frame listing ended, the popover closed: \(String(describing: type(of: error)), privacy: .public)")
+        } catch let problem as FillProblem {
+            notice = Notice(text: problem.text, isError: true)
+        } catch {
+            appFailure(error)
+        }
+    }
+
+    // MARK: - Passkeys
+
+    /// Asks the app whether it holds a passkey for this site: a count and login names only.
+    /// A failure only leaves the row out; the listing's own request reports the app's state.
+    private func lookUpPasskeys(tab: SafariTabID, origin: String, live: () -> Bool) async {
+        do {
+            let reply = try await dependencies.app.request(SafariPasskeyLookup.request(origin: origin, tab: tab, privateWindow: isPrivate))
+            guard live() else { return }
+            if let found = SafariPasskeyLookup(reply: reply), found.count > 0 { passkeySignIn = found }
+        } catch {
+            logger.error("Passkey lookup failed: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    /// "Sign in with passkey": focuses the page's webauthn box or presses its passkey button,
+    /// read afresh (the script names elements by its latest reading), then closes the popover
+    /// so the system sheet has the page. Nothing is filled and no value leaves Prizm.
+    func signInWithPasskey() async {
+        guard !busy, passkeySignIn != nil, let tab, let origin, origin.hasPrefix("https://") else { return }
+        let session = self.session
+        busy = true
+        defer { if session == self.session { busy = false } }
+        do {
+            try await verify(Target(tab: tab, kind: .login, topOrigin: origin, frameOrigin: origin, confirmHTTP: false))
+            let top = try await topSnapshot(tab: tab, origin: origin)
+            try ensureLive(session)
+            let pressed = try await SafariPasskeyPress.press(top, channel: dependencies.channel, tab: tab, origin: origin,
+                                                             timeout: dependencies.replyTimeout)
+            try ensureLive(session)
+            guard pressed else { throw FillProblem(text: "This page no longer offers a passkey sign-in. Choose Refresh.") }
+            dependencies.dismiss()
+        } catch let error where session != self.session {
+            logger.debug("Passkey sign-in ended, the popover closed: \(String(describing: type(of: error)), privacy: .public)")
+        } catch let problem as FillProblem {
+            notice = Notice(text: problem.text, isError: true)
+        } catch {
+            appFailure(error)
+        }
+    }
+
     // MARK: - Filling
 
     /// Messages for a fill: page origin check, one app request (which renews an old grant
@@ -773,9 +974,11 @@ final class SafariPopoverModel {
             }
             var values: [String: String] = [:]
             for (key, value) in reply["fields"]?.object ?? [:] { if let text = value.string { values[key] = text } }
-            try await apply(values, target: target, session: session)
+            let sent = try await apply(values, target: target, session: session)
             // A private window leaves no trace in the shared last-used dates.
             if target.kind == .login && !isPrivate { dependencies.recordUse(row.itemID) }
+            await afterLoginFill(itemID: row.itemID, target: target, sent: sent)
+            try ensureLive(session)
             if reply["codeCopied"]?.bool == true {
                 // Prizm copied the login's verification code after filling: the user learns it
                 // here, before the popover closes, or would not know the clipboard changed.
@@ -813,6 +1016,8 @@ final class SafariPopoverModel {
         let requestID = rows.first(where: { $0.id == row.id })?.requestID ?? row.requestID
         var extra: [String: SafariJSON] = ["itemID": .string(row.itemID), "requestID": .string(requestID), "renew": .bool(true)]
         if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
+        // The window's context now: the app refuses a login that context hides since the listing.
+        extra.merge(Self.contextField(vaultContext)) { _, new in new }
         let reply = try await dependencies.app.request(request("fill", target, extra: extra))
         try ensureLive(session)
         if reply["status"]?.string == "appBusy" { throw AppBusy() }
@@ -840,10 +1045,14 @@ final class SafariPopoverModel {
     /// snapshot can be out of date: the form rendered later (nothing to fill), or the page was
     /// replaced ("stale" or "gone", answered before anything is written). Then the page is read
     /// and planned once more. A fill that wrote anything, or got no answer, is never repeated.
-    private func apply(_ values: [String: String], target: Target, session: UInt64) async throws {
-        if target.isFrame {
-            // Card values only, ever, into a frame.
-            guard values.keys.allSatisfy({ $0.hasPrefix("cc-") }) else { throw FillProblem(text: "Prizm fills only card fields in embedded frames.") }
+    @discardableResult
+    private func apply(_ values: [String: String], target: Target, session: UInt64) async throws -> SentFill {
+        if target.toFrame {
+            // Into a frame: card values, or a login's user name and password, nothing else.
+            let values = target.kind == .login ? SafariLoginFrames.values(values) : values
+            guard !values.isEmpty, target.kind == .login || values.keys.allSatisfy({ $0.hasPrefix("cc-") }) else {
+                throw FillProblem(text: "Prizm fills only card fields and sign-in forms in embedded frames.")
+            }
             // The frame validated moments ago: the fill names its document, so a frame that
             // navigated or was replaced since answers "gone" or "stale" before anything is
             // written, and then every frame is read and validated again below.
@@ -859,10 +1068,17 @@ final class SafariPopoverModel {
             try ensureLive(session)
             let frames = try await frameSnapshots(tab: target.tab, origin: target.topOrigin, expected: top.frames.count + 1)
             try ensureLive(session)
+            if target.kind == .login {
+                // Exactly one sign-in frame of that origin, bound to its iframe: two would leave
+                // unclear which form the user meant.
+                let matching = SafariLoginFrames.candidates(top: top, topOrigin: target.topOrigin, frames: frames)
+                    .filter { $0.origin == target.frameOrigin }
+                guard matching.count == 1, let frame = matching.first else { throw FillProblem(text: "The sign-in frame changed. Choose Refresh.") }
+                return try await send(values, to: frame.snapshot, target: target, session: session)
+            }
             guard let frame = SafariCardFrames.candidates(top: top, topOrigin: target.topOrigin, frames: frames)
                 .first(where: { $0.origin == target.frameOrigin }) else { throw FillProblem(text: "The payment frame changed. Choose Refresh.") }
-            try await send(values, to: frame.snapshot, target: target, session: session)
-            return
+            return try await send(values, to: frame.snapshot, target: target, session: session)
         }
         if let reused = cachedTop {
             do {
@@ -872,7 +1088,13 @@ final class SafariPopoverModel {
             }
         }
         let top = try await readTop(target, session: session)
-        try await send(values, to: top, target: target, session: session)
+        return try await send(values, to: top, target: target, session: session)
+    }
+
+    /// The fill that reached the page: its command and the reading it was planned against.
+    private struct SentFill {
+        let command: SafariFillCommand
+        let snapshot: SafariPageSnapshot
     }
 
     private struct StaleSnapshot: Error { let status: String }
@@ -880,8 +1102,9 @@ final class SafariPopoverModel {
     static let snapshotReuse: Duration = .seconds(10)
 
     /// `rereads`: the caller reads the page again when this snapshot turns out to be out of date.
+    @discardableResult
     private func send(_ values: [String: String], to snapshot: SafariPageSnapshot, target: Target, session: UInt64,
-                      rereads: Bool = false) async throws {
+                      rereads: Bool = false) async throws -> SentFill {
         switch SafariPageAnalysis.plan(values: values, snapshot: snapshot) {
         case .nothing where rereads: throw StaleSnapshot(status: "nothing to fill")
         case .nothing: throw FillProblem(text: "Nothing was filled: no visible matching fields here, or the page changed.")
@@ -889,7 +1112,7 @@ final class SafariPopoverModel {
             throw FillProblem(text: "This page’s ID box could mean more than one kind of number. Prizm filled nothing; type the \(target.kind.sensitiveName ?? "number") yourself.")
         case .fill(let assignments):
             let command = SafariFillCommand(document: snapshot.document, sequence: snapshot.sequence, assignments: assignments)
-            let reply = target.isFrame
+            let reply = target.toFrame
                 ? try await dependencies.channel.sendToDocument(SafariPageMessage.fill, command.payload, to: target.tab,
                                                                 expectedOrigin: target.topOrigin, timeout: dependencies.replyTimeout)
                 : try await dependencies.channel.send(SafariPageMessage.fill, command.payload, to: target.tab,
@@ -897,7 +1120,9 @@ final class SafariPopoverModel {
             try ensureLive(session)
             let result = SafariCommandResult(json: reply)
             switch result?.status {
-            case "ok": page = nil   // The page changed by our own writes.
+            case "ok":
+                page = nil   // The page changed by our own writes.
+                return SentFill(command: command, snapshot: snapshot)
             case "stale" where rereads, "gone" where rereads: throw StaleSnapshot(status: result?.status ?? "")
             case "changed" where result?.applied.isEmpty == false:
                 // The page reacted to a write by changing a later target: Prizm stopped there.
@@ -916,6 +1141,10 @@ final class SafariPopoverModel {
     @ObservationIgnored private var inlinePrivate = false
     @ObservationIgnored private var inlineListing = 0
     @ObservationIgnored private var inlineBusy = false
+    /// Rows of the last inline listing left out because they sign in through another account.
+    @ObservationIgnored private var inlineSignInRows = 0
+    /// The listing whose "Sign in with passkey" row the page may choose.
+    @ObservationIgnored private var inlinePasskeyListing: Int?
 
     /// Kinds the inline menu lists and fills: logins only. Cards and addresses go through the
     /// popover (the page's entry opens it), so a page that hides or overlays the inline menu
@@ -948,12 +1177,89 @@ final class SafariPopoverModel {
             return await inlineFill(ref: Int(exactly: ref) ?? -1, listing: Int(exactly: listing) ?? -1, tab: tab)
         case "generate":
             return await inlineGenerate(tab: tab)
+        case "passkey":
+            guard let listing = request["listing"]?.number else { return Self.inlineInvalid }
+            return await inlinePasskey(listing: Int(exactly: listing) ?? -1, tab: tab)
         default:
             return Self.inlineInvalid
         }
     }
 
     private static let inlineInvalid: [String: SafariJSON] = ["status": .string("invalid")]
+
+    /// ⌘\ in the page of `tab` (`SafariShortcut`): lists like the inline menu and fills the
+    /// row the popover would preselect through the inline menu's checked fill. "choose" when
+    /// that row is not clearly the one (or the page has no list: locked, HTTP, no match); the
+    /// caller then opens the popover, so the keystroke always leads somewhere.
+    func shortcut(tab: SafariTabID) async -> [String: SafariJSON] {
+        let listed = await inlineList(.login, tab: tab)
+        guard listed["status"]?.string == "ok", let listing = listed["listing"]?.number else { return ["status": .string("choose")] }
+        let candidates = inlineRows.map { SafariShortcut.Candidate(sibling: $0.sibling, marked: $0.badge != nil) }
+        guard case .fill(let ref) = SafariShortcut.decide(candidates, hiddenRows: inlineSignInRows) else { return ["status": .string("choose")] }
+        return await inlineFill(ref: ref, listing: Int(listing), tab: tab)
+    }
+
+    /// The app request for a row action (`SafariRowActions`): the row's own listing grant and
+    /// target, so the app checks it as for a fill. Nil for rows that cannot ask: not a login,
+    /// kept from an earlier popover (their grants are gone), or listed for another tab.
+    func rowActionRequest(_ row: Row, action: String, field: String) -> [String: SafariJSON]? {
+        guard row.kind == .login, !rowsAreProvisional, let target = targets[.login], target.tab == tab,
+              let current = rows.first(where: { $0.id == row.id }) else { return nil }
+        // The window's current context, so a switch after listing narrows copy and reveal too.
+        var extra: [String: SafariJSON] = ["itemID": .string(current.itemID), "requestID": .string(current.requestID),
+                                           "field": .string(field)]
+        extra.merge(Self.contextField(vaultContext)) { _, new in new }
+        return request(action, target, extra: extra)
+    }
+
+    /// Row icons the app already holds in memory (`SafariIconStore.loader`). One request per
+    /// row kind and per `SafariFillSession.maxIconItems` rows, each row named by its own
+    /// listing grant and target as a row action names it, so the app checks the grants and
+    /// the window's context. Rows that cannot ask (kept from an earlier popover, another tab)
+    /// get no icon; a failed request costs only its own rows' icons, which keep the fallback.
+    func icons(for itemIDs: [String]) async -> [String: SafariIconStore.Icons] {
+        guard !rowsAreProvisional, let tab else { return [:] }
+        let wanted = Set(itemIDs)
+        var seen: Set<String> = []
+        var byKind: [SafariFillKind: [Row]] = [:]
+        for row in rows where wanted.contains(row.itemID) {
+            // An identity listed for two kinds needs one icon only.
+            guard seen.insert(row.itemID).inserted else { continue }
+            byKind[row.kind, default: []].append(row)
+        }
+        var answer: [String: SafariIconStore.Icons] = [:]
+        for kind in SafariFillKind.allCases {
+            guard let listed = byKind[kind], let target = targets[kind], target.tab == tab else { continue }
+            for start in stride(from: 0, to: listed.count, by: SafariFillSession.maxIconItems) {
+                let chunk = listed[start..<min(start + SafariFillSession.maxIconItems, listed.count)]
+                var extra: [String: SafariJSON] = ["itemIDs": .array(chunk.map { .string($0.itemID) }),
+                                                   "requestIDs": .array(chunk.map { .string($0.requestID) })]
+                extra.merge(Self.contextField(vaultContext)) { _, new in new }
+                let message = request("icons", target, extra: extra)
+                do {
+                    let reply = try await dependencies.app.request(message)
+                    guard reply["status"]?.string == "ok", let icons = reply["icons"]?.object else {
+                        logger.info("Row icons not given: \(reply["status"]?.string ?? "no status", privacy: .public)")
+                        continue
+                    }
+                    for row in chunk {
+                        guard let entry = icons[row.itemID]?.object else { continue }
+                        answer[row.itemID] = SafariIconStore.Icons(custom: Self.iconBytes(entry["custom"]),
+                                                                   favicon: Self.iconBytes(entry["favicon"]))
+                    }
+                } catch {
+                    logger.error("Row icons not loaded: \(String(describing: type(of: error)), privacy: .public)")
+                }
+            }
+        }
+        return answer
+    }
+
+    /// One icon of the app's answer: base64 of at most 64 KB (the store checks the bytes again).
+    private static func iconBytes(_ value: SafariJSON?) -> Data? {
+        guard let text = value?.string, text.utf8.count <= 87_384 else { return nil }
+        return Data(base64Encoded: text)
+    }
 
     private static func inlineProblem(_ text: String) -> [String: SafariJSON] {
         ["status": .string("failed"), "text": .string(text)]
@@ -965,28 +1271,47 @@ final class SafariPopoverModel {
         guard let info = await dependencies.channel.info(of: tab), let origin = info.origin else { return Self.inlineProblem("Prizm cannot read this page.") }
         guard origin.hasPrefix("https:") else { return Self.inlineProblem(Self.inlineHTTP) }
         let target = Target(tab: tab, kind: kind, topOrigin: origin, frameOrigin: origin, confirmHTTP: false)
+        // In parallel with the list: whether the page offers its own passkey sign-in.
+        async let reading = passkeyReading(tab: tab, origin: origin)
         let reply: [String: SafariJSON]
         do {
-            reply = try await dependencies.app.request(request("summaries", target, privateWindow: info.isPrivate))
+            let resolved = await resolveContext(tab: tab, origin: origin)
+            reply = try await dependencies.app.request(request("summaries", target, extra: Self.contextField(resolved.resolution),
+                                                               privateWindow: info.isPrivate))
         } catch {
+            _ = await reading
             logger.error("Inline list failed: \(String(describing: type(of: error)), privacy: .public)")
             return ["status": .string("unavailable")]
         }
+        let offersPasskey = await reading
         switch reply["status"]?.string ?? "" {
         case "ok": break
         case "locked": return ["status": .string("locked")]
         case let status: return ["status": .string("unavailable"), "text": .string(Self.statusText(status))]
         }
         // "Sign in with" rows press a button on the page, which the popover explains first.
-        let rows = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: kind, first: true) }.filter { $0.signIn == nil }
+        let listed = (reply["items"]?.array ?? []).compactMap { Self.row($0, kind: kind, first: true) }
+        let rows = listed.filter { $0.signIn == nil }
+        inlineSignInRows = listed.count - rows.count
         inlineRows = Array(rows.prefix(Self.inlineItems))
         inlineTarget = target
         inlinePrivate = info.isPrivate
         inlineListing &+= 1
+        inlinePasskeyListing = nil
         let items: [SafariJSON] = inlineRows.enumerated().map { index, row in
-            .object(["ref": .number(Double(index)), "title": .string(row.title), "subtitle": .string(row.subtitle ?? "")])
+            var fields: [String: SafariJSON] = ["ref": .number(Double(index)), "title": .string(row.title), "subtitle": .string(row.subtitle ?? "")]
+            for (key, value) in dependencies.inlineRowFields(row) where ["icon", "monogram", "color"].contains(key) {
+                fields[key] = .string(value)
+            }
+            return .object(fields)
         }
-        return ["status": .string("ok"), "listing": .number(Double(inlineListing)), "items": .array(items)]
+        var answer: [String: SafariJSON] = ["status": .string("ok"), "listing": .number(Double(inlineListing)), "items": .array(items)]
+        if offersPasskey, let found = await inlinePasskeys(tab: tab, origin: origin, privateWindow: info.isPrivate) {
+            // The top row; choosing it sends {action: "passkey", listing}.
+            inlinePasskeyListing = inlineListing
+            answer["passkey"] = .object(["title": .string("Sign in with passkey"), "subtitle": .string(found.subtitle ?? "")])
+        }
+        return answer
     }
 
     private func inlineFill(ref: Int, listing: Int, tab: SafariTabID) async -> [String: SafariJSON] {
@@ -1001,6 +1326,9 @@ final class SafariPopoverModel {
             try await verify(target)
             var extra: [String: SafariJSON] = ["itemID": .string(row.itemID), "requestID": .string(row.requestID), "renew": .bool(true)]
             if target.kind.sensitiveName != nil { extra["confirmSensitive"] = .bool(true) }
+            // The tab window's context now, not the listing's: a later switch is honoured.
+            let resolved = await resolveContext(tab: tab, origin: target.topOrigin)
+            extra.merge(Self.contextField(resolved.resolution)) { _, new in new }
             let reply = try await dependencies.app.request(request("fill", target, extra: extra, privateWindow: inlinePrivate))
             switch reply["status"]?.string ?? "" {
             case "ok": break
@@ -1013,8 +1341,9 @@ final class SafariPopoverModel {
             for (key, value) in reply["fields"]?.object ?? [:] { if let text = value.string { values[key] = text } }
             // A fresh reading: the page changed at least by the focus that opened the menu.
             let top = try await topSnapshot(tab: target.tab, origin: target.topOrigin)
-            try await send(values, to: top, target: target, session: session)
+            let sent = try await send(values, to: top, target: target, session: session)
             if target.kind == .login && !inlinePrivate { dependencies.recordUse(row.itemID) }
+            await afterLoginFill(itemID: row.itemID, target: target, sent: sent)
             // The page shows "Verification code copied" for a moment; no code goes there.
             return ["status": .string("ok"), "codeCopied": .bool(reply["codeCopied"]?.bool == true)]
         } catch let problem as FillProblem {
@@ -1022,6 +1351,53 @@ final class SafariPopoverModel {
         } catch {
             logger.error("Inline fill failed: \(String(describing: type(of: error)), privacy: .public)")
             return Self.inlineProblem("Prizm could not fill this page. Use Prizm’s toolbar button.")
+        }
+    }
+
+    /// Whether the top page offers a passkey sign-in; a page that cannot be read offers none.
+    private func passkeyReading(tab: SafariTabID, origin: String) async -> Bool {
+        do {
+            return try await topSnapshot(tab: tab, origin: origin).passkey != nil
+        } catch {
+            logger.debug("Inline passkey reading failed: \(String(describing: type(of: error)), privacy: .public)")
+            return false
+        }
+    }
+
+    private func inlinePasskeys(tab: SafariTabID, origin: String, privateWindow: Bool) async -> SafariPasskeyLookup? {
+        do {
+            let reply = try await dependencies.app.request(SafariPasskeyLookup.request(origin: origin, tab: tab, privateWindow: privateWindow))
+            return SafariPasskeyLookup(reply: reply).flatMap { $0.count > 0 ? $0 : nil }
+        } catch {
+            // Only the row is left out; the list itself was answered.
+            logger.error("Inline passkey lookup failed: \(String(describing: type(of: error)), privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The inline menu's "Sign in with passkey": the listing that offered it, the same tab and
+    /// origin, a fresh reading, then `prizm.passkey`. No value goes to the page.
+    private func inlinePasskey(listing: Int, tab: SafariTabID) async -> [String: SafariJSON] {
+        guard !inlineBusy, listing == inlineListing, inlinePasskeyListing == listing, let target = inlineTarget, target.tab == tab else {
+            return Self.inlineProblem("This list is out of date. Open it again.")
+        }
+        inlineBusy = true
+        defer { inlineBusy = false }
+        // One start per listing, as one grant per row.
+        inlinePasskeyListing = nil
+        do {
+            try await verify(target)
+            let top = try await topSnapshot(tab: tab, origin: target.topOrigin)
+            guard try await SafariPasskeyPress.press(top, channel: dependencies.channel, tab: tab, origin: target.topOrigin,
+                                                     timeout: dependencies.replyTimeout) else {
+                return Self.inlineProblem("This page no longer offers a passkey sign-in.")
+            }
+            return ["status": .string("ok")]
+        } catch let problem as FillProblem {
+            return Self.inlineProblem(problem.text)
+        } catch {
+            logger.error("Inline passkey sign-in failed: \(String(describing: type(of: error)), privacy: .public)")
+            return Self.inlineProblem("Prizm could not start the passkey sign-in. Use the page’s own passkey button.")
         }
     }
 

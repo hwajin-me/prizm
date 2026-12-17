@@ -15,6 +15,15 @@ nonisolated enum QuickAccessPolicy {
     static func results(_ items: [VaultItem], unlocked: Bool) -> [VaultItem] {
         unlocked ? Array(items.prefix(limit)) : []
     }
+
+    /// Quick Access has no page, so the default vault context applies (Settings › Vault
+    /// Contexts): its items first, or only them. No contexts: the order is unchanged.
+    static func contextOrdered(_ items: [VaultItem], configuration: VaultContextConfiguration,
+                               accountID: String?) -> [VaultItem] {
+        guard !configuration.isEmpty else { return items }
+        let context = VaultContextResolver(configuration: configuration).context(forHost: nil)
+        return VaultContextRanking.ranking(items, context: context, accountID: accountID)
+    }
     /// What Return (and ⌘1–9) does for an item, as the hint says it: the primary action, or
     /// "Open in Prizm" when there is none or the item first asks for the master password
     /// (`perform` opens re-prompt items instead of copying their secrets).
@@ -106,8 +115,13 @@ struct MenuBarContent: View {
                     items = try await search.execute(query: query, in: scope)
                 }
                 guard !Task.isCancelled, visible, root.isVaultUnlocked else { return }
-                entries = QuickAccessPolicy.entries(query: query, recents: root.vaultBrowserVM.recentItems,
-                                                    results: QuickAccessPolicy.results(items, unlocked: true))
+                let contexts = VaultContextStore().configuration()
+                let account = root.accountSwitcher.activeID
+                let recents = QuickAccessPolicy.contextOrdered(root.vaultBrowserVM.recentItems,
+                                                               configuration: contexts, accountID: account)
+                let ordered = QuickAccessPolicy.contextOrdered(items, configuration: contexts, accountID: account)
+                entries = QuickAccessPolicy.entries(query: query, recents: recents,
+                                                    results: QuickAccessPolicy.results(ordered, unlocked: true))
                 highlighted = 0
                 error = nil
             } catch is CancellationError {} catch {

@@ -37,16 +37,20 @@ nonisolated struct SyncResponse: Decodable {
     /// Policies of the user's organizations (enabled and disabled). Defaults to `[]` when
     /// absent: older Vaultwarden versions omit the key.
     let policies: [RawPolicy]
+    /// The account's equivalent domains (`excludeDomains=false`). Nil when the server omits
+    /// them or sends something unreadable: base-domain matching then uses no equivalents.
+    let domains: RawDomains?
 
     init(profile: RawProfile, ciphers: [RawCipher], folders: [RawFolder] = [],
          organizations: [RawOrganization] = [], collections: [RawCollection] = [],
-         policies: [RawPolicy] = []) {
+         policies: [RawPolicy] = [], domains: RawDomains? = nil) {
         self.profile = profile
         self.ciphers = ciphers
         self.folders = folders
         self.organizations = organizations
         self.collections = collections
         self.policies = policies
+        self.domains = domains
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +74,9 @@ nonisolated struct SyncResponse: Decodable {
         policies = ((try? container.decode([LossyPolicy].self, forKey: FlexKeys("policies")))
                ?? (try? container.decode([LossyPolicy].self, forKey: FlexKeys("Policies")))
                ?? []).compactMap(\.policy)
+        // Lenient like the policies: unreadable domains must not fail the sync.
+        domains = (try? container.decode(RawDomains.self, forKey: FlexKeys("domains")))
+               ?? (try? container.decode(RawDomains.self, forKey: FlexKeys("Domains")))
     }
 
     /// Decodes one policy, or nil when it is malformed, so a bad entry is skipped.
@@ -87,6 +94,80 @@ nonisolated struct SyncResponse: Decodable {
         init(_ string: String) { stringValue = string }
         init?(stringValue: String) { self.stringValue = stringValue }
         init?(intValue: Int) { return nil }
+    }
+}
+
+// MARK: - RawDomains
+
+/// Wire-format `domains` of the sync response (Bitwarden `DomainsResponseModel`):
+///
+///     "domains": {
+///       "equivalentDomains": [["example.com", "example.net"]],
+///       "globalEquivalentDomains": [{ "type": 2, "domains": ["…"], "excluded": false }]
+///     }
+///
+/// `equivalentDomains` are the user's own groups; `globalEquivalentDomains` are the server's,
+/// with `excluded` set for the ones the user turned off. Both keys may be missing or null.
+/// Each group is decoded alone, so one malformed group never drops the others.
+nonisolated struct RawDomains: Decodable, Equatable {
+    let equivalentDomains: [[String]]
+    let globalEquivalentDomains: [RawGlobalEquivalentDomains]
+
+    init(equivalentDomains: [[String]] = [], globalEquivalentDomains: [RawGlobalEquivalentDomains] = []) {
+        self.equivalentDomains = equivalentDomains
+        self.globalEquivalentDomains = globalEquivalentDomains
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: DomainKeys.self)
+        func lossy<T: Decodable>(_ type: T.Type, _ camel: String, _ pascal: String) -> [T] {
+            let list = (try? container.decode([Lossy<T>].self, forKey: DomainKeys(camel)))
+                    ?? (try? container.decode([Lossy<T>].self, forKey: DomainKeys(pascal)))
+            return list?.compactMap(\.value) ?? []
+        }
+        equivalentDomains = lossy([String].self, "equivalentDomains", "EquivalentDomains")
+        globalEquivalentDomains = lossy(RawGlobalEquivalentDomains.self, "globalEquivalentDomains", "GlobalEquivalentDomains")
+    }
+
+    private struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+
+    fileprivate struct DomainKeys: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ string: String) { stringValue = string }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+}
+
+/// One server-defined group (Bitwarden `GlobalDomains`). `excluded` is the user's choice.
+nonisolated struct RawGlobalEquivalentDomains: Decodable, Equatable {
+    let type: Int?
+    let domains: [String]
+    let excluded: Bool
+
+    init(type: Int? = nil, domains: [String], excluded: Bool = false) {
+        self.type = type
+        self.domains = domains
+        self.excluded = excluded
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: RawDomains.DomainKeys.self)
+        func value<T: Decodable>(_ type: T.Type, _ camel: String, _ pascal: String) -> T? {
+            (try? container.decode(T.self, forKey: .init(camel))) ?? (try? container.decode(T.self, forKey: .init(pascal)))
+        }
+        guard let domains = value([String].self, "domains", "Domains") else {
+            throw DecodingError.keyNotFound(RawDomains.DomainKeys("domains"),
+                                           .init(codingPath: decoder.codingPath, debugDescription: "No domains"))
+        }
+        self.type = value(Int.self, "type", "Type")
+        self.domains = domains
+        // A missing flag reads as "on", as in the Bitwarden clients.
+        self.excluded = value(Bool.self, "excluded", "Excluded") ?? false
     }
 }
 

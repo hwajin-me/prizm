@@ -51,6 +51,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         // to the shared App Group; read them per request so a change applies at once.
         model.order = SharedPreferences.loginOrder()
         model.priorityFieldNames = SharedPreferences.fieldIntegrations().readNames(.priority)
+        // Work/personal priority: the system gives no window or profile, so site rules and the
+        // default context decide (`VaultContextResolver`). No contexts: nothing changes.
+        model.vaultContext = VaultContextStore().resolver()
+            .context(forHost: services.lazy.compactMap(VaultContextResolver.canonicalHost).first)
         // Before the picker is sized (`preferredContentSize` uses the scaled tokens).
         InterfaceAppearance.loadShared()
         model.lastUsed = LoginUsage.lastUsed()
@@ -297,6 +301,7 @@ final class CredentialPickerModel {
     var order: LoginOrder = .bestMatch
     var priorityFieldNames: [String] = [LoginMatchRanking.defaultPriorityFieldName]
     var lastUsed: [String: Date] = [:]
+    var vaultContext: VaultContext?
     var listScope = CredentialListScope.all
     func matchesPasskey(_ item: VaultItem) -> Bool { query.matchesPasskey(item) }
     var search = "" {
@@ -325,7 +330,8 @@ final class CredentialPickerModel {
         CredentialPickerQuery(services: services, requestedRecord: requestedRecord, passkeyRP: passkeyRP,
                               allowedPasskeys: allowedPasskeys, passwordsAllowed: passwordsAllowed,
                               oneTimeCodes: oneTimeCodes, order: order, priorityFieldNames: priorityFieldNames,
-                              lastUsed: lastUsed, search: search)
+                              lastUsed: lastUsed, search: search,
+                              vaultContext: vaultContext, accountID: vault.unlockedAccountID)
     }
 
     private func startRanking(_ items: [VaultItem]) -> RankingPass {

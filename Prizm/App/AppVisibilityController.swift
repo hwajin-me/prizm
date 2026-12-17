@@ -166,7 +166,9 @@ final class AppVisibilityController: NSObject, NSApplicationDelegate, Observable
         case .dark: NSAppearance(named: .darkAqua)
         }
         if app.appearance?.name != appearance?.name { app.appearance = appearance }
-        if lastLoginPreference != settings.launchAtLogin {
+        // A fixture run starts from empty preferences and would unregister the user's login
+        // item (same bundle identifier).
+        if lastLoginPreference != settings.launchAtLogin, !FixtureIsolation.isActive {
             let consented = AppDefaults.store.bool(forKey: "local.loginConsent")
             let action = AppVisibilityPolicy.loginItemAction(wanted: settings.launchAtLogin, consented: consented,
                                                              registered: SMAppService.mainApp.status == .enabled)

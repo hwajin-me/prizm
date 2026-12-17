@@ -102,9 +102,13 @@ final class AppLifetimeController: ObservableObject {
         NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
             .sink { [weak self] note in self?.windowWillClose(note.object as? NSWindow) }
             .store(in: &subscriptions)
+        startFieldIntegrations()
+        // A fixture run shares this Mac with the user's own Prizm: no system-wide shortcut, no
+        // update check or cleanup of downloaded updates, no App Group preferences for the
+        // installed extensions (see `FixtureIsolation`).
+        guard !container.isIsolated else { return }
         startQuickAccessShortcut()
         startUpdateChecks()
-        startFieldIntegrations()
         publishSharedPreferences()
     }
 

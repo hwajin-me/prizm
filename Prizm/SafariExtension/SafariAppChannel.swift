@@ -17,9 +17,14 @@ final class SafariAppChannel: SafariFrameChannel {
         let page: SFSafariPage
         let mode: Mode
         let expected: Int
+        /// Sent to a page the tab is leaving (`takeSubmissions(fromLeaving:)`): its own
+        /// navigation does not end it.
+        let leaving: Bool
         var replies: [[String: SafariJSON]] = []
         var continuation: CheckedContinuation<[[String: SafariJSON]], any Error>?
-        init(page: SFSafariPage, mode: Mode, expected: Int) { self.page = page; self.mode = mode; self.expected = expected }
+        init(page: SFSafariPage, mode: Mode, expected: Int, leaving: Bool = false) {
+            self.page = page; self.mode = mode; self.expected = expected; self.leaving = leaving
+        }
     }
 
     private var tabObjects: [(SafariTabID, SFSafariTab)] = []
@@ -217,7 +222,7 @@ final class SafariAppChannel: SafariFrameChannel {
     /// From `SafariExtensionHandler.page(_:willNavigateTo:)`: requests to that page end now.
     func willNavigate(_ page: SFSafariPage, to url: URL?) async {
         recent = recent.filter { !$0.value.page.isEqual(page) }
-        for (id, entry) in pending where entry.page.isEqual(page) {
+        for (id, entry) in pending where entry.page.isEqual(page) && !entry.leaving {
             pending[id] = nil
             SafariReplyGate.forget(id)
             if let continuation = entry.continuation {
@@ -227,6 +232,39 @@ final class SafariAppChannel: SafariFrameChannel {
         }
         let tab = await page.containingTab()
         emit(.willNavigate(id(for: tab), to: url))
+    }
+
+    /// The origin Safari last reported for `page`, while the channel still remembers it (call
+    /// before `willNavigate`, which forgets it).
+    func lastOrigin(of page: SFSafariPage) -> String? {
+        recent.values.first { $0.page.isEqual(page) }.flatMap { SafariPageInfo(url: $0.url, isPrivate: false, isActive: true).origin }
+    }
+
+    /// `prizm.takeSubmission` to every frame of `page`, the page a tab is leaving: the user's
+    /// submission is captured by the page script and would go with the page. No origin check
+    /// against Safari's report, which may already name the next page; each capture carries its
+    /// own frame's origin, which `SafariSubmissionPolicy` checks. Gathers replies for `window`;
+    /// a page that is already gone answers nothing.
+    func takeSubmissions(fromLeaving page: SFSafariPage, window: Duration) async -> [[String: SafariJSON]] {
+        let id = UUID().uuidString
+        let entry = Pending(page: page, mode: .collect, expected: SafariPageMessage.maxFrames + 1, leaving: true)
+        pending[id] = entry
+        SafariReplyGate.expect(id)
+        let userInfo: [String: Any] = [SafariPageMessage.idKey: id]
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                entry.continuation = continuation
+                page.dispatchMessageToScript(withName: SafariPageMessage.takeSubmission, userInfo: userInfo)
+                Task { [weak self] in
+                    try? await Task.sleep(for: window)
+                    self?.expire(id)
+                }
+            }
+        } catch {
+            // Only `.collect` entries end here, by `expire`, which returns; kept for safety.
+            logger.debug("Leaving page answered nothing: \(String(describing: type(of: error)), privacy: .public)")
+            return []
+        }
     }
 
     private func emit(_ event: SafariPageEvent) {

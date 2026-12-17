@@ -25,7 +25,7 @@ struct PrizmApp: App {
         _container = StateObject(wrappedValue: c)
         let root = RootViewModel(container: c)
         _rootVM = StateObject(wrappedValue: root)
-        SafariAppBridge.start(root: root, vault: c.vaultStore, saves: c.safariSaves,
+        SafariAppBridge.start(root: root, vault: c.vaultStore, saves: c.safariSaves, favicons: c.faviconLoader,
                               activeAccountID: { c.accountDirectory?.activeAccountID })
         _lifetime = StateObject(wrappedValue: AppLifetimeController(container: c, root: root))
         c.credentialExchange.onImportCompleted = { [weak browser = root.vaultBrowserVM] in
@@ -165,6 +165,7 @@ struct PrizmApp: App {
                          navigation: container.settingsNavigation,
                          itemHistory: container.itemHistory)
                 .environment(rootVM.accountSwitcher)
+                .environment(container.vaultContextsSettings)
                 .environment(\.usernameGeneration, container.usernameGeneration)
                 .preferredColorScheme(container.settingsSyncViewModel.colorScheme)
                 .prizmWindowChrome()

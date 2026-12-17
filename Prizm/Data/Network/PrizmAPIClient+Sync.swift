@@ -9,7 +9,8 @@ extension PrizmAPIClientImpl {
     func fetchSync() async throws -> SyncResponse {
         guard let base = baseURL else { throw APIError.baseURLNotSet }
         var components   = URLComponents(url: apiRoot(base).appendingPathComponent("sync"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "excludeDomains", value: "true")]
+        // Domains are included: base-domain matching needs the account's equivalent domains.
+        components.queryItems = [URLQueryItem(name: "excludeDomains", value: "false")]
         let url          = components.url!
 
         if DebugConfig.isEnabled {

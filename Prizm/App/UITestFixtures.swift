@@ -1,5 +1,8 @@
 #if DEBUG
 import Foundation
+import LocalAuthentication
+import ObjectiveC
+import os
 
 /// Seeds an in-memory vault for XCUITest, so UI journeys can run without a server or a login.
 ///
@@ -170,10 +173,147 @@ final class LockedFixtureAuth: AuthRepository {
     func unlockWithBiometrics() async throws -> Account { throw LockedFixtureError.unavailable }
 }
 
+/// The sign-in form of the locked fixture (Add Account, or after the last sample account is
+/// signed out). Every attempt is rejected after a short wait and nothing leaves the process.
+/// Fix: the form used the real sign-in, so macOS AutoFill could fill a real saved master
+/// password and send it to a real server from a Debug build.
+final class LockedFixtureLogin: LoginUseCase {
+    var latestSyncResult: SyncResult? { nil }
+    func execute(serverURL: String, email: String, masterPassword: Data) async throws -> LoginResult {
+        try await Task.sleep(for: .milliseconds(600))
+        throw LockedFixtureError.wrongPassword
+    }
+    func completeTOTP(code: String, rememberDevice: Bool) async throws -> Account { throw LockedFixtureError.unavailable }
+    func cancelTOTP() {}
+}
+
 /// Never reached (unlock always fails); throws rather than pretending to sync.
 final class LockedFixtureSync: SyncUseCase {
     func execute(progress: @Sendable @escaping (String) -> Void) async throws -> SyncResult {
         throw LockedFixtureError.unavailable
+    }
+}
+
+// MARK: - Fixture isolation
+
+/// What `AppContainer` wires in place of the user's stores while `FixtureIsolation.isActive`.
+/// Nothing here reads or writes the real keychain, `UserDefaults.standard`, the App Group,
+/// Application Support, the system AutoFill index, Apple Passwords or the network.
+nonisolated enum FixtureRunError: Error, LocalizedError {
+    case unavailable
+
+    var errorDescription: String? { "Not available in a fixture run: it would reach this Mac's real data." }
+}
+
+/// One folder per run under the temporary directory, for the offline vault, item history,
+/// transfer history, Apple Passwords links and attachment copies. A fresh name each launch,
+/// so a fixture never reads what an earlier one, or the user's app, left behind.
+nonisolated enum FixtureSandbox {
+    static func makeRoot() -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrizmFixture-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        } catch {
+            // The stores create their own subfolders and report their own failures.
+            Logger(subsystem: "com.prizm", category: "Fixture")
+                .error("Fixture folder not created: \(error.localizedDescription, privacy: .public)")
+        }
+        return root
+    }
+}
+
+/// A store location inside the fixture folder (offline vault, item history).
+nonisolated struct FixtureStoreLocation: EncryptedVaultCacheLocation {
+    let directory: URL
+}
+
+/// Fails every request as if the Mac were offline, before anything is sent.
+nonisolated final class RefusingURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        // No URL or host: fixture items carry sample sites, but the rule holds for every log.
+        Logger(subsystem: "com.prizm", category: "Fixture").info("Fixture run refused a network request")
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+    override func stopLoading() {}
+}
+
+/// No network in a fixture run. `install()` puts `RefusingURLProtocol` in front of
+/// `URLSession.shared` and of every default and ephemeral configuration made afterwards
+/// (icons, breach check, forwarders and update checks build their own sessions), and keeps
+/// `URLCache.shared` off disk. The container also hands `refusingSession` to the API client,
+/// so a fixture can never sign in, sync or send.
+nonisolated enum FixtureNetwork {
+    static func refusingConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RefusingURLProtocol.self]
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        return configuration
+    }
+
+    static let refusingSession = URLSession(configuration: refusingConfiguration())
+
+    /// Idempotent; call before any session is created.
+    static func install() { _ = installation }
+
+    private static let installation: Void = {
+        URLProtocol.registerClass(RefusingURLProtocol.self)
+        URLCache.shared = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
+        // `URLProtocol.registerClass` reaches only the shared session; other sessions consult
+        // their configuration's `protocolClasses`, so the two factory getters are wrapped.
+        for name in ["defaultSessionConfiguration", "ephemeralSessionConfiguration"] {
+            prependRefusingProtocol(to: NSSelectorFromString(name))
+        }
+    }()
+
+    private static func prependRefusingProtocol(to selector: Selector) {
+        guard let method = class_getClassMethod(URLSessionConfiguration.self, selector) else {
+            assertionFailure("URLSessionConfiguration has no \(selector); fixture network block incomplete")
+            Logger(subsystem: "com.prizm", category: "Fixture").fault("Fixture network block incomplete")
+            return
+        }
+        typealias Getter = @convention(c) (AnyObject, Selector) -> URLSessionConfiguration
+        let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+        let replacement: @convention(block) (AnyObject) -> URLSessionConfiguration = { receiver in
+            let configuration = original(receiver, selector)
+            configuration.protocolClasses = [RefusingURLProtocol.self] + (configuration.protocolClasses ?? [])
+            return configuration
+        }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
+    }
+}
+
+/// Touch ID storage for a fixture run: in memory, no prompt, gone at quit.
+final class FixtureBiometricKeychain: BiometricKeychainService {
+    private var items: [String: Data] = [:]
+
+    func writeBiometric(data: Data, key: String) throws { items[key] = data }
+    func readBiometric(key: String) async throws -> Data { try stored(key) }
+    func readBiometric(key: String, context: LAContext) async throws -> Data { try stored(key) }
+    func deleteBiometric(key: String) throws { items[key] = nil }
+
+    private func stored(_ key: String) throws -> Data {
+        guard let data = items[key] else { throw KeychainError.itemNotFound }
+        return data
+    }
+}
+
+/// The system AutoFill index belongs to the installed Prizm's extension; fixture items must
+/// not replace the user's real identities there.
+nonisolated struct FixtureCredentialIdentities: CredentialIdentityStore {
+    func replace(_ identities: [CredentialIdentityRecord]) async throws {}
+}
+
+/// Apple Passwords import, export and two-way sync would write fixture items into the user's
+/// real Passwords app, so they fail with a message instead.
+final class FixtureCredentialExchange: CredentialExchangeService {
+    func receive(token: UUID) async throws -> CredentialImportBatch { throw FixtureRunError.unavailable }
+    func send(items: [VaultItem], expectedGeneration: UInt64) async throws -> CredentialExportSummary {
+        throw FixtureRunError.unavailable
     }
 }
 

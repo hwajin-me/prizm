@@ -9,13 +9,14 @@ import os.log
 @MainActor
 final class SettingsNavigation: ObservableObject {
     enum Pane: String, CaseIterable, Identifiable {
-        case general, accounts, appearance, security, generator, customFields, sync, importExport, updates
+        case general, accounts, vaultContexts, appearance, security, generator, customFields, sync, importExport, updates
         var id: Self { self }
 
         var title: String {
             switch self {
             case .general: "General"
             case .accounts: "Accounts"
+            case .vaultContexts: "Vault Contexts"
             case .appearance: "Appearance"
             case .security: "Security"
             case .generator: "Generator"
@@ -30,6 +31,7 @@ final class SettingsNavigation: ObservableObject {
             switch self {
             case .general: "gearshape"
             case .accounts: "person.crop.circle"
+            case .vaultContexts: "rectangle.stack.badge.person.crop"
             case .appearance: "textformat.size"
             case .security: "lock"
             case .generator: "wand.and.stars"
@@ -143,6 +145,8 @@ private struct SettingsSplitView: View {
         switch navigation.pane {
         case .accounts:
             AccountsSettingsView()
+        case .vaultContexts:
+            VaultContextsSettingsPane()
         case .general:
             if let settingsSync {
                 GeneralSettingsTab(viewModel: settingsSync, quickAccessStatus: quickAccessStatus)
@@ -460,6 +464,8 @@ private struct GeneralSettingsTab: View {
 
     private func readLoginStatus() -> String {
         if AppContainer.isRunningTests { return "Login items are isolated during tests." }
+        // AppVisibilityController leaves the user's real login item alone in fixture runs.
+        if FixtureIsolation.isActive { return "Login items are not changed in fixture runs." }
         switch SMAppService.mainApp.status {
         case .enabled: return "Prizm opens in the background when you log in."
         case .requiresApproval: return "Allow Prizm in Login Items to open it at login."
@@ -509,11 +515,14 @@ private struct GeneralSettingsTab: View {
                     ForEach(LoginOrder.allCases) { Text($0.title).tag($0) }
                 }
                 SafariInlineMenuToggle()
+                SafariPasskeyAutoSignInToggle()
+                SafariAutoSubmitToggle()
             } header: {
                 Text("AutoFill")
             } footer: {
                 Text("Best match puts logins with a higher Login Priority first, then the closest matching subdomain, favorites and recently used logins. Applies in Safari, Passwords AutoFill and Quick Access.")
             }
+            SafariDisplaySettingsSection()
             if let quickAccessStatus {
                 QuickAccessShortcutSection(viewModel: viewModel, status: quickAccessStatus)
             }

@@ -278,8 +278,6 @@ enum ControlMetrics {
     static var sidebarColumnIdeal: CGFloat { InterfaceAppearance.points(210) }
     /// Sidebar symbols sit in one fixed column, so labels and counts line up across rows.
     static var sidebarSymbolWidth: CGFloat { InterfaceAppearance.points(18) }
-    /// The floating glass footer (account and sync) at the bottom of the sidebar.
-    static var sidebarFooterCornerRadius: CGFloat { InterfaceAppearance.points(14) }
     /// Countdown ring next to a one-time code in the codes list.
     static var countdownRing: CGFloat { InterfaceAppearance.points(28) }
     /// Countdown ring in the detail pane's code row: larger, so the seconds inside stay legible.
@@ -675,14 +673,19 @@ private extension CGFloat {
 struct InterfaceAppearanceModifier: ViewModifier {
     func body(content: Content) -> some View {
         let values = InterfaceAppearance.shared.values
-        content
-            .transformEnvironment(\.font) { font in
-                if values.size != .standard { font = Typography.fieldValue }
-            }
-            .transformEnvironment(\.controlSize) { size in
-                if let control = values.size.controlSize { size = control }
-            }
-            .tint(values.theme.palette?.color)
+        // At the default size the environment is left untouched. Writing the font or control
+        // size at a window root, even back to the value it had, reaches the toolbar too and
+        // overrides the size the toolbar gives its own items: icon-only Liquid Glass buttons
+        // then come out as tall ovals instead of circles (macOS 26).
+        // Control size is not set at all for the same reason; the size setting reaches
+        // controls through the scaled tokens and the font.
+        if values.size == .standard {
+            content.tint(values.theme.palette?.color)
+        } else {
+            content
+                .font(Typography.fieldValue)
+                .tint(values.theme.palette?.color)
+        }
     }
 }
 

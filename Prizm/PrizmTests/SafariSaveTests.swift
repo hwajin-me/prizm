@@ -99,10 +99,12 @@ final class SafariSaveTests: XCTestCase {
 
     private func coordinator(items: [VaultItem] = [], load: (@MainActor () async throws -> [VaultItem])? = nil, mode: VaultAccessMode = .online, generation: @escaping @MainActor () -> UInt64 = { 1 },
                              defaults: UserDefaults = AppDefaults.ephemeral(), lifetime: Duration = .seconds(60),
-                             fallback: Duration = .seconds(60), create: CreateFixture = CreateFixture()) -> SafariSaveCoordinator {
+                             fallback: Duration = .seconds(60), create: CreateFixture = CreateFixture(),
+                             shared: UserDefaults? = nil) -> SafariSaveCoordinator {
         SafariSaveCoordinator(.init(items: load ?? { items }, currentGeneration: { generation() }, accessMode: { mode },
                                     create: create, edit: EditFixture(), verifyPassword: { _ in },
-                                    defaults: defaults, activate: {}, pendingLifetime: lifetime, fallbackDelay: fallback))
+                                    defaults: defaults, activate: {}, pendingLifetime: lifetime, fallbackDelay: fallback,
+                                    shared: shared))
     }
 
     func testReadOnlyVaultRefusesAndKeepsNothing() async throws {
@@ -375,5 +377,80 @@ final class SafariSaveTests: XCTestCase {
         let model = sheet(candidates: [login("a", username: "ann", password: "old")])
         XCTAssertEqual(model.target, .update("a"))
         XCTAssertEqual(model.changes, [.password], "The old password goes to history through the edit")
+    }
+
+    // MARK: - Automatic prompts (a form the user submitted)
+
+    func testACapturedSubmissionPromptsOnceAndOffersNever() async throws {
+        let shared = AppDefaults.ephemeral()
+        let saves = coordinator(shared: shared)
+        let first = try await saves.receive(try request(["capture": true]), generation: 1)
+        XCTAssertEqual(first["status"] as? String, "ok")
+        let model = try XCTUnwrap(saves.presented)
+        XCTAssertTrue(model.offersNever)
+        let again = try await saves.receive(try request(["capture": true]), generation: 1)
+        XCTAssertEqual(again["status"] as? String, "duplicate", "The same submission prompts once")
+        XCTAssertEqual(saves.waitingCount, 0)
+        model.neverForThisSite()
+        XCTAssertNil(saves.presented)
+        XCTAssertTrue(SafariSaveNeverList.contains("example.test", in: shared))
+        let never = try await saves.receive(try request(["capture": true, "password": "other"]), generation: 1)
+        XCTAssertEqual(never["status"] as? String, "never")
+        XCTAssertNil(saves.presented)
+        // The user's own Save Login still works there, without the "never" option.
+        _ = try await saves.receive(try request(["password": "other"]), generation: 1)
+        XCTAssertEqual(saves.presented?.offersNever, false)
+    }
+
+    func testACapturedLoginThatIsAlreadySavedDoesNotPrompt() async throws {
+        let saves = coordinator(items: [login("a", username: "ann", password: "pw")], shared: AppDefaults.ephemeral())
+        let reply = try await saves.receive(try request(["capture": true]), generation: 1)
+        XCTAssertEqual(reply["status"] as? String, "unchanged")
+        XCTAssertNil(saves.presented)
+        // A changed password does: as an update.
+        let changed = try await saves.receive(try request(["capture": true, "password": "new"]), generation: 1)
+        XCTAssertEqual(changed["status"] as? String, "ok")
+        XCTAssertEqual(saves.presented?.target, .update("a"))
+    }
+
+    func testLockDropsWhatWasOfferedSoItMayPromptAgain() async throws {
+        let saves = coordinator(shared: AppDefaults.ephemeral())
+        _ = try await saves.receive(try request(["capture": true]), generation: 1)
+        saves.discardAll()
+        XCTAssertNil(saves.presented)
+        let again = try await saves.receive(try request(["capture": true]), generation: 1)
+        XCTAssertEqual(again["status"] as? String, "ok")
+    }
+
+    // MARK: - Waiting automatic prompts (red-team P2)
+
+    func testNeverForThisSiteSuppressesWaitingPromptsForThatSite() async throws {
+        let shared = AppDefaults.ephemeral()
+        let saves = coordinator(shared: shared)
+        _ = try await saves.receive(try request(["capture": true]), generation: 1)
+        _ = try await saves.receive(try request(["capture": true, "username": "bob", "password": "other"]), generation: 1)
+        XCTAssertEqual(saves.waitingCount, 1)
+        try XCTUnwrap(saves.presented).neverForThisSite()
+        XCTAssertNil(saves.presented, "The second prompt for that site never appears")
+        XCTAssertEqual(saves.waitingCount, 0)
+    }
+
+    func testTheUsersOwnSaveStillAppearsAfterNever() async throws {
+        let shared = AppDefaults.ephemeral()
+        let saves = coordinator(shared: shared)
+        _ = try await saves.receive(try request(["capture": true]), generation: 1)
+        _ = try await saves.receive(try request(["username": "bob", "password": "other"]), generation: 1)
+        try XCTUnwrap(saves.presented).neverForThisSite()
+        XCTAssertEqual(saves.presented?.username, "bob", "Save Login was the user's own choice")
+    }
+
+    func testANewerSubmissionOfTheSameLoginReplacesTheWaitingOne() async throws {
+        let saves = coordinator(shared: AppDefaults.ephemeral())
+        _ = try await saves.receive(try request(["username": "zed", "password": "manual"]), generation: 1)
+        _ = try await saves.receive(try request(["capture": true, "password": "first"]), generation: 1)
+        _ = try await saves.receive(try request(["capture": true, "password": "second"]), generation: 1)
+        XCTAssertEqual(saves.waitingCount, 1, "One prompt per login")
+        try XCTUnwrap(saves.presented).cancel()
+        XCTAssertEqual(saves.presented?.password, "second", "The latest submission")
     }
 }

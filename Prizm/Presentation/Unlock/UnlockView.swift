@@ -149,6 +149,7 @@ struct UnlockView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.down")
                         .imageScale(.small)
                         .foregroundStyle(.secondary)
@@ -157,6 +158,9 @@ struct UnlockView: View {
                 .font(Typography.screenBody)
                 .padding(.horizontal, Spacing.rowHorizontal)
                 .padding(.vertical, Spacing.small)
+                // Same column as the password pill below: the chip, its menu and the field
+                // share one width and centre, so nothing sticks out on either side.
+                .frame(width: Spacing.lockFieldWidth)
                 // A glass chip: it is a control (a menu), floating above the lock screen.
                 .glassSurface(Capsule(), interactive: true)
                 .contentShape(Capsule())
@@ -164,7 +168,6 @@ struct UnlockView: View {
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .fixedSize()
             .help("Switch accounts, add an account or sign out")
             .accessibilityLabel("Account: \(active?.accessibilityDescription ?? viewModel.email)")
             .accessibilityHint("Switch to another account, add an account or sign out.")

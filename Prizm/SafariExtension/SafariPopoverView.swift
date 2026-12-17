@@ -6,6 +6,9 @@ struct SafariPopoverView: View {
     @Bindable var model: SafariPopoverModel
     @State private var selection: String?
     @FocusState private var focus: Focus?
+    /// The row under the pointer (`safariRowGlass`).
+    @State private var hovered: String?
+    @Environment(\.safariDisplay) private var display
 
     private enum Focus: Hashable { case search, list }
 
@@ -27,7 +30,10 @@ struct SafariPopoverView: View {
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
         // Each opening starts loading: re-read Settings > Appearance from the app then.
-        .sharedInterfaceAppearance(reloadingOn: model.origin == nil)
+        // Settings > Appearance with the Safari display settings on top (`SafariPopoverDisplay`).
+        .safariPopoverAppearance(reloadingOn: model.origin == nil)
+        // Icons the app already holds for the listed items; nothing is fetched from here.
+        .task(id: model.visibleRows.map(\.itemID)) { await SafariIconStore.shared.load(itemIDs: model.visibleRows.map(\.itemID)) }
     }
 
     // MARK: - Header
@@ -43,8 +49,13 @@ struct SafariPopoverView: View {
                 if let origin = model.origin {
                     Text(origin).font(Typography.listSubtitle).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
+                if let hint = model.vaultContext.hint {
+                    Text(hint).font(Typography.utility).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        .accessibilityLabel("Vault context: " + hint)
+                }
             }
             Spacer()
+            if !model.contexts.isEmpty { contextSwitcher }
             if model.isPrivate {
                 Image(systemName: "hand.raised.fill")
                     .foregroundStyle(.secondary)
@@ -59,6 +70,36 @@ struct SafariPopoverView: View {
                 .help("Refresh")
                 .accessibilityLabel("Refresh")
         }
+    }
+
+    /// "Work ▾": this window's vault context. "Automatic" follows the site rules and default.
+    private var contextSwitcher: some View {
+        Menu {
+            Picker("Vault Context", selection: contextSelection) {
+                Text("Automatic (site rules)").tag(VaultContextChoice.automatic)
+                Divider()
+                ForEach(model.contexts) { context in
+                    Label(context.name, systemImage: context.symbol).tag(VaultContextChoice.context(id: context.id))
+                }
+                Divider()
+                Text("No Context").tag(VaultContextChoice.noContext)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(model.vaultContext.context?.name ?? "No Context").font(Typography.utility)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(model.window == nil || model.busy)
+        .help("Vault context for this window. Its logins come first; Automatic follows your site rules.")
+        .accessibilityLabel("Vault context")
+        .accessibilityValue(model.vaultContext.hint ?? "")
+    }
+
+    private var contextSelection: Binding<VaultContextChoice> {
+        Binding(get: { model.contextChoice }, set: { choice in
+            model.perform { await $0.chooseContext(choice) }
+        })
     }
 
     // MARK: - Content
@@ -126,9 +167,11 @@ struct SafariPopoverView: View {
                 .accessibilityAddTraits(.updatesFrequently)
             }
             if let prompt = model.prompt { promptPanel(prompt) }
+            if let passkey = model.passkeySignIn { passkeySignIn(passkey) }
             if model.suggestsNewPassword { newPassword }
-            if !model.passkeyRows.isEmpty { passkeys }
+            if model.passkeySignIn == nil, !model.passkeyRows.isEmpty { passkeys }
             if !model.rows.isEmpty { list }
+            if !model.frameChoices.isEmpty { frameChoices }
             if let notice = model.notice { message(notice.text, systemImage: notice.isError ? "exclamationmark.triangle" : "info.circle", isError: notice.isError) }
             if let hint = model.hint {
                 Text(hint).font(Typography.utility).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -212,6 +255,43 @@ struct SafariPopoverView: View {
         }
     }
 
+    /// Sign-in frames of other sites on this page, offered by name only: choosing one lists the
+    /// logins saved for that frame's own site.
+    private var frameChoices: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            ForEach(model.frameChoices, id: \.self) { origin in
+                Button {
+                    model.perform { await $0.chooseLoginFrame(origin) }
+                } label: {
+                    Label(SafariLoginFrames.choiceTitle(origin), systemImage: "rectangle.inset.filled.and.person.filled")
+                }
+                .modifier(FloatingActionStyle())
+                .disabled(model.busy)
+                .help("This page signs in inside a frame from \(origin). Prizm lists the logins saved for that site and fills only that frame.")
+            }
+        }
+    }
+
+    /// The top row when the page offers its own passkey sign-in and Prizm holds a passkey for
+    /// the site: starts that sign-in on the page; macOS then shows its passkey sheet.
+    private func passkeySignIn(_ passkey: SafariPasskeyLookup) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Button {
+                model.perform { await $0.signInWithPasskey() }
+            } label: {
+                Label("Sign in with passkey", systemImage: "person.badge.key")
+            }
+            .modifier(FloatingActionStyle(prominent: true))
+            .disabled(model.busy)
+            .help("Starts this page’s passkey sign-in. Choose the passkey in the macOS sheet; Prizm signs in without your password.")
+            .accessibilityHint(passkey.subtitle.map { "Passkey for \($0)" } ?? "Uses the passkey Prizm holds for this site")
+            if let subtitle = passkey.subtitle {
+                Text(subtitle).font(Typography.utility).foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     /// Passkeys come before passwords. macOS performs the sign-in, so this only says how.
     private var passkeys: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -270,7 +350,8 @@ struct SafariPopoverView: View {
     }
 
     private func listRow(_ row: SafariPopoverModel.Row, selected: Bool) -> some View {
-        rowView(row)
+        // Logins carry their reveal and copy actions (`SafariRowWithActions`).
+        SafariRowWithActions(row: row) { rowView(row) }
             .padding(.horizontal, Spacing.headerGap)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -279,7 +360,10 @@ struct SafariPopoverView: View {
                 activate(row)
             }
             .foregroundStyle(row.used ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
-            .glassRowHighlight(selected)
+            .safariRowGlass(selected: selected, hovered: hovered == row.id && !row.used)
+            .onHover { inside in
+                if inside { hovered = row.id } else if hovered == row.id { hovered = nil }
+            }
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { activate(row) }
     }
@@ -295,13 +379,11 @@ struct SafariPopoverView: View {
 
     private func rowView(_ row: SafariPopoverModel.Row) -> some View {
         HStack(alignment: .top, spacing: Spacing.itemRowGap) {
-            Image(systemName: Self.icon(row.kind))
-                .frame(width: Spacing.itemRowIconSize)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            // Settings > General > Safari: icon source and fallback, or no icon at all.
+            SafariRowIconView(row: row)
             VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
                 HStack(spacing: Spacing.small) {
-                    Text(row.title).font(Typography.listTitle).lineLimit(1)
+                    Text(row.title).font(Typography.listTitle).fontDesign(display.fontDesign.design).lineLimit(1)
                     if row.favorite {
                         Image(systemName: "star.fill").foregroundStyle(.yellow).font(Typography.listSubtitle)
                             .accessibilityLabel("Favorite")
@@ -324,7 +406,8 @@ struct SafariPopoverView: View {
                 }
             }
         }
-        .padding(.vertical, Spacing.compact)
+        // Without icons the rows are compact.
+        .padding(.vertical, display.showIcons ? Spacing.compact : Spacing.none)
         .accessibilityElement(children: .combine)
         .accessibilityHint(row.used ? "Already used. Choose Refresh for a new list." : "Fills this item into the page.")
     }

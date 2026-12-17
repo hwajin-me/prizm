@@ -82,19 +82,25 @@ nonisolated struct SystemSecItemClient: SecItemClient {
         }
         return try body()
     }
+    // Every real SecItem call passes through these four, so they are where a fixture run
+    // that was wired to the real keychain by mistake is stopped (see `FixtureIsolation`).
     func copyMatching(_ query: [CFString: Any]) -> (OSStatus, AnyObject?) {
+        FixtureIsolation.assertRealKeychainAllowed()
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result)
     }
     func add(_ attributes: [CFString: Any]) -> OSStatus {
-        SecItemAdd(attributes as CFDictionary, nil)
+        FixtureIsolation.assertRealKeychainAllowed()
+        return SecItemAdd(attributes as CFDictionary, nil)
     }
     func update(_ query: [CFString: Any], attributes: [CFString: Any]) -> OSStatus {
-        SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        FixtureIsolation.assertRealKeychainAllowed()
+        return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
     }
     func delete(_ query: [CFString: Any]) -> OSStatus {
-        SecItemDelete(query as CFDictionary)
+        FixtureIsolation.assertRealKeychainAllowed()
+        return SecItemDelete(query as CFDictionary)
     }
 }
 
@@ -853,7 +859,7 @@ nonisolated final class KeychainServiceImpl: KeychainService, @unchecked Sendabl
 
 // Read the launch snapshot on the concurrent executor using the same locked service.
 @concurrent
-func loadLaunchAccount(from keychain: KeychainServiceImpl) async -> Account? {
+func loadLaunchAccount(from keychain: any KeychainService & Sendable) async -> Account? {
     do {
         let userID = String(decoding: try keychain.read(key: KeychainKey.activeUserId), as: UTF8.self)
         let email = String(decoding: try keychain.read(key: KeychainKey.user(userID, "email")), as: UTF8.self)

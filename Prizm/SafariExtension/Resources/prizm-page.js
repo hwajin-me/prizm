@@ -1,7 +1,9 @@
 /* Prizm's only page script (Safari App Extension content script, every frame).
    It decides nothing and does nothing until the extension asks, with one exception: the
    inline menu (see "Inline menu"), which asks Prizm on its own when the user focuses a field
-   and adds Prizm's icon in a closed shadow root. It keeps no value and defines no global: it lives in
+   and adds Prizm's icon in a closed shadow root. Once a password box has the focus it also
+   notes a submitted login in memory (see "Submissions") until the extension takes it. It
+   defines no global: it lives in
    Safari's isolated script world, inside this closure. All analysis is Swift
    (SafariPageAnalysis); this file only reports facts and applies a plan to exactly the
    elements a snapshot named, after rechecking them. Contract: SafariPageSnapshot.swift. */
@@ -582,6 +584,7 @@
         let active = document.activeElement;
         while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
         const focused = elements.findIndex(entry => entry.el === active);
+        const passkey = passkeyAffordance(found, fields.length);
         return {
             document: documentToken(), sequence, scriptOrigin: location.origin, isTop,
             ancestorOrigins: Array.from(location.ancestorOrigins || []),
@@ -591,8 +594,67 @@
             formCount: forms.size, formHints: formHints(forms, found.buttons), looseHint: buttonTexts(found.buttons.filter(b => !b.el.form && b.fields > 0)), fields, controls, frames, focusedField: focused >= 0 && focused < fields.length ? focused : null,
             pageText: options.pageText ? pageText() : '',
             alerts: (options.controls ? found.alerts : []).filter(el => el.getClientRects().length).map(el => text(el.textContent)).filter(Boolean),
-            truncated
+            passkey, truncated
         };
+    }
+
+    /* Passkey sign-in on this page. `conditional`: a box whose autocomplete includes
+       "webauthn", where Safari offers passkeys itself once it has the focus. `button`: a
+       button or same-site link whose own words say "sign in with a passkey" (not "create",
+       "add", "manage" or "learn about" one). `ref` is the element's number in this snapshot,
+       for `prizm.passkey`. Conservative: short texts only, whole phrases only. */
+    const PASSKEY_WORDS = new RegExp([
+        String.raw`\b(?:sign|log)\s*(?:in|on)\s+(?:with|using)\s+(?:a\s+|your\s+)?passkeys?\b`,
+        String.raw`^(?:use|continue\s+with|try)\s+(?:a\s+|your\s+)?passkeys?(?:\s+instead)?$`,
+        String.raw`^passkeys?\s*(?:sign[\s-]*in|log[\s-]*in)$`,
+        '패스키로\\s*(?:로그인|계속|인증)', '패스키\\s*(?:사용|로그인)',
+        'パスキーで(?:サインイン|ログイン|続行)', 'パスキーを使用',
+        String.raw`mit\s+(?:einem\s+|ihrem\s+)?passkey\s+(?:anmelden|einloggen|fortfahren)`, String.raw`^passkey\s+verwenden$`,
+        String.raw`(?:se\s+connecter|connexion|continuer)\s+avec\s+(?:une\s+)?(?:cl[ée]\s+d['’]acc[eè]s|passkey)`,
+        String.raw`(?:iniciar\s+sesi[oó]n|acceder|continuar)\s+con\s+(?:una\s+)?(?:llave|clave)\s+de\s+acceso`
+    ].join('|'), 'i');
+    const PASSKEY_NOT = /\b(?:create|add|set\s*up|register|manage|remove|delete|learn|what|about|help)\b|만들기|추가|등록|관리|作成|追加|登録|管理|erstellen|hinzuf|cr[ée]er|ajouter|crear|a[nñ]adir/i;
+
+    function passkeyAffordance(found, fieldCount) {
+        for (let i = 0; i < fieldCount; i++) {
+            const entry = elements[i];
+            if (entry && entry.el.tagName === 'INPUT' && /(?:^|\s)webauthn(?:\s|$)/i.test(entry.el.getAttribute('autocomplete') || '')
+                && entry.el.getClientRects().length) return {kind: 'conditional', ref: i};
+        }
+        for (const el of found.controls) {
+            if (!passkeyControl(el)) continue;
+            let ref = elements.findIndex(entry => entry.el === el);
+            if (ref < 0) { ref = elements.length; elements.push({el, identity: identity(el, []), form: el.form || null}); }
+            return {kind: 'button', ref};
+        }
+        return null;
+    }
+
+    // A rendered button or same-site link whose words ask for a passkey sign-in.
+    function passkeyControl(el) {
+        if (el.disabled || !el.getClientRects().length) return false;
+        if (el.tagName === 'A') {
+            try { if (new URL(el.href, location.href).host !== location.host) return false; } catch (e) { return false; }
+        }
+        const words = [el.getAttribute('aria-label'), el.tagName === 'INPUT' ? el.value : el.textContent, el.getAttribute('title')]
+            .map(value => text(value, 80)).filter(Boolean);
+        return words.some(value => value.length <= 48 && PASSKEY_WORDS.test(value) && !PASSKEY_NOT.test(value));
+    }
+
+    /* The extension's request only (this listener hears nothing from the page): focus the
+       webauthn box, so Safari offers passkeys, or press the passkey button. The element is
+       checked again as it was reported. */
+    function passkeyAction(message) {
+        const entry = Number.isInteger(message.ref) ? elements[message.ref] : null;
+        const el = entry && entry.el;
+        if (!el || !el.isConnected || !el.getClientRects().length) return {status: 'gone'};
+        if (message.kind === 'conditional') {
+            if (el.tagName !== 'INPUT' || !/(?:^|\s)webauthn(?:\s|$)/i.test(el.getAttribute('autocomplete') || '')) return {status: 'gone'};
+            el.focus();
+            return {status: 'ok'};
+        }
+        if (message.kind === 'button' && passkeyControl(el)) { el.click(); return {status: 'ok'}; }
+        return {status: 'gone'};
     }
 
     /* Attributes sign-in widgets name their provider in. */
@@ -758,6 +820,9 @@
     }
 
     function fill(message) {
+        // A frame without an origin of its own (srcdoc, data:, sandboxed) matches no item:
+        // nothing is ever written there.
+        if (!isTop && location.origin === 'null') return {status: 'invalid'};
         const list = Array.isArray(message.assignments) ? message.assignments : [];
         // Nothing is written unless every target passes now.
         for (const a of list) if (!writable(a)) return {status: 'gone'};
@@ -766,6 +831,10 @@
         const ordered = list.filter(a => elements[a.element].el.type !== 'password')
             .concat(list.filter(a => elements[a.element].el.type === 'password'));
         const applied = [];
+        // One form, or none: what `prizm.submit` may press afterwards.
+        const forms = new Set(list.map(a => elements[a.element].el.form || null));
+        lastFill = {sequence, complete: false, form: forms.size === 1 ? Array.from(forms)[0] : null};
+        if (list.some(a => elements[a.element].el.type === 'password')) armSubmissions();
         for (const a of ordered) {
             // The first write follows the check above with no page code in between; every later
             // one follows events the page handled, so it is checked again.
@@ -774,6 +843,7 @@
             setValue(el, a.value);
             applied.push(a.element);
         }
+        lastFill.complete = list.length > 0;
         return {status: 'ok', applied};
     }
 
@@ -793,6 +863,125 @@
             values.push(String(el.value || ''));
         }
         return {status: 'ok', values};
+    }
+
+    /* Submissions: what the user sent from a sign-in, sign-up or change-password form, so
+       Prizm can offer to save or update the login. Kept in this closure only (never in page
+       storage), for SUBMIT.keep at most, and handed over once, to `prizm.takeSubmission`:
+       the script never sends it on its own. Every frame keeps its own, with its own origin.
+       Listening starts only when a password box gets the focus or Prizm fills one. */
+    // `credential`: the longest user name or password kept. Longer ones are never cut short
+    // (a shortened password saved over a working one would lock the user out): such a
+    // submission is not kept at all.
+    const SUBMIT = {keep: 30000, watch: 5000, every: 500, credential: 4096};
+    const SUBMIT_WORDS = /\b(?:log\s*in|sign\s*in|sign\s*on|continue|next|submit|save|change|update|create|register|join|sign\s*up)\b|로그인|가입|확인|다음|저장|변경|ログイン|サインイン|登録|次へ|保存|変更|anmelden|weiter|speichern|registrieren|connexion|continuer|enregistrer|s'inscrire|iniciar|entrar|continuar|guardar|registrarse/i;
+    let submission = null;      // {origin, trigger, confirmed, at, username, passwords: [{value, autocomplete}]}
+    let submissionTimer = 0;
+    let submitArmed = false;
+    let lastFill = null;        // {sequence, complete, form}: what `prizm.submit` may press.
+
+    function armSubmissions() {
+        if (submitArmed) return;
+        submitArmed = true;
+        document.addEventListener('submit', event => captureFrom(event.target, 'submit', true), true);
+        document.addEventListener('click', event => {
+            const control = event.composedPath().find(node => node.nodeType === 1 && submitLike(node));
+            if (control) captureFrom(control.form || control, 'click', false);
+        }, true);
+        document.addEventListener('keydown', event => {
+            const el = event.composedPath()[0];
+            if (event.key === 'Enter' && el && el.tagName === 'INPUT' && el.type === 'password') captureFrom(el.form || el, 'enter', false);
+        }, true);
+    }
+
+    // Armed by the first password focus in this frame; nothing else is listened to before.
+    document.addEventListener('focusin', event => {
+        const el = event.composedPath()[0];
+        if (el && el.tagName === 'INPUT' && el.type === 'password') armSubmissions();
+    }, true);
+
+    function submitLike(el) {
+        if (el.tagName === 'INPUT') return el.type === 'submit' || el.type === 'image';
+        // Single-page sign-ins often use type=button and send by script: their words count.
+        if (el.tagName === 'BUTTON') return el.type === 'submit' || SUBMIT_WORDS.test(text(el.textContent || el.getAttribute('aria-label'), 60));
+        if (el.getAttribute && el.getAttribute('role') === 'button') return SUBMIT_WORDS.test(text(el.textContent || el.getAttribute('aria-label'), 60));
+        return false;
+    }
+
+    // The boxes of one form (or, formless, of the root the element is in).
+    function boxesOf(scope) {
+        const root = scope.tagName === 'FORM' ? scope : (scope.form || scope.getRootNode());
+        return Array.from(root.querySelectorAll('input')).filter(el => !el.disabled && el.type !== 'hidden' && el.getClientRects().length);
+    }
+
+    /* Reads the user name and passwords right away: pages often clear them as they send.
+       `confirmed`: a submit event; a click or Enter is confirmed once the password box goes
+       away within SUBMIT.watch (a single-page sign-in), or by the navigation that follows. */
+    function captureFrom(scope, trigger, confirmed) {
+        if (!scope) return;
+        const boxes = boxesOf(scope);
+        const passwords = boxes.filter(el => el.type === 'password' && el.value);
+        if (!passwords.length) return;
+        const before = boxes.slice(0, boxes.indexOf(passwords[0])).filter(el => ['text', 'email', 'tel', ''].includes(el.type));
+        const named = boxes.find(el => /(?:^|\s)(?:username|email)(?:\s|$)/i.test(el.getAttribute('autocomplete') || '') && el.type !== 'password');
+        const user = named || before[before.length - 1] || null;
+        const username = user ? String(user.value || '').trim() : '';
+        const kept = passwords.slice(0, 3).map(el => String(el.value));
+        if (username.length > SUBMIT.credential || kept.some(value => value.length > SUBMIT.credential)) {
+            // Too long to keep whole: no capture (an earlier one from this page goes too).
+            submission = null;
+            return;
+        }
+        submission = {
+            origin: location.origin, trigger, confirmed, at: Date.now(), username,
+            passwords: kept.map((value, i) => ({value, autocomplete: text(passwords[i].getAttribute('autocomplete'), 64)}))
+        };
+        clearTimeout(submissionTimer);
+        submissionTimer = setTimeout(() => { submission = null; submissionTimer = 0; }, SUBMIT.keep);
+        if (!confirmed) watchGone(passwords[0], submission);
+    }
+
+    // Checks twice a second, five seconds long, whether the password box left the page.
+    function watchGone(box, captured) {
+        let waited = 0;
+        const check = () => {
+            if (submission !== captured) return;
+            if (!box.isConnected || !box.getClientRects().length) { captured.confirmed = true; captured.trigger = 'spa'; return; }
+            waited += SUBMIT.every;
+            if (waited < SUBMIT.watch) setTimeout(check, SUBMIT.every);
+        };
+        setTimeout(check, SUBMIT.every);
+    }
+
+    // Once: the extension's request (never the page's) takes it, and it is gone here.
+    function takeSubmission() {
+        const taken = submission && Date.now() - submission.at <= SUBMIT.keep ? submission : null;
+        submission = null;
+        clearTimeout(submissionTimer);
+        submissionTimer = 0;
+        if (!taken) return {status: 'none'};
+        const {origin, trigger, confirmed, username, passwords} = taken;
+        return {status: 'ok', submission: {origin, trigger, confirmed, age: Date.now() - taken.at, username, passwords}};
+    }
+
+    /* Auto-submit after a complete fill: the filled form's own submit control, pressed once.
+       Refused when the fill was partial or not this snapshot's, when the boxes were formless,
+       when another form on the page also asks for a password, or when no submit control is
+       visible. */
+    function submitFilled(message) {
+        if (!lastFill || lastFill.sequence !== message.sequence) return {status: 'refused', reason: 'noFill'};
+        if (!lastFill.complete) return {status: 'refused', reason: 'partial'};
+        const form = lastFill.form;
+        if (!form || !form.isConnected) return {status: 'refused', reason: 'noForm'};
+        const asking = Array.from(document.querySelectorAll('form')).filter(other =>
+            Array.from(other.querySelectorAll('input[type=password]')).some(el => el.getClientRects().length));
+        if (asking.length > 1 || (asking.length === 1 && asking[0] !== form)) return {status: 'refused', reason: 'multiForm'};
+        const control = Array.from(form.querySelectorAll('button,input[type=submit],input[type=image]'))
+            .find(el => !el.disabled && el.getClientRects().length && (el.tagName === 'INPUT' || el.type === 'submit'));
+        if (!control) return {status: 'refused', reason: 'noSubmit'};
+        lastFill = null;
+        control.click();
+        return {status: 'ok'};
     }
 
     /* Inline menu: Prizm's icon inside a focused sign-in, card or address field, and the
@@ -853,27 +1042,68 @@
         return null;
     }
 
+    /* The look of a macOS menu: a translucent material (blur and saturation, a hairline edge)
+       in the scheme the user chose in Prizm, or the system's; solid where the system asks for
+       less transparency or more contrast. Everything lives in the closed shadow root, behind
+       a host whose inline style is `all: initial !important`, so the page cannot restyle it. */
     const STYLE = `
         :host { all: initial; }
+        .icon, .menu { --text: #1d1d1f; --sub: rgba(60, 60, 67, .7); --material: rgba(246, 246, 248, .74); --solid: #f6f6f8;
+                       --edge: rgba(0, 0, 0, .14); --tint: #6b4fd8; --tint-soft: rgba(107, 79, 216, .14); color-scheme: light; }
+        .theme-dark { --text: #f5f5f7; --sub: rgba(235, 235, 245, .66); --material: rgba(38, 38, 42, .74); --solid: #26262a;
+                      --edge: rgba(255, 255, 255, .16); --tint: #a78bfa; --tint-soft: rgba(167, 139, 250, .2); color-scheme: dark; }
+        @media (prefers-color-scheme: dark) {
+            .theme-system { --text: #f5f5f7; --sub: rgba(235, 235, 245, .66); --material: rgba(38, 38, 42, .74); --solid: #26262a;
+                            --edge: rgba(255, 255, 255, .16); --tint: #a78bfa; --tint-soft: rgba(167, 139, 250, .2); color-scheme: dark; }
+        }
         .icon { position: fixed; display: none; box-sizing: border-box; padding: 2px; margin: 0; border: 0; border-radius: 4px;
-                background: transparent; cursor: pointer; color: #6b4fd8; }
-        .icon:hover, .icon:focus-visible { background: rgba(107, 79, 216, .14); outline: none; }
+                background: transparent; cursor: pointer; color: var(--tint); }
+        .icon:hover, .icon:focus-visible { background: var(--tint-soft); outline: none; }
         .icon svg { display: block; width: 100%; height: 100%; }
         .menu { position: fixed; display: none; box-sizing: border-box; min-width: 220px; max-width: 340px; max-height: 320px; overflow-y: auto;
-                padding: 4px; color-scheme: light dark; background: Canvas; color: CanvasText; border: 1px solid rgba(128, 128, 128, .35);
-                border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, .2); font: 13px/1.3 -apple-system, system-ui, sans-serif; }
-        .row { display: block; box-sizing: border-box; width: 100%; margin: 0; padding: 6px 8px; border: 0; border-radius: 5px;
-               background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+                padding: 5px; color: var(--text); background: var(--material);
+                -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+                border: .5px solid var(--edge); border-radius: 10px; box-shadow: 0 10px 32px rgba(0, 0, 0, .22), 0 0 0 .5px rgba(0, 0, 0, .06);
+                font: 13px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif; }
+        .size-small { font-size: 12px; } .size-large { font-size: 15px; } .size-extraLarge { font-size: 17px; }
+        @media (prefers-reduced-transparency: reduce) {
+            .menu { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+        }
+        @media (prefers-contrast: more) {
+            .menu { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; border: 1px solid var(--text); }
+            .sub, .note { opacity: 1; }
+        }
+        .row { display: block; box-sizing: border-box; width: 100%; margin: 0; padding: .45em .6em; border: 0; border-radius: 6px;
+               background: transparent; color: inherit; font: inherit; text-align: left; cursor: default; }
         .row[aria-selected="true"] { background: Highlight; color: HighlightText; }
         .row:focus, .menu:focus { outline: none; }
         .title, .sub { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+        .row.with-icon { display: grid; grid-template-columns: 1.75em 1fr; column-gap: .55em; align-items: center; }
+        .row.with-icon .sub { grid-column: 2; }
+        .glyph, .tile { grid-row: span 2; }
+        .glyph { width: 1.25em; height: 1.25em; justify-self: center; }
+        .glyph svg, .tile svg { display: block; width: 100%; height: 100%; }
+        .tile { box-sizing: border-box; width: 1.75em; height: 1.75em; border-radius: .42em; overflow: hidden; display: grid; place-items: center;
+                font-weight: 600; font-size: .9em; color: #fff; background: var(--tint); }
+        .tile.type { background: var(--tint-soft); color: var(--tint); padding: .3em; }
+        .tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
         .title { font-weight: 600; }
-        .sub { opacity: .75; font-size: 12px; }
-        .note { padding: 6px 8px; opacity: .75; }`;
+        .sub { opacity: .75; font-size: .9em; color: var(--sub); }
+        .row[aria-selected="true"] .sub { color: inherit; }
+        .note { padding: .45em .6em; opacity: .75; }`;
+    // A key, for the passkey row.
+    const PASSKEY_GLYPH = '<svg viewBox="0 0 16 16"><circle cx="5" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/>'
+        + '<path d="M8 8h7M12 8v3M14 8v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    // The kind of item, for "type" icons: a login.
+    const LOGIN_GLYPH = '<svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+        + '<path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
     const ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5 14.5 13.5h-13z" opacity=".35"/>'
         + '<path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 1.5 14.5 13.5h-13zM8 1.5v12"/></svg>';
 
     let inlineState = 'unknown';   // 'unknown' | 'asking' | 'on' | 'off': the user's setting, asked once.
+    // How the icon and list look, from Prizm's settings in the `state` answer.
+    const THEME_DEFAULT = {colorScheme: 'system', textSize: 'default', showIcons: true, iconSource: 'favicon'};
+    let inlineTheme = THEME_DEFAULT;
     let inlineAskedAt = 0;
     let inlineHost = null;         // The closed shadow host, in the top layer while shown.
     let inlineUI = null;           // {root, icon, menu}
@@ -899,9 +1129,11 @@
         + ' visibility: visible !important; z-index: 2147483647 !important; background: transparent !important;';
 
     /* A user's own action. Prizm's test harness, alone, defines `__prizmInlineTest` in this
-       isolated world to stand in for clicks and keys; the page's world cannot define it here.
-       Every other check of `inlineSafe` applies to the harness too. */
-    const userAction = event => event.isTrusted || typeof globalThis.__prizmInlineTest === 'object';
+       isolated world; with `trusted: true` it stands in for real clicks and keys (and with
+       false, tests their refusal). The page's world cannot define it here. Every other check
+       of `inlineSafe` applies to the harness too. */
+    const userAction = event => event.isTrusted
+        || (typeof globalThis.__prizmInlineTest === 'object' && globalThis.__prizmInlineTest.trusted === true);
 
     function inlineAsk(body, then) {
         const bytes = new Uint8Array(8);
@@ -916,6 +1148,61 @@
         if (!then) return;
         inlineAsked.delete(message.id);
         then(message);
+    }
+
+    // Only known values count; anything else (or nothing) is the default.
+    function readTheme(answer) {
+        const pick = (value, allowed, fallback) => allowed.includes(value) ? value : fallback;
+        return {
+            colorScheme: pick(answer.colorScheme, ['system', 'light', 'dark'], THEME_DEFAULT.colorScheme),
+            textSize: pick(answer.textSize, ['small', 'default', 'large', 'extraLarge'], THEME_DEFAULT.textSize),
+            showIcons: typeof answer.showIcons === 'boolean' ? answer.showIcons : THEME_DEFAULT.showIcons,
+            iconSource: pick(answer.iconSource, ['favicon', 'type', 'monogram'], THEME_DEFAULT.iconSource)
+        };
+    }
+
+    function inlineApplyTheme() {
+        if (!inlineUI) return;
+        inlineUI.icon.className = 'icon theme-' + inlineTheme.colorScheme;
+        inlineUI.menu.className = 'menu theme-' + inlineTheme.colorScheme + ' size-' + inlineTheme.textSize;
+    }
+
+    /* An item's tile. Icons are only ever what the extension sent: a small inline raster
+       image (a data: URL, so nothing is fetched by or for the page), else a monogram drawn
+       here. "type" shows what kind of item it is. */
+    const DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
+    function inlineTile(item, label) {
+        const tile = document.createElement('span');
+        tile.className = 'tile';
+        tile.setAttribute('aria-hidden', 'true');
+        if (inlineTheme.iconSource === 'type') {
+            tile.classList.add('type');
+            tile.innerHTML = LOGIN_GLYPH;   // A constant of this file.
+            return tile;
+        }
+        const image = inlineTheme.iconSource === 'favicon' && typeof item.icon === 'string' && item.icon.length <= 16384
+            && DATA_IMAGE.test(item.icon) ? item.icon : null;
+        if (image) {
+            const img = document.createElement('img');
+            img.alt = '';
+            // A page whose policy blocks data: images gets the monogram instead.
+            img.addEventListener('error', () => inlineMonogram(tile, item, label));
+            img.src = image;
+            tile.append(img);
+        } else {
+            inlineMonogram(tile, item, label);
+        }
+        return tile;
+    }
+
+    function inlineMonogram(tile, item, label) {
+        const given = typeof item.monogram === 'string' ? item.monogram.trim() : '';
+        const letter = (Array.from(given || String(label || '').trim())[0] || '?').toUpperCase();
+        let hue = 0;
+        for (const ch of String(label || letter)) hue = (hue * 31 + ch.codePointAt(0)) % 360;
+        tile.replaceChildren();
+        tile.textContent = letter;
+        tile.style.background = typeof item.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(item.color) ? item.color : 'hsl(' + hue + ' 42% 46%)';
     }
 
     function inlineBuild() {
@@ -953,6 +1240,7 @@
         });
         menu.addEventListener('keydown', inlineMenuKey);
         inlineUI = {root, icon, menu};
+        inlineApplyTheme();
         if (typeof globalThis.__prizmInlineTest === 'object') globalThis.__prizmInlineTest.root = root;
     }
 
@@ -960,6 +1248,7 @@
         if (!inlineHost) inlineBuild();
         if (!inlineHost.isConnected) document.documentElement.appendChild(inlineHost);
         inlineHost.setAttribute('style', HOST_STYLE);
+        inlineApplyTheme();
         inlineToTop();
         inlineWatch();
         window.addEventListener('scroll', inlineSchedule, {capture: true, passive: true});
@@ -1051,11 +1340,25 @@
         }
     }
 
-    function inlineRow(label, sub, act) {
+    /* `glyph`: a constant of this file (markup), shown before the row's text. `item`: the
+       item the row fills, for its icon when the user shows icons. */
+    function inlineRow(label, sub, act, glyph, item) {
         const row = document.createElement('div');
         row.className = 'row';
         row.setAttribute('role', 'option');
         row.tabIndex = -1;
+        if (glyph) {
+            const mark = document.createElement('span');
+            mark.className = 'glyph';
+            mark.setAttribute('aria-hidden', 'true');
+            mark.innerHTML = glyph;
+            row.append(mark);
+            row.classList.add('with-icon');
+            if (act.action === 'passkey') row.setAttribute('aria-description', 'Passkey');
+        } else if (item && inlineTheme.showIcons) {
+            row.append(inlineTile(item, label));
+            row.classList.add('with-icon');
+        }
         const title = document.createElement('span');
         title.className = 'title';
         // Text only, never markup: names come from the vault, but are still just text here.
@@ -1120,10 +1423,13 @@
             if (answer.status === 'locked') {
                 inlineRow('Unlock Prizm', 'Opens Prizm to unlock your vault', {action: 'unlock'});
             } else {
+                // A passkey Prizm holds for this page, when the page offers passkey sign-in: first.
+                const passkey = answer.status === 'ok' && answer.passkey && typeof answer.passkey === 'object' ? answer.passkey : null;
+                if (passkey) inlineRow(passkey.title, passkey.subtitle, {action: 'passkey'}, PASSKEY_GLYPH);
                 if (facts.fresh && answer.status === 'ok') inlineRow('Suggest strong password', 'Prizm fills it here and offers to save it', {action: 'generate'});
                 const items = answer.status === 'ok' && Array.isArray(answer.items) ? answer.items.slice(0, INLINE.items) : [];
                 // Only a name and a user name per item are read from the answer, whatever else it holds.
-                for (const item of items) if (item && typeof item.ref === 'number') inlineRow(item.title, item.subtitle, {action: 'fill', ref: item.ref});
+                for (const item of items) if (item && typeof item.ref === 'number') inlineRow(item.title, item.subtitle, {action: 'fill', ref: item.ref}, null, item);
                 if (!inlineChoices.length) {
                     inlineNote(answer.status === 'ok' ? 'No saved items for this website'
                                : typeof answer.text === 'string' ? answer.text : 'Prizm is not available right now');
@@ -1175,7 +1481,11 @@
         if (!userAction(event)) return 'untrusted';
         if (inlineDistrust) { inlineDistrust = false; return 'distrust'; }
         if (!inlineHost || !inlineHost.isConnected || !inlineUI || inlineUI.menu.style.display !== 'block') return 'closed';
-        if (document.visibilityState !== 'visible') return 'hidden';
+        // Prizm's test harness alone may stand in for the page being visible (`visible: true`
+        // in its isolated world): a test window behind other apps' windows counts as hidden.
+        // The page's world cannot set it; every other check still applies.
+        const test = globalThis.__prizmInlineTest;
+        if (!(typeof test === 'object' && test.visible === true) && document.visibilityState !== 'visible') return 'hidden';
         if (performance.now() - inlineStableSince < INLINE_SETTLE) return 'unsettled';
         if (keyboard && inlineUI.root.activeElement === null) return 'unfocused';
         for (let el = inlineHost; el; el = el.parentElement) {
@@ -1199,9 +1509,10 @@
         const act = choice.act;
         if (act.action === 'unlock' || act.action === 'popover') { inlineAsk({action: act.action}, () => {}); inlineClose(); return; }
         const field = inlineField;
-        const request = act.action === 'fill' ? {action: 'fill', ref: act.ref, listing: inlineListing} : {action: 'generate'};
+        const request = act.action === 'fill' ? {action: 'fill', ref: act.ref, listing: inlineListing}
+            : act.action === 'passkey' ? {action: 'passkey', listing: inlineListing} : {action: 'generate'};
         inlineReset();
-        inlineNote(act.action === 'fill' ? 'Filling…' : 'Making a password…');
+        inlineNote({fill: 'Filling…', passkey: 'Signing in with a passkey…'}[act.action] || 'Making a password…');
         inlineAsk(request, answer => {
             if (field !== inlineField || !inlineUI) return;
             if (answer.status === 'ok' && answer.codeCopied === true) {
@@ -1267,6 +1578,7 @@
             inlineAskedAt = Date.now();
             inlineAsk({action: 'state'}, answer => {
                 inlineState = answer.enabled === true ? 'on' : 'off';
+                inlineTheme = readTheme(answer);
                 // Still in the field that asked: it gets its icon now.
                 if (inlineState === 'on' && focusedNow() === el) { inlineField = el; inlineFacts = facts; inlineShow(); }
             });
@@ -1309,6 +1621,20 @@
 
     if (isTop) document.addEventListener('focusin', inlineFocus, true);
 
+    /* ⌘\ (as in 1Password): fill the best login for this page, or open Prizm's popover; the
+       extension decides. A real key press only (`userAction`). One keydown listener, top
+       frame only, added at load because the shortcut works without a focused field; its
+       cost is a few comparisons per key. */
+    function shortcutKey(event) {
+        if (event.key !== '\\' && event.code !== 'Backslash') return;
+        if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return;
+        if (!userAction(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        inlineAsk({action: 'shortcut'}, () => {});
+    }
+    if (isTop) document.addEventListener('keydown', shortcutKey, true);
+
     safari.self.addEventListener('message', event => {
         const message = event.message || {};
         const id = typeof message.id === 'string' && message.id.length <= 64 ? message.id : null;
@@ -1321,14 +1647,21 @@
                 return;
             }
             if (event.name === 'prizm.ping') { if (isTop) answer({status: 'ok'}); return; }
-            if (!['prizm.fill', 'prizm.press', 'prizm.readLogin'].includes(event.name)) return;
+            // Asked on navigation and page hide; a frame without one stays silent.
+            if (event.name === 'prizm.takeSubmission') {
+                if (submission || isTop) answer(takeSubmission());
+                return;
+            }
+            if (!['prizm.fill', 'prizm.press', 'prizm.readLogin', 'prizm.passkey', 'prizm.submit'].includes(event.name)) return;
             // Commands name a document; every other frame stays silent.
             if (!token || message.document !== token) return;
             if (message.sequence !== sequence) { answer({status: 'stale'}); return; }
             if (event.name === 'prizm.fill') { answer(fill(message)); return; }
+            // The filled form's own frame presses its submit control.
+            if (event.name === 'prizm.submit') { answer(submitFilled(message)); return; }
             // Pressing and reading are top-frame only.
             if (!isTop) { answer({status: 'invalid'}); return; }
-            answer(event.name === 'prizm.press' ? press(message) : readLogin(message));
+            answer(event.name === 'prizm.press' ? press(message) : event.name === 'prizm.passkey' ? passkeyAction(message) : readLogin(message));
         } catch (e) {
             answer({status: 'invalid'});
         }

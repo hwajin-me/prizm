@@ -3,8 +3,8 @@ import SwiftUI
 /// The signed-in account at the bottom of the sidebar. Clicking it opens the account menu:
 /// the accounts (a check marks the active one), Add Account, Lock, Sign Out and Settings.
 ///
-/// Shown inside the sidebar's floating glass footer, so it draws no surface of its own; only
-/// the pointer-hover highlight, in a system fill that sits on glass without an opaque patch.
+/// A plain sidebar row, not a field: no surface of its own, only the pointer-hover highlight
+/// in a system fill, as the account row at the bottom of other macOS sidebars.
 struct AccountFooterView: View {
     @Environment(AccountSwitcherModel.self) private var model: AccountSwitcherModel?
     @State private var confirmingSignOut: AccountSummary?
@@ -41,7 +41,7 @@ struct AccountFooterView: View {
                     AccountRow(account: account)
                     Image(systemName: "chevron.up.chevron.down")
                         .imageScale(.small)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
                 .padding(.vertical, Spacing.compact)

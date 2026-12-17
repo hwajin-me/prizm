@@ -90,6 +90,8 @@ final class OfflineCredentialVault: CredentialVault {
     private func decrypt(_ response: SyncResponse, accountID id: String, keys: CryptoKeys, nonce: UUID, revocation: Data,
                          scope: CredentialListScope) async throws -> [VaultItem] {
         do {
+            // The listing below matches URIs, so this account's equivalent domains go first.
+            URIMatchConfiguration.apply(EquivalentDomainsMapper.map(response.domains))
             let queue = await cache.pendingPasskeyQueue()
             let pending = try await queue.records().filter { $0.accountID == id }
             let result = try await worker.list(response, keys: keys, crypto: crypto, pending: pending, scope: scope)
@@ -161,6 +163,7 @@ final class OfflineCredentialVault: CredentialVault {
         attempt = UUID()
         session = nil
         hasPartialVault = false
+        URIMatchConfiguration.reset()
         await worker.clear()
         await crypto.lockVault()
     }
