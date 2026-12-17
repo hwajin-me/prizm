@@ -163,7 +163,20 @@ nonisolated extension VaultItem {
 }
 
 /// Data-owned immutable state. The domain deliberately exposes no wire fields or key material.
-nonisolated protocol CipherPreservedState: AnyObject, Sendable {}
+nonisolated protocol CipherPreservedState: AnyObject, Sendable {
+    /// Some displayed fields failed to decrypt and read as empty in the domain item.
+    var hasUnreadableFields: Bool { get }
+}
+
+nonisolated extension CipherPreservedState {
+    var hasUnreadableFields: Bool { false }
+}
+
+nonisolated extension VaultItem {
+    /// An empty field of this item may be a value that did not decrypt, so the item must not
+    /// be copied as if it were complete.
+    var hasUnreadableFields: Bool { content.updateContext?.state.hasUnreadableFields ?? false }
+}
 
 /// An opaque lifetime-bound handle, rather than a global cache or decrypted private key.
 nonisolated struct CipherUpdateContext: Hashable, Sendable {

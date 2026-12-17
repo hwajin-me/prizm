@@ -40,6 +40,7 @@ final class VaultBrowserViewModel: ObservableObject {
     }
 
     func cancelSync() {
+        clearSyncDiagnostics()
         isReadOnly = true
         accessMode = .refreshing
         syncGeneration += 1
@@ -377,7 +378,9 @@ final class VaultBrowserViewModel: ObservableObject {
 
     /// Collection permissions for one item (detail pane, menus, shortcuts).
     func permissions(for item: VaultItem) -> ItemPermissions {
-        item.organizationId == nil ? .full : ItemPermissions(item: item, collections: collectionIndex)
+        var result = item.organizationId == nil ? ItemPermissions.full : ItemPermissions(item: item, collections: collectionIndex)
+        if decryptionFailures.contains(where: { $0.cipherID == item.id && SyncIssueDiagnostics.blocksEditing($0) }) { result.edit = false }
+        return result
     }
     /// Text and file Sends; owns loading, create, edit and delete.
     let sendList: SendListViewModel
@@ -461,6 +464,10 @@ final class VaultBrowserViewModel: ObservableObject {
     /// Opens the create sheet with a copy of `item` (new ID, no passkeys or attachments).
     func duplicate(_ item: VaultItem) {
         guard allowMutation(), !item.isDeleted else { return }
+        guard !item.hasUnreadableFields else {
+            actionError = "This item can’t be duplicated because some of its fields could not be decrypted."
+            return
+        }
         createTemplate = nil
         pendingDuplicate = ItemDuplicate.draft(from: item)
         createItemType = item.displayType
@@ -560,6 +567,7 @@ final class VaultBrowserViewModel: ObservableObject {
             // clears itself: search text (possibly a secret typed with hidden-field search on),
             // results, selection and decrypted items.
             MainActor.assumeIsolated {
+                self?.clearSyncDiagnostics()
                 self?.clear()
                 self?.forgetRecentItems()
             }
@@ -644,6 +652,23 @@ final class VaultBrowserViewModel: ObservableObject {
     @Published var pendingPasskeyIssues: [PendingPasskeyIssue] = []
     @Published var pendingPasskeyRetry = false
     @Published var failedDecryptionCount = 0
+    var aliasSettingsSubscription: AnyCancellable?
+    var passkeyAlias: (Data) -> String? = { _ in nil }
+    var renamePasskeyAlias: (Data, String) throws -> Void = { _, _ in }
+    @Published var decryptionFailures: [CipherDecryptionFailure] = []
+    @Published var unsupportedCipherCount = 0
+
+    var syncIssueDetails: String {
+        decryptionFailures.map(SyncIssueDiagnostics.text).joined(separator: "\n\n")
+    }
+
+    func clearSyncDiagnostics() {
+        decryptionFailures = []
+        unsupportedCipherCount = 0
+        failedDecryptionCount = 0
+        pendingPasskeyIssues = []
+        pendingPasskeyRetry = false
+    }
     var discardSyncIssueAction: ((UUID) async throws -> Void)?
     @Published var accessMode: VaultAccessMode = .online
 }

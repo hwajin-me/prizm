@@ -28,6 +28,15 @@ final class DecryptCancellationTests: XCTestCase {
 
     private var count: Int { VaultPassCryptoServiceImpl.decryptChunkSize * 4 }
 
+    func testDecryptListReturnsNameFailureDiagnostics() async throws {
+        let sut = VaultPassCryptoServiceImpl()
+        await sut.unlockWith(keys: keys)
+        let result = try await sut.decryptList(ciphers: ciphers(1))
+        XCTAssertEqual(result.failedCount, 1)
+        XCTAssertEqual(result.failures.first?.cipherID, "cipher-0")
+        XCTAssertEqual(result.failures.first?.reason, "nameUndecryptable")
+    }
+
     func testWholeBatchStillDecryptsWhenNothingInterrupts() async throws {
         let sut = VaultPassCryptoServiceImpl()
         await sut.unlockWith(keys: keys)

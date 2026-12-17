@@ -106,6 +106,10 @@ struct HomeScreen: View {
             if vault.showsInSidebar(.verificationCodes) {
                 CategoryRow(title: "Codes", symbol: "clock", selection: .verificationCodes, count: count(.verificationCodes))
             }
+            if vault.showsInSidebar(.passkeys) {
+                CategoryRow(title: "Passkeys", symbol: "person.badge.key", selection: .passkeys, count: count(.passkeys))
+                    .accessibilityIdentifier(AccessibilityID.Passkeys.sidebarRow)
+            }
             ForEach(ItemType.allCases.filter { vault.showsInSidebar(.type($0)) }) { type in
                 CategoryRow(title: type.displayName, symbol: type.sfSymbol, selection: .type(type), count: count(.type(type)))
             }
@@ -278,9 +282,21 @@ private struct SyncIssuesSheet: View {
     var body: some View {
         NavigationStack {
             List {
+            if vault.unsupportedCipherCount > 0 {
+                Text("\(vault.unsupportedCipherCount) items need a newer version.")
+                ForEach(Array(vault.decryptionFailures.filter { $0.reason.hasPrefix("unsupportedCipherType(") }.enumerated()), id: \.offset) { _, issue in
+                    Text(SyncIssueDiagnostics.text(issue))
+                }
+            }
                 if vault.failedDecryptionCount > 0 {
                     Text(vault.failedDecryptionCount == 1 ? "1 item could not be decrypted."
                          : "\(vault.failedDecryptionCount) items could not be decrypted.")
+                }
+                ForEach(Array(vault.decryptionFailures.filter { !$0.reason.hasPrefix("unsupportedCipherType(") }.enumerated()), id: \.offset) { _, issue in
+                    Text(SyncIssueDiagnostics.text(issue))
+                }
+                if !vault.decryptionFailures.isEmpty {
+                    Button("Copy Details") { vault.copy(vault.syncIssueDetails, label: "Sync diagnostics") }
                 }
                 if vault.pendingPasskeyRetry { Text("Some passkey changes need another sync.") }
                 ForEach(vault.pendingPasskeyIssues) { issue in

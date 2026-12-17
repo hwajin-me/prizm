@@ -5,7 +5,7 @@ import XCTest
 final class SidebarSelectionTests: XCTestCase {
 
     private let others: [SidebarSelection] = [
-        .allItems, .favorites, .type(.login), .folder("f"), .trash, .newFolder,
+        .allItems, .favorites, .passkeys, .type(.login), .folder("f"), .trash, .newFolder,
         .organization("o"), .collection("c"), .newCollection(organizationId: "o"),
     ]
 

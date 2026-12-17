@@ -188,6 +188,10 @@ struct SidebarView: View {
             if shows(.verificationCodes) {
                 SidebarRowView(title: "Codes", systemImage: "clock", selection: .verificationCodes, count: itemCounts[.verificationCodes] ?? 0)
             }
+            if shows(.passkeys) {
+                SidebarRowView(title: "Passkeys", systemImage: "person.badge.key", selection: .passkeys, count: itemCounts[.passkeys] ?? 0)
+                    .accessibilityIdentifier(AccessibilityID.Passkeys.sidebarRow)
+            }
             if shows(.securityCheck) {
                 SidebarRowView(title: "Security Check", systemImage: "checkmark.shield", selection: .securityCheck, count: 0)
             }

@@ -267,16 +267,19 @@ actor SyncRepositoryImpl: SyncRepository {
                                             vaultGeneration: vaultGeneration, keyGeneration: keyGeneration)
         var reusedItems: [VaultItem] = []
         var reusedKeys: [String: Data] = [:]
+        var reusedFailures: [CipherDecryptionFailure] = []
         var personalToDecrypt: [RawCipher] = []
         for cipher in syncResponse.ciphers where cipher.organizationId == nil {
             if let reuseBase, let reused = await reusedItem(cipher, digests: cipherDigests, base: reuseBase, orgKeyDigests: [:]) {
                 reusedItems.append(reused.item)
+                if let failure = CipherMapper.partialFailure(raw: cipher, item: reused.item) { reusedFailures.append(failure) }
                 if let key = reused.key { reusedKeys[cipher.id] = key }
             } else {
                 personalToDecrypt.append(cipher)
             }
         }
-        var (items, failedCount, cipherKeyMap) = try await crypto.decryptList(ciphers: personalToDecrypt)
+        var (items, failedCount, cipherKeyMap, decryptionFailures) = try await crypto.decryptList(ciphers: personalToDecrypt)
+        decryptionFailures.append(contentsOf: reusedFailures)
         logger.info("Decrypted \(items.count) cipher(s); reused \(reusedItems.count, privacy: .public); \(failedCount) failure(s)")
         // A fresh decryption always wins over a reused copy of the same item.
         let decryptedIDs = Set(items.map(\.id))
@@ -385,6 +388,7 @@ actor SyncRepositoryImpl: SyncRepository {
                     guard cipher.organizationId != nil else { continue }
                     if let reuseBase, let reused = await reusedItem(cipher, digests: cipherDigests, base: reuseBase, orgKeyDigests: orgKeyDigests) {
                         items.append(reused.item)
+                        if let failure = CipherMapper.partialFailure(raw: cipher, item: reused.item) { decryptionFailures.append(failure) }
                         if let key = reused.key { cipherKeyMap[cipher.id] = key }
                         continue
                     }
@@ -393,16 +397,19 @@ actor SyncRepositoryImpl: SyncRepository {
                             raw: cipher, vaultKeys: vaultKeys, orgKeys: orgKeysSnapshot
                         )
                         items.append(item)
+                        if let failure = CipherMapper.partialFailure(raw: cipher, item: item) { decryptionFailures.append(failure) }
                         cipherKeyMap[cipher.id] = cipherKey
                     } catch CipherMapperError.organisationCipherSkipped {
                         // Org key not in snapshot — org key unwrap failed for this org.
                         orgCipherFailedCount += 1
+                        decryptionFailures.append(CipherMapper.failure(raw: cipher, error: CipherMapperError.organisationCipherSkipped))
                         if DebugConfig.isEnabled {
                             logger.debug("[debug] org cipher[\(index, privacy: .public)] skipped — org key unavailable")
                         }
                     } catch {
-                        orgCipherFailedCount += 1
-                        logger.error("Org cipher decryption failed at index \(index, privacy: .public): \(error, privacy: .public)")
+                        let failure = CipherMapper.failure(raw: cipher, error: error)
+                        decryptionFailures.append(failure)
+                        if !failure.reason.hasPrefix("unsupportedCipherType(") { orgCipherFailedCount += 1 }
                     }
                 }
 
@@ -413,6 +420,9 @@ actor SyncRepositoryImpl: SyncRepository {
             }
         }
 
+        for failure in decryptionFailures where failure.isOrganization {
+            logger.error("Cipher \(failure.cipherID, privacy: .private) type=\(failure.cipherType, privacy: .public) organization=\(failure.isOrganization, privacy: .public) reason=\(failure.reason, privacy: .public) fields=\(failure.failedFieldNames.joined(separator: ", "), privacy: .public)")
+        }
         failedCount += orgCipherFailedCount
         // Publish only after every decryption has completed in the original session.
         try await requireCurrentSession(cryptoGeneration: cryptoGeneration, vaultGeneration: vaultGeneration)
@@ -515,6 +525,7 @@ actor SyncRepositoryImpl: SyncRepository {
             }
         }
         return SyncResult(
+            decryptionFailures: decryptionFailures,
             accessMode: cachedRevision == nil ? .online : (snapshot == nil ? .offlineReadOnly : .refreshing),
             pendingPasskeyIssues: passkeyDrain.issues,
             pendingPasskeyRetry: passkeyDrain.retryPending,

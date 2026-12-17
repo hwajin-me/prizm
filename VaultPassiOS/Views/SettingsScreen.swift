@@ -267,6 +267,17 @@ private struct AppearanceSettings: View {
                     Text("Light").tag(AppSettings.Appearance.light)
                     Text("Dark").tag(AppSettings.Appearance.dark)
                 }
+                Picker("Item detail background", selection: settings.binding(\.detailCardStyle)) {
+                    Text("System").tag("system")
+                    Text("Tinted").tag("tinted")
+                }
+                Picker("Item detail color", selection: settings.binding(\.detailCardAccent)) {
+                    Text("Blue").tag("blue")
+                    Text("Purple").tag("purple")
+                    Text("Teal").tag("teal")
+                    Text("Orange").tag("orange")
+                }
+                .disabled(settings.settings.detailCardStyle != "tinted")
                 Picker("Accent", selection: theme) {
                     ForEach(AppTheme.allCases) { Text($0.title).tag($0) }
                 }

@@ -242,7 +242,7 @@ final class CipherMapperReverseTests: XCTestCase {
         json["key"] = try EncString.encrypt(data: Data(repeating: 1, count: 32), keys: keys).toString()
         let raw = try JSONDecoder().decode(RawCipher.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertThrowsError(try sut.map(raw: raw, keys: keys)) { error in
-            XCTAssertEqual(error as? CipherMapperError, .fieldDecryptionFailed("key"))
+            XCTAssertEqual(error as? CipherMapperError, .cipherKeyUnwrapFailed)
         }
     }
 

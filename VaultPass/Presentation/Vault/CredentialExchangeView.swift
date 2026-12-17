@@ -210,7 +210,9 @@ final class CredentialExchangeViewModel: ObservableObject {
             }
         }
         let attachments = items.filter { !$0.isDeleted }.reduce(0) { $0 + $1.attachments.count }
-        return "Exports: \(logins) logins, \(cards) cards, \(notes) secure notes, \(identities) identities, \(keys) SSH keys and \(passkeys) passkeys. Skips: \(attachments) attachments. Anything that cannot be converted is listed after the export."
+        let unreadable = items.filter { !$0.isDeleted && $0.hasUnreadableFields }.count
+        let warning = unreadable == 0 ? "" : " Warning: \(unreadable) selected items have fields that could not be decrypted; those fields are exported empty."
+        return "Exports: \(logins) logins, \(cards) cards, \(notes) secure notes, \(identities) identities, \(keys) SSH keys and \(passkeys) passkeys. Skips: \(attachments) attachments. Anything that cannot be converted is listed after the export." + warning
     }
 
     /// National identification numbers (resident registration, My Number, a US SSN…) are sent

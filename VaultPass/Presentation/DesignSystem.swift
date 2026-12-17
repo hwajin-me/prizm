@@ -639,6 +639,8 @@ nonisolated final class InterfaceAppearance: Observable, Sendable {
     nonisolated struct Values: Equatable, Sendable {
         var size: InterfaceSize = .standard
         var density: ListDensity = .standard
+        var detailCardStyle = "system"
+        var detailCardAccent = "blue"
         var theme: AppTheme = .system
 
         init(size: InterfaceSize = .standard, density: ListDensity = .standard, theme: AppTheme = .system) {
@@ -890,4 +892,16 @@ extension Spacing {
     static var lockShakeTravel: CGFloat { InterfaceAppearance.points(8) }
     /// Border width of the pill field; doubled while focused or in error.
     static var lockFieldBorder: CGFloat { InterfaceAppearance.points(1) }
+}
+
+/// Detail surfaces use adaptive system colors; text keeps its existing contrast.
+enum DetailCardPalette {
+    static func accent(_ name: String) -> Color {
+        switch name { case "purple": .purple; case "teal": .teal; case "orange": .orange; default: .blue }
+    }
+    /// nil for the system style.
+    static var tintedAccent: Color? {
+        let values = InterfaceAppearance.shared.values
+        return values.detailCardStyle == "tinted" ? accent(values.detailCardAccent) : nil
+    }
 }

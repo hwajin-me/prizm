@@ -18,6 +18,63 @@ final class CipherMapperTests: XCTestCase {
         )
     }
 
+    func testDamagedCustomFieldKeepsItemAndBlocksSaving() throws {
+        let name = try EncString.encrypt(data: Data("Example".utf8), keys: mockKeys).toString()
+        let raw = makeRawCipher(type: 1, name: name, fields: [RawField(type: 0, name: name, value: "damaged", linkedId: nil)])
+        let item = try sut.map(raw: raw, keys: mockKeys).item
+        let state = try XCTUnwrap(item.content.updateContext?.state as? PreservedCipher)
+        XCTAssertFalse(state.failedFieldNames.isEmpty)
+        XCTAssertTrue(item.hasUnreadableFields)
+        XCTAssertEqual(item.name, "Example")
+        XCTAssertThrowsError(try sut.toRawCipher(DraftVaultItem(item), encryptedWith: mockKeys)) {
+            XCTAssertEqual($0 as? CipherMapperError, .partiallyDecryptedReadOnly)
+        }
+    }
+
+    /// Personal saves re-send attachments verbatim, so a damaged one must not lock the whole item.
+    func testDamagedAttachmentStaysEditableKeepsWireCopyAndBlocksSharing() throws {
+        let damaged = AttachmentDTO(id: "a1", fileName: try enc("a.txt"), key: "damaged", size: "1", sizeName: "1 B", url: nil)
+        let raw = makeRawCipher(type: 1, name: try enc("Example"), attachments: [damaged])
+        let item = try sut.map(raw: raw, keys: mockKeys).item
+
+        XCTAssertNotEqual(item.access.edit, false)
+        XCTAssertEqual(CipherMapper.partialFailure(raw: raw, item: item)?.failedFieldNames, ["attachment.key"])
+        let saved = try sut.toRawCipher(DraftVaultItem(item), encryptedWith: mockKeys)
+        XCTAssertEqual(saved.attachments?.map(\.key), ["damaged"])
+        XCTAssertThrowsError(try sut.share(item: item, personalKeys: mockKeys, organizationKeys: mockKeys,
+                                           organizationId: "org", collectionIds: ["c"])) {
+            XCTAssertEqual($0 as? CipherMapperError, .partiallyDecryptedReadOnly)
+        }
+    }
+
+    /// The editor shows importer JSON as plain text. Saving another field must send the stored
+    /// ciphertext back untouched, and an edit of the field itself must reach the server.
+    func testUntouchedLegacyJSONFieldKeepsItsCiphertextOnSave() throws {
+        let field = RawField(type: 0, name: try enc("email"), value: try enc(#"{"email_address":"a@b.com","provider":null}"#), linkedId: nil)
+        let raw = makeRawCipher(type: 1, name: try enc("Example"), fields: [field])
+        var draft = DraftVaultItem(try sut.map(raw: raw, keys: mockKeys).item)
+        draft.name = "Renamed"
+        XCTAssertEqual(try sut.toRawCipher(draft, encryptedWith: mockKeys).fields?.map(\.value), [field.value])
+
+        guard case .login(var login) = draft.content else { return XCTFail("Expected login") }
+        XCTAssertEqual(login.customFields.first?.value, "a@b.com")
+        login.customFields[0].value = "new@b.com"
+        draft.content = .login(login)
+        let saved = try XCTUnwrap(try sut.toRawCipher(draft, encryptedWith: mockKeys).fields?.first?.value)
+        XCTAssertEqual(try EncString(string: saved).decrypt(keys: mockKeys), Data("new@b.com".utf8))
+    }
+
+    func testDamagedNameAndFutureTypeHaveDistinctReasons() throws {
+        let raw = makeRawCipher(type: 1, name: "damaged")
+        XCTAssertThrowsError(try sut.map(raw: raw, keys: mockKeys)) {
+            XCTAssertEqual(CipherMapper.failure(raw: raw, error: $0).reason, "nameUndecryptable")
+        }
+        let future = makeRawCipher(type: 999, name: "damaged")
+        XCTAssertThrowsError(try sut.map(raw: future, keys: mockKeys)) {
+            XCTAssertEqual(CipherMapper.failure(raw: future, error: $0).reason, "unsupportedCipherType(999)")
+        }
+    }
+
     // MARK: - Helpers
 
     /// Returns a minimal RawCipher with only required fields set.
@@ -34,7 +91,9 @@ final class CipherMapperTests: XCTestCase {
         card:           RawCardData?       = nil,
         identity:       RawIdentityData?   = nil,
         secureNote:     RawSecureNoteData? = nil,
-        sshKey:         RawSSHKeyData?     = nil
+        sshKey:         RawSSHKeyData?     = nil,
+        fields: [RawField]? = nil,
+        attachments: [AttachmentDTO]? = nil
     ) -> RawCipher {
         RawCipher(
             id:             id,
@@ -53,9 +112,9 @@ final class CipherMapperTests: XCTestCase {
             identity:       identity,
             secureNote:     secureNote,
             sshKey:         sshKey,
-            fields:         [],
+            fields:         fields ?? [],
             key:            nil,
-            attachments:    nil
+            attachments:    attachments
         )
     }
 

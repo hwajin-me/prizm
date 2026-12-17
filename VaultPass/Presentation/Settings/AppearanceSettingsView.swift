@@ -53,6 +53,17 @@ struct AppearanceSettingsPane: View {
                     Text("Light").tag(NonSecretSettings.Appearance.light)
                     Text("Dark").tag(NonSecretSettings.Appearance.dark)
                 }
+                Picker("Item detail background", selection: Binding(get: { viewModel.settings.detailCardStyle }, set: { value in viewModel.edit { $0.detailCardStyle = value } })) {
+                    Text("System").tag("system")
+                    Text("Tinted").tag("tinted")
+                }
+                Picker("Item detail color", selection: Binding(get: { viewModel.settings.detailCardAccent }, set: { value in viewModel.edit { $0.detailCardAccent = value } })) {
+                    Text("Blue").tag("blue")
+                    Text("Purple").tag("purple")
+                    Text("Teal").tag("teal")
+                    Text("Orange").tag("orange")
+                }
+                .disabled(viewModel.settings.detailCardStyle != "tinted")
                 Picker("Accent", selection: Binding(get: { values.theme }, set: { theme in set { $0.theme = theme } })) {
                     ForEach(AppTheme.allCases) { theme in
                         HStack(spacing: Spacing.headerGap) {

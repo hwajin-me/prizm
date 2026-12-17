@@ -26,6 +26,8 @@ protocol SyncRepository: Actor {
 // MARK: - Supporting types
 
 nonisolated struct SyncResult {
+    var decryptionFailures: [CipherDecryptionFailure] = []
+    var unsupportedCipherCount: Int { decryptionFailures.filter { $0.reason.hasPrefix("unsupportedCipherType(") }.count }
     var accessMode: VaultAccessMode = .online
     var pendingPasskeyIssues: [PendingPasskeyIssue] = []
     var pendingPasskeyRetry: Bool = false
@@ -92,5 +94,23 @@ extension SyncRepository {
     func restoreSnapshot() async throws -> SyncResult? { nil }
     func discardPendingPasskeyChange(_ id: UUID) async throws {
         throw CocoaError(.featureUnsupported)
+    }
+}
+
+/// Contains fixed diagnostic labels only; never plaintext field names or values.
+nonisolated struct CipherDecryptionFailure: Sendable, Equatable {
+    let cipherID: String
+    let cipherType: Int
+    let isOrganization: Bool
+    let reason: String
+    let failedFieldNames: [String]
+
+    /// True when saving the item could overwrite data that did not decrypt.
+    var blocksEditing: Bool { failedFieldNames.isEmpty || Self.blocksEditing(failedFieldNames) }
+
+    /// Attachments, passkeys and password history are sent back exactly as the server stored
+    /// them, so an unreadable one survives an edit and must not lock the rest of the item.
+    static func blocksEditing(_ failedFieldNames: [String]) -> Bool {
+        failedFieldNames.contains { !$0.hasPrefix("attachment.") && !$0.hasPrefix("passkey.") && $0 != "Password history" }
     }
 }

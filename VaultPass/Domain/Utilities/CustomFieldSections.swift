@@ -26,7 +26,7 @@ import Foundation
 ///   kept unchanged until the user edits the sections.
 nonisolated struct CustomFieldSections: Equatable, Sendable {
     static let fieldName = "vaultpass:sections"
-    static let version = 1
+    static let version = 2
     static let maximumSections = 100
     static let maximumNameLength = 64
     static let maximumBytes = 16 * 1024
@@ -41,6 +41,9 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
     nonisolated struct Reference: Equatable, Hashable, Sendable {
         var name: String
         var occurrence: Int
+        var kind: CustomFieldKind? = nil
+        var choices: [String] = []
+        var country: String? = nil
     }
 
     nonisolated struct Section: Equatable, Sendable {
@@ -49,6 +52,7 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
     }
 
     var sections: [Section] = []
+    var ungrouped: [Reference] = []
 
     // MARK: Encoding
 
@@ -60,9 +64,13 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
         struct StoredReference: Codable {
             var field: String
             var n: Int?
+            var kind: String?
+            var choices: [String]? = nil
+            var country: String? = nil
         }
         var v: Int
         var sections: [StoredSection]?
+        var fields: [StoredReference]? = nil
     }
 
     /// Whether a stored value is small enough to be read back (`decode` refuses larger ones).
@@ -70,6 +78,10 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
 
     static func decode(_ value: String) throws(ReadProblem) -> CustomFieldSections {
         guard fits(value) else { throw .tooLarge }
+        struct Header: Decodable { let v: Int }
+        if let header = try? JSONDecoder().decode(Header.self, from: Data(value.utf8)), header.v > version {
+            throw .unsupportedVersion(header.v)
+        }
         let stored: Stored
         do { stored = try JSONDecoder().decode(Stored.self, from: Data(value.utf8)) } catch { throw .malformed }
         guard stored.v >= 1 else { throw .malformed }
@@ -78,19 +90,22 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
             Section(name: String(section.name.prefix(maximumNameLength)),
                     fields: (section.fields ?? []).compactMap { reference in
                         let occurrence = reference.n ?? 0
-                        return occurrence >= 0 ? Reference(name: reference.field, occurrence: occurrence) : nil
+                        return occurrence >= 0 ? Reference(name: reference.field, occurrence: occurrence, kind: reference.kind.map { CustomFieldKind(rawValue: $0) ?? .text }, choices: reference.choices ?? [], country: reference.country) : nil
                     })
         }
-        return CustomFieldSections(sections: Array(sections))
+        return CustomFieldSections(sections: Array(sections), ungrouped: (stored.fields ?? []).compactMap {
+            guard ($0.n ?? 0) >= 0 else { return nil }
+            return Reference(name: $0.field, occurrence: $0.n ?? 0, kind: $0.kind.map { CustomFieldKind(rawValue: $0) ?? .text }, choices: $0.choices ?? [], country: $0.country)
+        })
     }
 
     /// Compact JSON with sorted keys, so an unchanged layout never shows as an edit.
     func encoded() -> String {
         let stored = Stored(v: Self.version, sections: sections.map { section in
             Stored.StoredSection(name: section.name, fields: section.fields.map {
-                Stored.StoredReference(field: $0.name, n: $0.occurrence == 0 ? nil : $0.occurrence)
+                Stored.StoredReference(field: $0.name, n: $0.occurrence == 0 ? nil : $0.occurrence, kind: $0.kind?.rawValue, choices: $0.choices.isEmpty ? nil : $0.choices, country: $0.country)
             })
-        })
+        }, fields: ungrouped.isEmpty ? nil : ungrouped.map { Stored.StoredReference(field: $0.name, n: $0.occurrence == 0 ? nil : $0.occurrence, kind: $0.kind?.rawValue, choices: $0.choices.isEmpty ? nil : $0.choices, country: $0.country) })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         // Encoding strings and integers cannot fail; an empty layout is the safe fallback.
@@ -102,6 +117,14 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
 
     /// The field holding the layout: the first text field named `fieldName`. Another copy
     /// is not read, so it stays an ordinary custom field.
+    /// Values of the visible fields explicitly given the URL kind.
+    static func urlValues(in fields: [CustomField]) -> [String] {
+        // Most items have no metadata; skip building a draft for every list row.
+        guard storageIndex(in: fields) != nil else { return [] }
+        return CustomFieldSectionDraft(fields.map(DraftCustomField.init)).entries
+            .filter { $0.field.kind == .url && $0.field.type == .text }.compactMap(\.field.value)
+    }
+
     static func storageIndex(in fields: [CustomField]) -> Int? {
         fields.firstIndex { $0.type == .text && LegacyNames.current($0.name) == fieldName }
     }
@@ -147,7 +170,7 @@ nonisolated struct CustomFieldSections: Equatable, Sendable {
         }
         for (sectionIndex, section) in sections.sections.enumerated() {
             for reference in section.fields {
-                guard let position = positions[reference], layout.member[position] == nil else { continue }
+                guard let position = positions[Reference(name: reference.name, occurrence: reference.occurrence)], layout.member[position] == nil else { continue }
                 layout.member[position] = sectionIndex
             }
         }
@@ -192,15 +215,43 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
         entries = fields.enumerated().map {
             Entry(field: $0.element, section: layout.member[$0.offset], isStorage: $0.offset == layout.storage)
         }
+        if let index = layout.storage, let value = fields[index].value,
+           let metadata = try? CustomFieldSections.decode(value) {
+            var seen: [String: Int] = [:]
+            for index in entries.indices {
+                let name = entries[index].field.name
+                let occurrence = seen[name, default: 0]; seen[name] = occurrence + 1
+                if let reference = (metadata.sections.flatMap(\.fields) + metadata.ungrouped).first(where: { $0.name == name && $0.occurrence == occurrence }) {
+                    entries[index].field.kind = reference.kind ?? entries[index].field.kind
+                    entries[index].field.choices = reference.choices
+                    entries[index].field.country = reference.country
+                }
+            }
+        }
         problem = layout.problem
     }
 
     /// The value `fields()` would store, or nil when it stores none or keeps what is there.
     private func storedValue() -> String? {
+        if case .unsupportedVersion = problem { return nil }
         if problem != nil && !sectionsEdited { return nil }
-        guard !sections.isEmpty else { return nil }
-        return CustomFieldSections.references(names: sections, member: entries.map(\.section),
-                                              fields: entries.map(\.field.customField), storage: storage).encoded()
+        guard !sections.isEmpty || entries.contains(where: { $0.field.kind != nil && $0.field.untouchedLegacyValue == nil }) else { return nil }
+        var metadata = CustomFieldSections.references(names: sections, member: entries.map(\.section), fields: entries.map(\.field.customField), storage: storage)
+        var seen: [String: Int] = [:]
+        for entry in entries {
+            let occurrence = seen[entry.field.name, default: 0]; seen[entry.field.name] = occurrence + 1
+            if entry.section == nil, !entry.isStorage, let kind = entry.field.kind {
+                metadata.ungrouped.append(.init(name: entry.field.name, occurrence: occurrence, kind: kind, choices: entry.field.choices, country: entry.field.country))
+            }
+            for section in metadata.sections.indices {
+                if let index = metadata.sections[section].fields.firstIndex(where: { $0.name == entry.field.name && $0.occurrence == occurrence }) {
+                    metadata.sections[section].fields[index].kind = entry.field.kind
+                    metadata.sections[section].fields[index].choices = entry.field.choices
+                    metadata.sections[section].fields[index].country = entry.field.country
+                }
+            }
+        }
+        return metadata.encoded()
     }
 
     /// False when the layout would be too large to read back (`CustomFieldSections.fits`).
@@ -213,12 +264,13 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
     /// written, and would read back as unreadable.
     func fields() -> [DraftCustomField] {
         var fields = entries.map(\.field)
+        if case .unsupportedVersion = problem { return fields }
         if problem != nil && !sectionsEdited { return fields }
         let storage = self.storage
         let value = storedValue() ?? ""
         if let storage, fields.indices.contains(storage) {
-            if sections.isEmpty { fields.remove(at: storage) } else { fields[storage].name = CustomFieldSections.fieldName; fields[storage].value = value }
-        } else if !sections.isEmpty {
+            if value.isEmpty { fields.remove(at: storage) } else { fields[storage].name = CustomFieldSections.fieldName; fields[storage].value = value }
+        } else if !value.isEmpty {
             fields.append(DraftCustomField(CustomField(name: CustomFieldSections.fieldName, value: value, type: .text, linkedId: nil)))
         }
         return fields
@@ -272,6 +324,12 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
         sectionsEdited = true
     }
 
+    mutating func duplicateSection(_ index: Int) {
+        guard sections.indices.contains(index), let destination = addSection(named: sections[index] + " Copy") else { return }
+        let copies = entries.filter { $0.section == index && !$0.isStorage }
+        for entry in copies { appendField(entry.field, section: destination) }
+    }
+
     // MARK: Fields
 
     mutating func assign(_ position: Int, to section: Int?) {
@@ -289,8 +347,8 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
     /// Replaces a field's name and value in place; it keeps its section and position.
     mutating func setField(_ position: Int, _ field: DraftCustomField) {
         guard entries.indices.contains(position), position != storage else { return }
-        entries[position].field.name = field.name
-        entries[position].field.value = field.value
+        entries[position].field = field
+        sectionsEdited = true
     }
 
     /// The section of the field at `position`, nil when ungrouped or out of range.
@@ -317,5 +375,11 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
 }
 
 nonisolated extension DraftCustomField {
+    var canonicalValue: String? {
+        if let untouchedLegacyValue { return untouchedLegacyValue }
+        guard let value, let kind, kind.validationMessage(value) == nil else { return value }
+        return kind.canonical(value)
+    }
+
     var customField: CustomField { CustomField(name: name, value: value, type: type, linkedId: linkedId) }
 }

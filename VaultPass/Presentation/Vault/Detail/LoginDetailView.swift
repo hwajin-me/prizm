@@ -9,6 +9,11 @@ import SwiftUI
 /// Sections are hidden entirely when their content is nil/empty.
 struct LoginDetailView: View {
 
+    var passkeyAlias: (Data) -> String? = { _ in nil }
+    var renamePasskeyAlias: (Data, String) throws -> Void = { _, _ in }
+    @State private var renamingID: Data?
+    @State private var aliasText = ""
+    @State private var aliasRevision = 0
     let item:  VaultItem
     let login: LoginContent
     let onCopy: (String) -> Void
@@ -98,6 +103,17 @@ struct LoginDetailView: View {
                 // Password History is in the item's History section (`ItemHistorySection`).
             }
         .id(item.id)
+        .alert("Rename Passkey", isPresented: Binding(get: { renamingID != nil }, set: { if !$0 { renamingID = nil } })) {
+            TextField("Display name", text: $aliasText)
+            Button("Cancel", role: .cancel) { renamingID = nil }
+            Button("Save") {
+                if let id = renamingID {
+                    do { try renamePasskeyAlias(id, aliasText); aliasRevision += 1 }
+                    catch { removalError = error.localizedDescription }
+                }
+                renamingID = nil
+            }
+        } message: { Text("A display name for your devices. Leave empty to use the website name.") }
         .confirmationDialog("Remove this passkey?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             Button("Remove Passkey", role: .destructive) {
                 guard let id = pendingRemoval, !readOnly, !gate.isLocked, editBlockedReason == nil else { return }
@@ -117,21 +133,29 @@ struct LoginDetailView: View {
     /// One passkey as a row: a tile, the site and account, and an actions menu at the trailing
     /// edge, so Remove is a deliberate second step instead of a bare red button under the text.
     private func passkeyRow(_ passkey: PasskeySummary) -> some View {
-        HStack(spacing: Spacing.itemRowGap) {
+        HStack(alignment: .center, spacing: Spacing.itemRowGap) {
             SymbolTile(symbol: "person.badge.key.fill", size: Spacing.itemRowIconSize)
             VStack(alignment: .leading, spacing: Spacing.itemRowTextGap) {
-                Text(passkey.rpId ?? "Unknown website")
+                let _ = aliasRevision
+                let alias = passkey.credentialId.flatMap(passkeyAlias)
+                Text(alias ?? passkey.rpId ?? "Unknown website")
                     .font(Typography.fieldValue)
-                Text([passkey.userName,
-                      passkey.creationDate.map { "Created \($0.formatted(date: .abbreviated, time: .omitted))" }]
-                    .compactMap { $0 }.joined(separator: " · "))
-                    .font(Typography.listSubtitle)
-                    .foregroundStyle(.secondary)
+                let subtitle = [alias == nil ? nil : passkey.rpId, passkey.userName, passkey.creationDate.map { "Created " + $0.formatted(date: .abbreviated, time: .omitted) }].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(Typography.listSubtitle)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: Spacing.headerGap)
             if removing { ProgressView().controlSize(.small) }
-            if let credentialID = passkey.credentialId, removePasskey != nil {
+            if let credentialID = passkey.credentialId {
                 Menu {
+                    Button("Rename…", systemImage: "pencil") {
+                        aliasText = passkeyAlias(credentialID) ?? ""
+                        renamingID = credentialID
+                    }
                     Button("Remove Passkey…", systemImage: "trash", role: .destructive) {
                         // A write outside the editor: re-prompt items verify first.
                         if gate.isLocked { gate.unlock? { pendingRemoval = credentialID } }

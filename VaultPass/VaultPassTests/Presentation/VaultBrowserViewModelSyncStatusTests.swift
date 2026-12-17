@@ -18,6 +18,37 @@ final class VaultBrowserViewModelSyncStatusTests: XCTestCase {
         for _ in 0..<300 where sut.isReadOnly { try await Task.sleep(for: .milliseconds(10)) }
     }
 
+    func testPartialAndUnsupportedIssuesSurviveResultAndClearOnLock() {
+        let partial = CipherDecryptionFailure(cipherID: "personal", cipherType: 1,
+            isOrganization: false, reason: "partialDecryption", failedFieldNames: ["password"])
+        let unsupported = CipherDecryptionFailure(cipherID: "future", cipherType: 99,
+            isOrganization: false, reason: "unsupportedCipherType(99)", failedFieldNames: [])
+        for issue in [partial, unsupported] {
+            sut.recordSyncResult(SyncResult(decryptionFailures: [issue], syncedAt: Date(), totalCiphers: 1, failedDecryptionCount: 0))
+            XCTAssertTrue(sut.hasSyncIssues)
+            XCTAssertEqual(sut.decryptionFailures, [issue])
+            XCTAssertEqual(sut.unsupportedCipherCount, issue == unsupported ? 1 : 0)
+            sut.clear()
+            XCTAssertFalse(sut.hasSyncIssues)
+            XCTAssertTrue(sut.decryptionFailures.isEmpty)
+            XCTAssertEqual(sut.unsupportedCipherCount, 0)
+        }
+    }
+
+    /// A copy has no link to the undecrypted original, so its empty fields would be saved as real.
+    func testPartlyDecryptedItemCannotBeDuplicatedAndExportWarns() {
+        final class Unreadable: CipherPreservedState { var hasUnreadableFields: Bool { true } }
+        var login = LoginContent(username: nil, password: "", uris: [], totp: nil, notes: nil, customFields: [])
+        login.updateContext = CipherUpdateContext(state: Unreadable())
+        let item = VaultItem(id: "a", name: "A", isFavorite: false, isDeleted: false, creationDate: Date(),
+                             revisionDate: Date(), content: .login(login))
+        sut.duplicate(item)
+        XCTAssertNil(sut.pendingDuplicate)
+        XCTAssertNil(sut.createItemType)
+        XCTAssertNotNil(sut.actionError)
+        XCTAssertTrue(CredentialExchangeViewModel.exportSummary(items: [item]).contains("could not be decrypted"))
+    }
+
     private func makeViewModel(storedDate: Date? = nil, search: (any SearchVaultUseCase)? = nil) -> VaultBrowserViewModel {
         let repo    = MockSyncTimestampRepository(storedDate: storedDate)
         syncRepo    = repo

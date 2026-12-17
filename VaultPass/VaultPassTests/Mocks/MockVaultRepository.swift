@@ -117,6 +117,11 @@ final class MockVaultRepository: VaultRepository {
             return populatedItems.filter(\.isDeleted)
         case .archive:
             return populatedItems.filter { $0.isArchived && !$0.isDeleted }
+        case .passkeys:
+            return populatedItems.filter { item in
+                guard !item.isDeleted, !item.isArchived, case .login(let login) = item.content else { return false }
+                return !login.passkeys.isEmpty
+            }
         case .verificationCodes:
             return populatedItems.filter { item in
                 guard !item.isDeleted, case .login(let l) = item.content, let t = l.totp else { return false }

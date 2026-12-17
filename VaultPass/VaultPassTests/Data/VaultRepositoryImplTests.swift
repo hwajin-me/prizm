@@ -424,6 +424,21 @@ final class VaultRepositoryImplTests: XCTestCase {
         )
     }
 
+    func testPasskeysExcludeTrashAndArchiveAndCountMatches() async throws {
+        let login = LoginContent(username: nil, password: nil, uris: [], totp: nil, notes: nil,
+            customFields: [], passkeys: [.init(rpId: "example.com", userName: "a", creationDate: nil)])
+        func item(_ id: String, deleted: Bool = false, archived: Bool = false) -> VaultItem {
+            VaultItem(id: id, name: id, isFavorite: false, isDeleted: deleted, creationDate: Date(),
+                revisionDate: Date(), content: .login(login), archivedDate: archived ? Date() : nil)
+        }
+        await sut.populate(items: [item("active"), item("trash", deleted: true), item("archive", archived: true),
+                                  makeLogin(name: "No passkeys")], folders: [], organizations: [], collections: [], syncedAt: Date())
+        let selected = try await sut.items(for: .passkeys)
+        let counts = try await sut.itemCounts()
+        XCTAssertEqual(selected.map(\.id), ["active"])
+        XCTAssertEqual(counts[.passkeys], 1)
+    }
+
     func testVerificationCodes_includesOnlyNonDeletedLoginsWithNonBlankSeed() async throws {
         let card = makeCard(id: "card", name: "Visa")
         await sut.populate(items: [

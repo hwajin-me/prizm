@@ -54,6 +54,7 @@ nonisolated enum SidebarSelection {
     /// Archived items (Bitwarden `archivedDate`): kept, but outside every other list.
     case archive
     /// Non-trashed Login items that carry a TOTP seed, shown with their current code.
+    case passkeys
     case verificationCodes
     /// Weak, reused and exposed passwords, inactive two-step login and insecure websites.
     case securityCheck
@@ -79,6 +80,7 @@ extension SidebarSelection {
         case .folder:                        return "Folder"
         case .trash:                         return "Trash"
         case .archive:                       return "Archive"
+        case .passkeys: return "Passkeys"
         case .verificationCodes:             return "Codes"
         case .securityCheck:                 return "Security Check"
         case .newFolder:                     return "New Folder"
@@ -99,6 +101,7 @@ nonisolated extension SidebarSelection: Hashable {
         case (.folder(let a), .folder(let b)):                           return a == b
         case (.trash, .trash):                                           return true
         case (.archive, .archive):                                       return true
+        case (.passkeys, .passkeys): return true
         case (.verificationCodes, .verificationCodes):                   return true
         case (.securityCheck, .securityCheck):                           return true
         case (.newFolder, .newFolder):                                   return true
@@ -122,6 +125,7 @@ nonisolated extension SidebarSelection: Hashable {
         case .organization(let id):              hasher.combine(6); hasher.combine(id)
         case .collection(let id):                hasher.combine(7); hasher.combine(id)
         case .newCollection(let orgId):          hasher.combine(8); hasher.combine(orgId)
+        case .passkeys: hasher.combine(14)
         case .verificationCodes:                 hasher.combine(9)
         case .template(let template): hasher.combine(10); hasher.combine(template.rawValue)
         case .securityCheck:                     hasher.combine(11)

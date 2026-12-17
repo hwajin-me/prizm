@@ -32,7 +32,7 @@ final class CustomFieldSectionsTests: XCTestCase {
             .init(name: "", fields: []),
         ])
         let text = sections.encoded()
-        XCTAssertEqual(text, #"{"sections":[{"fields":[{"field":"Account"},{"field":"PIN","n":1}],"name":"Bank / Card"},{"fields":[],"name":""}],"v":1}"#)
+        XCTAssertEqual(text, #"{"sections":[{"fields":[{"field":"Account"},{"field":"PIN","n":1}],"name":"Bank / Card"},{"fields":[],"name":""}],"v":2}"#)
         XCTAssertEqual(try CustomFieldSections.decode(text), sections)
     }
 
@@ -45,8 +45,8 @@ final class CustomFieldSectionsTests: XCTestCase {
     func testUnreadableValuesAreRefused() {
         XCTAssertThrowsError(try CustomFieldSections.decode("not json")) { XCTAssertEqual($0 as? CustomFieldSections.ReadProblem, .malformed) }
         XCTAssertThrowsError(try CustomFieldSections.decode(#"{"sections":[]}"#)) { XCTAssertEqual($0 as? CustomFieldSections.ReadProblem, .malformed) }
-        XCTAssertThrowsError(try CustomFieldSections.decode(#"{"v":2,"sections":[]}"#)) {
-            XCTAssertEqual($0 as? CustomFieldSections.ReadProblem, .unsupportedVersion(2))
+        XCTAssertThrowsError(try CustomFieldSections.decode(#"{"v":3,"sections":[]}"#)) {
+            XCTAssertEqual($0 as? CustomFieldSections.ReadProblem, .unsupportedVersion(3))
         }
         let huge = #"{"v":1,"sections":[{"name":""# + String(repeating: "a", count: CustomFieldSections.maximumBytes) + #""}]}"#
         XCTAssertThrowsError(try CustomFieldSections.decode(huge)) { XCTAssertEqual($0 as? CustomFieldSections.ReadProblem, .tooLarge) }

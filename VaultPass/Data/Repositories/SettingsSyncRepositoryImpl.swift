@@ -177,11 +177,14 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
             var localValues = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope.settings)) as? [String: NSObject] ?? [:]
             let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             let remoteValues = raw["settings"] as? [String: NSObject] ?? [:]
+            let aliases = PasskeyAlias.merge(envelope.settings.passkeyAliases, remote.settings.passkeyAliases)
+            localValues["passkeyAliases"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(aliases)) as? NSObject
             let knownKeys = Set(localValues.keys)
             securityNotice = nil
             var dates = envelope.keyDates ?? Dictionary(uniqueKeysWithValues: localValues.keys.map { ($0, envelope.modifiedAt) })
             var writers = envelope.keyWriters ?? Dictionary(uniqueKeysWithValues: localValues.keys.map { ($0, envelope.writer) })
             for (key, value) in remoteValues {
+                if key == "passkeyAliases" { continue }
                 let date = remote.keyDates?[key] ?? remote.modifiedAt
                 let author = remote.keyWriters?[key] ?? remote.writer
                 let localDate = dates[key] ?? .distantPast
@@ -227,7 +230,7 @@ final class SettingsSyncRepositoryImpl: SettingsSyncRepository {
                 let remoteDate = remote.keyDates?[key] ?? remote.modifiedAt
                 return date > remoteDate || (date == remoteDate && (writers[key] ?? "") > (remote.keyWriters?[key] ?? remote.writer))
             }
-            if hasNewerKey { schedulePublish() }
+            if hasNewerKey || aliases != remote.settings.passkeyAliases { schedulePublish() }
         } catch { fail(.invalidRemoteSettings) }
     }
 

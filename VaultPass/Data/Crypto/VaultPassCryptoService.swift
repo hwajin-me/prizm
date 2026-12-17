@@ -179,7 +179,7 @@ protocol VaultPassCryptoService: Actor {
     /// - Parameter ciphers: Raw encrypted ciphers from the sync response.
     /// - Returns: Tuple of successfully decrypted `VaultItem`s and a failure count.
     /// - Throws: `VaultPassCryptoServiceError.vaultLocked` if the vault is not unlocked.
-    func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data])
+    func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data], failures: [CipherDecryptionFailure])
 
     /// Decrypts folder names from the sync response.
     ///
@@ -370,7 +370,7 @@ actor VaultPassCryptoServiceImpl: VaultPassCryptoService {
     /// - Algorithm: unchanged (`CipherMapper`, AES-256-CBC + HMAC-SHA256 per EncString).
     /// - Not done: the local copy of the keys cannot be zeroed when a lock happens during a
     ///   yield (see `lockVault()`); it is dropped when this call returns.
-    func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data]) {
+    func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data], failures: [CipherDecryptionFailure]) {
         guard let vaultKeys = keys else {
             throw VaultPassCryptoServiceError.vaultLocked
         }
@@ -381,6 +381,7 @@ actor VaultPassCryptoServiceImpl: VaultPassCryptoService {
         var items: [VaultItem] = []
         var cipherKeyMap: [String: Data] = [:]
         var failedCount = 0
+        var failures: [CipherDecryptionFailure] = []
         for (index, cipher) in ciphers.enumerated() {
             if index > 0, index.isMultiple(of: Self.decryptChunkSize) {
                 #if DEBUG
@@ -405,6 +406,7 @@ actor VaultPassCryptoServiceImpl: VaultPassCryptoService {
             do {
                 let (item, cipherKey) = try mapper.map(raw: cipher, keys: vaultKeys)
                 items.append(item)
+                if let failure = CipherMapper.partialFailure(raw: cipher, item: item) { failures.append(failure) }
                 // Only cache per-item keys; vault-key-only ciphers are handled by
                 // VaultKeyServiceImpl fallback and excluded to avoid duplicate storage.
                 if cipher.key != nil {
@@ -416,15 +418,19 @@ actor VaultPassCryptoServiceImpl: VaultPassCryptoService {
                     logger.debug("[debug] cipher[\(index, privacy: .public)] OK — type=\(cipher.type, privacy: .public) id=\(cipher.id, privacy: .private) rawAttachments=\(rawAttachmentCount, privacy: .public) mappedAttachments=\(mappedAttachmentCount, privacy: .public)")
                 }
             } catch {
-                failedCount += 1
-                logger.error("decryptList: Cipher decryption failed at index \(index, privacy: .public)")
+                let failure = CipherMapper.failure(raw: cipher, error: error)
+                failures.append(failure)
+                if !failure.reason.hasPrefix("unsupportedCipherType(") { failedCount += 1 }
                 if DebugConfig.isEnabled {
                     logger.debug("[debug] cipher[\(index, privacy: .public)] FAILED — type=\(cipher.type, privacy: .public) error=\(error, privacy: .private)")
                 }
             }
         }
+        for failure in failures {
+            logger.error("Cipher \(failure.cipherID, privacy: .private) type=\(failure.cipherType, privacy: .public) organization=\(failure.isOrganization, privacy: .public) reason=\(failure.reason, privacy: .public) fields=\(failure.failedFieldNames.joined(separator: ", "), privacy: .public)")
+        }
         logger.info("decryptList: completed — \(items.count) succeeded, \(failedCount) failed")
-        return (items: items, failedCount: failedCount, cipherKeys: cipherKeyMap)
+        return (items: items, failedCount: failedCount, cipherKeys: cipherKeyMap, failures: failures)
     }
 
     // MARK: - decryptFolders

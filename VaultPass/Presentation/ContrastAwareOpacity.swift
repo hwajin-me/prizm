@@ -23,6 +23,11 @@ enum Opacity {
         contrast == .increased ? 0.2 : 0.12
     }
 
+    /// Colour wash behind a tinted item detail. Decorative, so Increase Contrast weakens it.
+    static func detailTint(_ contrast: ColorSchemeContrast) -> Double {
+        contrast == .increased ? 0.06 : 0.14
+    }
+
     static func trashBanner(_ contrast: ColorSchemeContrast) -> Double {
         contrast == .increased ? 0.3 : 0.2
     }

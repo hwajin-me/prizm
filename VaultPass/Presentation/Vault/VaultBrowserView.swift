@@ -150,11 +150,15 @@ struct VaultBrowserView: View {
                 onSearchAllItems: { viewModel.searchAllItems() },
                 createActions:  emptyCreateActions
             )
+            .accessibilityIdentifier(viewModel.list.pane == .passkeys
+                ? (viewModel.list.items.isEmpty ? AccessibilityID.Passkeys.emptyState : AccessibilityID.Passkeys.list)
+                : "itemList.list")
         }
     }
 
     private var emptyState: (title: String, message: String) {
         switch viewModel.sidebarSelection {
+        case .passkeys: ("No Passkeys", "Items with passkeys appear here after you create a passkey on a website.")
         case .favorites: ("No Favorites", "Items you add to Favorites appear here.")
         case .folder: ("Empty Folder", "Drag items here or choose Move to Folder.")
         case .collection, .organization: ("No Items", "Nothing in this collection is shared with you.")
@@ -184,12 +188,14 @@ struct VaultBrowserView: View {
             )
         } else {
             ItemDetailView(
+                passkeyAlias: viewModel.passkeyAlias, renamePasskeyAlias: viewModel.renamePasskeyAlias,
                 item:                           viewModel.itemSelection,
                 faviconLoader:                  faviconLoader,
                 folders:                        viewModel.folders,
                 collections:                    viewModel.collections,
                 organizations:                  viewModel.organizations,
                 onCopy:                         { viewModel.copy($0, itemID: viewModel.itemSelection?.id) },
+                decryptionFailures: viewModel.decryptionFailures,
                 makeEditViewModel:              { item in
                     let vm = makeEditViewModel(item)
                     vm.metadataItems = viewModel.metadataItems
@@ -273,7 +279,7 @@ struct VaultBrowserView: View {
             return [ItemListCreateAction(title: "New \(template.title)", symbol: template.symbol) { createFromTemplate(template) }]
         case .allItems, .favorites, .folder, .collection, .organization, .tag:
             return ItemType.allCases.map(create)
-        case .trash, .archive, .verificationCodes, .securityCheck, .newFolder, .newCollection:
+        case .trash, .archive, .verificationCodes, .passkeys, .securityCheck, .newFolder, .newCollection:
             return []
         }
     }
@@ -342,9 +348,26 @@ struct VaultBrowserView: View {
     private var syncIssuesPopover: some View {
         VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
             Text("Sync Issues").font(Typography.sectionHeader).accessibilityAddTraits(.isHeader)
+            if viewModel.unsupportedCipherCount > 0 {
+                Text("\(viewModel.unsupportedCipherCount) items need a newer version.")
+                ForEach(Array(viewModel.decryptionFailures.filter { $0.reason.hasPrefix("unsupportedCipherType(") }.enumerated()), id: \.offset) { _, issue in
+                    Text(SyncIssueDiagnostics.text(issue))
+                }
+            }
             if viewModel.failedDecryptionCount > 0 {
                 Text(viewModel.failedDecryptionCount == 1 ? "1 item could not be decrypted."
                      : "\(viewModel.failedDecryptionCount) items could not be decrypted.")
+            }
+            if !viewModel.decryptionFailures.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.rowHorizontal) {
+                        ForEach(Array(viewModel.decryptionFailures.filter { !$0.reason.hasPrefix("unsupportedCipherType(") }.enumerated()), id: \.offset) { _, issue in
+                            Text(SyncIssueDiagnostics.text(issue)).font(Typography.fieldValue)
+                        }
+                    }
+                }
+                .frame(maxHeight: ControlMetrics.compactSheetWidth)
+                Button("Copy Details") { viewModel.copy(viewModel.syncIssueDetails, label: "Sync diagnostics") }
             }
             if viewModel.pendingPasskeyRetry { Text("Some passkey changes need another sync.") }
             ForEach(viewModel.pendingPasskeyIssues) { issue in

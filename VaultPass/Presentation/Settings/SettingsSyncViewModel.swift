@@ -298,11 +298,15 @@ extension InterfaceAppearance.Values {
         self.init(size: InterfaceSize(rawValue: settings.interfaceSize) ?? .standard,
                   density: ListDensity(rawValue: settings.listDensity) ?? .standard,
                   theme: AppTheme(rawValue: settings.theme) ?? .system)
+        detailCardStyle = settings.detailCardStyle
+        detailCardAccent = settings.detailCardAccent
     }
 
     func write(to settings: inout AppSettings) {
         settings.interfaceSize = size.rawValue
         settings.listDensity = density.rawValue
         settings.theme = theme.rawValue
+        settings.detailCardStyle = detailCardStyle
+        settings.detailCardAccent = detailCardAccent
     }
 }

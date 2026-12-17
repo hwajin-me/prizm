@@ -25,7 +25,7 @@ nonisolated struct VaultSelectionIndex: Sendable {
     /// Static selections exist with zero counts before the first population, so callers see
     /// 0 rather than nil (e.g. empty-vault tests).
     init() {
-        var bySelection: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: [], .archive: []]
+        var bySelection: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: [], .archive: [], .passkeys: []]
         for type in ItemType.allCases { bySelection[.type(type)] = [] }
         for template in ItemTemplate.allCases { bySelection[.template(template)] = [] }
         self.bySelection = bySelection
@@ -82,7 +82,7 @@ nonisolated struct VaultSelectionIndex: Sendable {
         storedCollectionIds = Set(collections.map(\.id))
 
         var lists: [SidebarSelection: [VaultItem]] = [.allItems: [], .favorites: [], .trash: [], .archive: [],
-                                                     .verificationCodes: []]
+                                                     .verificationCodes: [], .passkeys: []]
         for type in ItemType.allCases { lists[.type(type)] = [] }
         for template in ItemTemplate.allCases { lists[.template(template)] = [] }
         for id in folderIds { lists[.folder(id)] = [] }
@@ -174,6 +174,7 @@ nonisolated struct VaultSelectionIndex: Sendable {
         if item.isFavorite { keys.append(.favorites) }
         // Every non-trashed Login with a non-blank seed. Whether the seed is *usable* is
         // decided at display time, so items with bad seeds still appear (as "unavailable").
+        if case .login(let login) = item.content, !login.passkeys.isEmpty { keys.append(.passkeys) }
         if item.hasTOTPSeed { keys.append(.verificationCodes) }
         keys.append(.type(Self.itemType(of: item)))
         if let template = item.template { keys.append(.template(template)) }

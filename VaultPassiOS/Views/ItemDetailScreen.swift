@@ -84,9 +84,11 @@ struct ItemDetailScreen: View {
     private func detail(_ item: VaultItem) -> some View {
         let container = coordinator.container
         return ItemDetailView(
+                passkeyAlias: vault.passkeyAlias, renamePasskeyAlias: vault.renamePasskeyAlias,
             item: item, faviconLoader: container.faviconLoader, folders: vault.folders,
             collections: vault.collections, organizations: vault.organizations,
             onCopy: { [vault] in vault.copy($0, itemID: itemID) },
+            decryptionFailures: vault.decryptionFailures,
             makeEditViewModel: { [vault] in container.makeItemEditViewModel(for: $0, browser: vault) },
             makeBatchAttachmentViewModel: { container.makeBatchAttachmentViewModel(for: $0) },
             onAddAttachment: { importsFiles = true },

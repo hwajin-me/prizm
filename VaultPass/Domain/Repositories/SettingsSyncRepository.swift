@@ -59,6 +59,9 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
     var interfaceSize: String = "default"
     var listDensity: String = "default"
     var theme: String = "system"
+    var passkeyAliases: [String: PasskeyAlias] = [:]
+    var detailCardStyle: String = "system"
+    var detailCardAccent: String = "blue"
     /// Settings > Appearance > Sidebar: categories left out of the sidebar
     /// (`HiddenSidebarCategories` keys). Their items stay in All Items and search.
     var hiddenSidebarCategories: Set<String> {
@@ -85,9 +88,13 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
         self.serverURL = serverURL; self.accountEmail = accountEmail
         self.apiURL = apiURL; self.identityURL = identityURL; self.iconsURL = iconsURL; self.appearance = appearance
     }
-    enum CodingKeys: String, CodingKey { case biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme, hiddenSidebarCategoryList = "hiddenSidebarCategories", reauthIntervalDays, lockWhenWindowClosed, lockOnSleep, lockOnScreenLock, lockOnScreensaver, lockOnUserSwitch }
+    enum CodingKeys: String, CodingKey { case passkeyAliases, detailCardStyle, detailCardAccent, biometricUnlockPreferred, pwgenMode, pwgenLength, pwgenIncludeUppercase, pwgenIncludeLowercase, pwgenIncludeDigits, pwgenIncludeSymbols, pwgenAvoidAmbiguous, pwgenWordCount, pwgenSeparator, pwgenCapitalize, pwgenIncludeNumber, serverURL, accountEmail, apiURL, identityURL, iconsURL, appearance, schemaVersion, hideDockIcon, hideMenuBarIcon, launchAtLogin, revealTimeout, lockTimeout, syncInterval, revealSecretsByDefault, automaticUpdateChecks, quickAccessShortcutEnabled, quickAccessKeyCode, quickAccessModifiers, clearClipboardAutomatically, clipboardClearSeconds, vaultSortField, vaultSortDescending, vaultListFilter, itemHistoryEnabled, fieldIntegrations, loginOrder, interfaceSize, listDensity, theme, hiddenSidebarCategoryList = "hiddenSidebarCategories", reauthIntervalDays, lockWhenWindowClosed, lockOnSleep, lockOnScreenLock, lockOnScreensaver, lockOnUserSwitch }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        passkeyAliases = PasskeyAlias.bounded(((try? c.decode([String: DecodedPasskeyAlias].self, forKey: .passkeyAliases)) ?? [:]).compactMapValues(\.value))
+        detailCardStyle = (try? c.decode(String.self, forKey: .detailCardStyle)) == "tinted" ? "tinted" : "system"
+        let accent = (try? c.decode(String.self, forKey: .detailCardAccent)) ?? "blue"
+        detailCardAccent = ["blue", "purple", "teal", "orange"].contains(accent) ? accent : "blue"
         biometricUnlockPreferred = try c.decodeIfPresent(Bool.self, forKey: .biometricUnlockPreferred) ?? biometricUnlockPreferred
         pwgenMode = try c.decodeIfPresent(String.self, forKey: .pwgenMode) ?? pwgenMode
         pwgenLength = try c.decodeIfPresent(Int.self, forKey: .pwgenLength) ?? pwgenLength
@@ -201,6 +208,9 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
               hiddenSidebarCategoryList.count <= HiddenSidebarCategories.maxCount,
               hiddenSidebarCategoryList.allSatisfy(HiddenSidebarCategories.isKey),
               ["password", "passphrase"].contains(pwgenMode) else { throw SettingsSyncError.invalidRemoteSettings }
+        guard passkeyAliases == PasskeyAlias.bounded(passkeyAliases),
+              ["system", "tinted"].contains(detailCardStyle),
+              ["blue", "purple", "teal", "orange"].contains(detailCardAccent) else { throw SettingsSyncError.invalidRemoteSettings }
         try fieldIntegrations.validate()
         for value in [serverURL, apiURL, identityURL, iconsURL] where !value.isEmpty {
             guard let url = URL(string: value), url.scheme?.lowercased() == "https",
@@ -217,6 +227,7 @@ nonisolated struct AppSettings: Codable, Equatable, Sendable {
 /// vault content to iCloud.
 nonisolated enum HiddenSidebarCategories {
     static let favorites = "favorites"
+    static let passkeys = "passkeys"
     static let verificationCodes = "verificationCodes"
     static let securityCheck = "securityCheck"
     /// The whole Tags section.
@@ -228,6 +239,7 @@ nonisolated enum HiddenSidebarCategories {
     static func key(for selection: SidebarSelection) -> String? {
         switch selection {
         case .favorites: favorites
+        case .passkeys: passkeys
         case .verificationCodes: verificationCodes
         case .securityCheck: securityCheck
         case .type(let type): "type.\(type.rawValue)"
@@ -239,7 +251,7 @@ nonisolated enum HiddenSidebarCategories {
 
     /// Every key this version can hide, in sidebar order.
     static var all: [String] {
-        [favorites, verificationCodes, securityCheck]
+        [favorites, passkeys, verificationCodes, securityCheck]
             + ItemType.allCases.map { "type.\($0.rawValue)" }
             + ItemTemplate.allCases.map { "template.\($0.rawValue)" }
             + [tags]

@@ -117,6 +117,7 @@ struct VaultCommands: Commands {
                 Button("All Items") { context?.select(.allItems) }.keyboardShortcut("1")
                 Button("Favorites") { context?.select(.favorites) }.keyboardShortcut("2")
                 Button("Codes") { context?.select(.verificationCodes) }.keyboardShortcut("3")
+                Button("Passkeys") { context?.select(.passkeys) }
                 Button("Security Check") { context?.select(.securityCheck) }.keyboardShortcut("4")
                 Menu("Categories") {
                     ForEach(ItemType.allCases) { type in Button(type.displayName) { context?.select(.type(type)) } }

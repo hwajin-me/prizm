@@ -150,11 +150,17 @@ struct VaultItemIcon: View {
                 ItemMetadataIcon(icon: icon, load: loadMetadataIcon, item: row.item, fallbackSymbol: row.symbol,
                                  size: size, faviconLoader: faviconLoader,
                                  fallbackDomain: row.host, fallbackType: row.type, onFailure: onIconFailure)
-            } else if row.type == .login, !row.hasTemplate {
-                FaviconView(domain: row.host, itemType: .login, loader: faviconLoader, size: size,
-                            monogram: row.monogram)
             } else {
-                SymbolTile(symbol: row.symbol, size: size)
+                switch row.automaticIcon {
+                case .website(let domain):
+                    FaviconView(domain: domain, itemType: row.type, loader: faviconLoader, size: size,
+                                monogram: row.monogram)
+                case .text(let text):
+                    SymbolTile(symbol: "", size: size)
+                        .overlay { Text(text).font(Typography.listSubtitle).minimumScaleFactor(0.5).lineLimit(1) }
+                case .symbol(let symbol):
+                    SymbolTile(symbol: symbol, size: size)
+                }
             }
         }
         .frame(width: size, height: size)

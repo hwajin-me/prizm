@@ -553,6 +553,21 @@ final class AppContainer: ObservableObject {
         Task { [apiClient] in
             await apiClient.setSessionExpiredHandler { [weak model] in model?.onSessionRevoked?() }
         }
+        model.aliasSettingsSubscription = settingsSyncViewModel.$settings.dropFirst().sink { [weak model] _ in
+            model?.objectWillChange.send()
+        }
+        model.passkeyAlias = { [settingsSyncViewModel] id in
+            settingsSyncViewModel.settings.passkeyAliases[PasskeyAliasStore.key(id)]?.value
+        }
+        model.renamePasskeyAlias = { [settingsSyncViewModel] id, alias in
+            var next = settingsSyncViewModel.settings
+            try PasskeyAliasStore.set(alias, credentialID: id, in: &next)
+            settingsSyncViewModel.update(next)
+            guard settingsSyncViewModel.settings.passkeyAliases == next.passkeyAliases else {
+                throw NSError(domain: "PasskeyAlias", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                    settingsSyncViewModel.errorMessage ?? "The display name could not be saved."])
+            }
+        }
         return model
     }
 

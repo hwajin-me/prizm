@@ -108,9 +108,10 @@ final class SettingsSyncRepositoryTests: XCTestCase {
         XCTAssertEqual(decoded.settings, repository.settings)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded.settings)) as? [String: Any])
         // Reviewed names that only look sensitive: a reveal preference, a hot-key code and
-        // the list's sort/filter choices (closed option lists, see AppSettings).
+        // the list's sort/filter choices (closed option lists, see AppSettings). passkeyAliases
+        // holds user-chosen labels keyed by a SHA-256 digest, never a credential ID or key.
         let reviewed: Set<String> = ["revealSecretsByDefault", "quickAccessKeyCode",
-                                     "vaultSortField", "vaultSortDescending", "vaultListFilter"]
+                                     "vaultSortField", "vaultSortDescending", "vaultListFilter", "passkeyAliases"]
         for key in fields.keys where !reviewed.contains(key) {
             for forbidden in ["token", "key", "password", "secret", "vault"] {
                 XCTAssertFalse(key.lowercased().contains(forbidden), "Forbidden settings field: \(key)")

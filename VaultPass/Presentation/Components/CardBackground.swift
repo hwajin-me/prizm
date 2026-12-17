@@ -26,7 +26,28 @@ struct CardBackground: ViewModifier {
     }
 }
 
+/// The item detail's tinted style. Grouped form cards are translucent system fills and macOS
+/// ignores `listRowBackground` for them, so the colour goes behind the form and shows through
+/// the cards. The system style adds nothing.
+private struct DetailSurface: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let accent = DetailCardPalette.tintedAccent
+        content
+            .scrollContentBackground(accent == nil ? .automatic : .hidden)
+            .background {
+                if let accent {
+                    accent.opacity(Opacity.detailTint(contrast)).ignoresSafeArea()
+                }
+            }
+    }
+}
+
 extension View {
+    /// Applies the item detail style chosen in Appearance settings.
+    func detailSurface() -> some View { modifier(DetailSurface()) }
+
     /// Applies the card background modifier: rounded corners, adaptive background, and shadow.
     func cardBackground() -> some View {
         modifier(CardBackground())

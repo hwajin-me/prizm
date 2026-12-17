@@ -97,8 +97,11 @@ actor MockVaultPassCryptoService: VaultPassCryptoService {
         stubbedVaultKeys
     }
 
-    func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data]) {
-        (items: stubbedDecryptList, failedCount: stubbedFailedCount, cipherKeys: [:])
+    var stubbedDecryptionFailures: [CipherDecryptionFailure] = []
+    func setDecryptionFailures(_ failures: [CipherDecryptionFailure]) { stubbedDecryptionFailures = failures }
+
+    func decryptList(ciphers: [RawCipher]) async throws -> (items: [VaultItem], failedCount: Int, cipherKeys: [String: Data], failures: [CipherDecryptionFailure]) {
+        (items: stubbedDecryptList, failedCount: stubbedFailedCount, cipherKeys: [:], failures: stubbedDecryptionFailures)
     }
 
     func decryptFolders(folders: [RawFolder]) async throws -> (folders: [Folder], failedCount: Int) {

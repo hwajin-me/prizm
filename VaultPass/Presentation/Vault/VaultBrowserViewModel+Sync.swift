@@ -32,7 +32,7 @@ extension VaultBrowserViewModel {
 
     }
 
-    var hasSyncIssues: Bool { !pendingPasskeyIssues.isEmpty || pendingPasskeyRetry || failedDecryptionCount > 0 }
+    var hasSyncIssues: Bool { !pendingPasskeyIssues.isEmpty || pendingPasskeyRetry || failedDecryptionCount > 0 || !decryptionFailures.isEmpty || unsupportedCipherCount > 0 }
 
     var accessStatusLabel: String {
         switch accessMode {
@@ -56,6 +56,8 @@ extension VaultBrowserViewModel {
         pendingPasskeyIssues = result.pendingPasskeyIssues
         pendingPasskeyRetry = result.pendingPasskeyRetry
         failedDecryptionCount = result.failedDecryptionCount
+        decryptionFailures = result.decryptionFailures
+        unsupportedCipherCount = result.unsupportedCipherCount
         handleSyncCompleted(syncedAt: result.syncedAt)
         if accessMode == .refreshing { syncStatusLabel = "Refreshing — read-only vault" }
     }

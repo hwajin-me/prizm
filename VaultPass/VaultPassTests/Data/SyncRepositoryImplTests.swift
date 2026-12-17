@@ -165,10 +165,24 @@ final class SyncRepositoryImplTests: XCTestCase {
         mockAPI.syncResponse           = makeSyncResponse(cipherCount: 3)
         mockCrypto.stubbedDecryptList  = [makeVaultItem(), makeVaultItem()]
         mockCrypto.stubbedFailedCount  = 1
+        let failure = CipherDecryptionFailure(cipherID: "test-id", cipherType: 3,
+            isOrganization: false, reason: "nameUndecryptable", failedFieldNames: [])
+        await mockCrypto.setDecryptionFailures([failure])
 
         let result = try await sut.sync(progress: { _ in })
 
         XCTAssertEqual(result.failedDecryptionCount, 1)
+        XCTAssertEqual(result.decryptionFailures, [failure])
+    }
+
+    func testUnsupportedCipherCountIsSeparateFromDecryptionFailures() async throws {
+        mockAPI.syncResponse = makeSyncResponse(cipherCount: 1)
+        let failure = CipherDecryptionFailure(cipherID: "future", cipherType: 99,
+            isOrganization: false, reason: "unsupportedCipherType(99)", failedFieldNames: [])
+        await mockCrypto.setDecryptionFailures([failure])
+        let result = try await sut.sync(progress: { _ in })
+        XCTAssertEqual(result.unsupportedCipherCount, 1)
+        XCTAssertEqual(result.failedDecryptionCount, 0)
     }
 
     /// A concurrent sync() call thrown while one is already in flight returns .syncInProgress.

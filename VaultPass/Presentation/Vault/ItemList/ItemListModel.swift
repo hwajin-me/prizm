@@ -36,6 +36,7 @@ nonisolated struct ItemListRow: Identifiable, Equatable {
     let customIcon: ItemMetadata.Icon?
     /// Template or type symbol, used when there is no favicon or custom icon.
     let symbol: String
+    let automaticIcon: ItemAutomaticIcon
     let host: String?
     let type: ItemType
     let monogram: Monogram
@@ -67,7 +68,16 @@ nonisolated struct ItemListRow: Identifiable, Equatable {
         self.customIcon = ItemIconAttachment.icon(metadata: metadata.icon, attachments: item.attachments)
         self.type = item.displayType
         self.symbol = template?.symbol ?? item.displayType.sfSymbol
-        self.host = item.primaryHost
+        var websites: [String] = []
+        if case .login(let login) = item.content { websites = login.uris.map(\.uri) }
+        // The host goes to the icon service, so only a field the user marked as a URL counts;
+        // ordinary text that merely looks like a host name must never leave the device.
+        websites += CustomFieldSections.urlValues(in: item.metadataFields)
+        let brand: String?
+        if case .card(let card) = item.content { brand = card.brand } else { brand = nil }
+        automaticIcon = ItemAutomaticIcon.choose(type: item.displayType, websites: websites,
+                                                name: item.name, brand: brand, symbol: symbol)
+        if case .website(let domain) = automaticIcon { host = domain } else { host = nil }
         self.monogram = Monogram(name: item.name)
         if case .login(let login) = item.content { hasPasskey = !login.passkeys.isEmpty } else { hasPasskey = false }
         self.subtitle = Self.subtitle(for: item, template: template)

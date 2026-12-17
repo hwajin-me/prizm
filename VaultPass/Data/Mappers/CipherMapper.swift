@@ -15,11 +15,15 @@ nonisolated enum CipherMapperError: LocalizedError, Equatable {
     case unsupportedCipherType(Int)
     /// A required encrypted field could not be decrypted.
     case fieldDecryptionFailed(String)
+    case partiallyDecryptedReadOnly
+    case nameUndecryptable
+    case cipherKeyUnwrapFailed
     case preservedCipherMismatch
     case invalidPublicKey
 
     var errorDescription: String? {
         switch self {
+        case .partiallyDecryptedReadOnly: "Some fields could not be decrypted. This item is read-only to protect its encrypted data."
         case .invalidPublicKey: "The SSH public key is not in OpenSSH format."
         default: nil
         }
@@ -29,7 +33,10 @@ nonisolated enum CipherMapperError: LocalizedError, Equatable {
 /// Wire state stays in Data. Domain/Presentation can only retain its opaque handle.
 nonisolated final class PreservedCipher: CipherPreservedState {
     let raw: RawCipher
-    init(_ raw: RawCipher) { self.raw = raw }
+    let failedFieldNames: [String]
+    /// Sharing rekeys every field, so unlike an edit it must reject any failure.
+    var hasUnreadableFields: Bool { CipherDecryptionFailure.blocksEditing(failedFieldNames) }
+    init(_ raw: RawCipher, failedFieldNames: [String] = []) { self.raw = raw; self.failedFieldNames = failedFieldNames }
 }
 
 /// Passkeys received through Credential Exchange for an item that does not exist yet.
@@ -61,6 +68,41 @@ nonisolated final class ImportedPasskeys: CipherPreservedState {
 /// - KDF derivation.
 // `Sendable`: all state is immutable (let properties, nonisolated(unsafe) static).
 nonisolated final class CipherMapper: Sendable {
+
+    // A fresh mapper owns each projection; the lock satisfies concurrent Sendable access.
+    private final class Diagnostics: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fields: [String] = []
+        func record(_ field: String) { lock.lock(); defer { lock.unlock() }; if !fields.contains(field) { fields.append(field) } }
+        var names: [String] { lock.lock(); defer { lock.unlock() }; return fields }
+    }
+    private let diagnostics: Diagnostics?
+    init() { diagnostics = nil }
+    private init(diagnostics: Diagnostics) { self.diagnostics = diagnostics }
+
+    static func failure(raw: RawCipher, error: Error) -> CipherDecryptionFailure {
+        let reason: String
+        switch error {
+        case CipherMapperError.unsupportedCipherType(let type): reason = "unsupportedCipherType(\(type))"
+        case CipherMapperError.nameUndecryptable: reason = "nameUndecryptable"
+        case CipherMapperError.cipherKeyUnwrapFailed: reason = "cipherKeyUnwrapFailed"
+        case EncStringError.macMismatch: reason = "macMismatch"
+        case EncStringError.malformedEncString: reason = "malformedEncString"
+        case EncStringError.unsupportedEncType: reason = "wrongKeyType"
+        case CipherMapperError.organisationCipherSkipped: reason = "organizationKeyUnavailable"
+        default: reason = "damagedData"
+        }
+        return CipherDecryptionFailure(cipherID: raw.id, cipherType: raw.type,
+            isOrganization: raw.organizationId != nil, reason: reason, failedFieldNames: [])
+    }
+
+    static func partialFailure(raw: RawCipher, item: VaultItem) -> CipherDecryptionFailure? {
+        guard let state = item.content.updateContext?.state as? PreservedCipher,
+              !state.failedFieldNames.isEmpty else { return nil }
+        return CipherDecryptionFailure(cipherID: raw.id, cipherType: raw.type,
+            isOrganization: raw.organizationId != nil, reason: "partialDecryption",
+            failedFieldNames: state.failedFieldNames)
+    }
 
     private let attachmentMapper = AttachmentMapper()
 
@@ -97,6 +139,12 @@ nonisolated final class CipherMapper: Sendable {
     /// - Throws: `CipherMapperError.unsupportedCipherType` for unknown type integers.
     /// - Throws: `EncStringError` or `CipherMapperError.fieldDecryptionFailed` on decryption failure.
     func map(raw: RawCipher, vaultKeys: CryptoKeys, orgKeys: [String: CryptoKeys] = [:]) throws -> (item: VaultItem, cipherKey: Data) {
+        try CipherMapper(diagnostics: Diagnostics()).mapProjection(raw: raw, vaultKeys: vaultKeys, orgKeys: orgKeys)
+    }
+
+    private func mapProjection(raw: RawCipher, vaultKeys: CryptoKeys, orgKeys: [String: CryptoKeys]) throws -> (item: VaultItem, cipherKey: Data) {
+        guard (1...5).contains(raw.type) else { throw CipherMapperError.unsupportedCipherType(raw.type) }
+
         // Select the key to use for this cipher.
         // Org ciphers use the org's symmetric key; personal ciphers use the vault key.
         let activeKeys: CryptoKeys
@@ -120,7 +168,9 @@ nonisolated final class CipherMapper: Sendable {
         // Must be resolved BEFORE attachment mapping so that attachment filenames are
         // decrypted with the correct key — ciphers that have a per-item key use it for
         // their attachments too (active key would cause MAC verification failures).
-        let cipherKey = try resolveCipherKey(raw.key, wrappingKeys: activeKeys)
+        let cipherKey: Data
+        do { cipherKey = try resolveCipherKey(raw.key, wrappingKeys: activeKeys) }
+        catch { throw CipherMapperError.cipherKeyUnwrapFailed }
 
         // Build CryptoKeys from the resolved 64-byte cipher key (first 32 bytes = enc, last 32 = mac).
         let effectiveKeys = CryptoKeys(
@@ -140,19 +190,24 @@ nonisolated final class CipherMapper: Sendable {
             keys:   effectiveKeys
         )
 
-        content.updateContext = CipherUpdateContext(state: PreservedCipher(raw))
+
 
         // Map attachments using the cipher's effective key, not the raw vault key.
         // Attachment filenames are encrypted under the same key as the cipher's fields.
         let attachments: [Attachment] = (raw.attachments ?? []).compactMap { dto in
             do {
+                if !dto.key.isEmpty {
+                    do { _ = try EncString(string: dto.key).decrypt(keys: effectiveKeys) }
+                    catch { diagnostics?.record("attachment.key"); return nil }
+                }
                 return try attachmentMapper.map(dto, cipherKey: effectiveKeys)
             } catch {
-                Self.logger.error("Attachment mapping failed for cipher \(raw.id, privacy: .public): \(error, privacy: .private)")
+                diagnostics?.record("attachment.fileName")
                 return nil
             }
         }
 
+        content.updateContext = CipherUpdateContext(state: PreservedCipher(raw, failedFieldNames: diagnostics?.names ?? []))
         let item = VaultItem(
             id:             raw.id,
             name:           name,
@@ -166,7 +221,7 @@ nonisolated final class CipherMapper: Sendable {
             folderId:       raw.folderId,
             organizationId: raw.organizationId,
             collectionIds:  raw.collectionIds,
-            access:         ItemAccess(edit: raw.edit, viewPassword: raw.viewPassword,
+            access:         ItemAccess(edit: CipherDecryptionFailure.blocksEditing(diagnostics?.names ?? []) ? false : raw.edit, viewPassword: raw.viewPassword,
                                        delete: raw.permission("delete"), restore: raw.permission("restore")),
             // Unparseable dates count as archived (now) rather than silently un-archiving an item
             // the server says is archived; the next sync replaces the value.
@@ -188,6 +243,7 @@ nonisolated final class CipherMapper: Sendable {
     /// Work from preserved wire state, not the intentionally reduced editor model.
     func share(item: VaultItem, personalKeys: CryptoKeys, organizationKeys: CryptoKeys,
                organizationId: String, collectionIds: [String]) throws -> RawCipher {
+        if let state = item.content.updateContext?.state as? PreservedCipher, !state.failedFieldNames.isEmpty { throw CipherMapperError.partiallyDecryptedReadOnly }
         guard var original = (item.content.updateContext?.state as? PreservedCipher)?.raw,
               original.id == item.id else { throw CipherMapperError.preservedCipherMismatch }
         let data = try resolveCipherKey(original.key, wrappingKeys: personalKeys)
@@ -295,9 +351,23 @@ nonisolated final class CipherMapper: Sendable {
         history: [RawPasswordHistory]
     ) throws -> ItemContent {
         let login = data ?? RawLoginData(username: nil, password: nil, uris: [], totp: nil)
+        // Validate every encrypted passkey field, including metadata not displayed in the summary.
+        for credential in login.fido2Credentials ?? [] {
+            let encrypted: [(String, String?)] = [
+                ("credentialId", credential.credentialId), ("keyType", credential.keyType),
+                ("keyAlgorithm", credential.keyAlgorithm), ("keyCurve", credential.keyCurve),
+                ("keyValue", credential.keyValue), ("rpId", credential.rpId),
+                ("userHandle", credential.userHandle), ("userName", credential.userName),
+                ("counter", credential.counter), ("rpName", credential.rpName),
+                ("userDisplayName", credential.userDisplayName), ("discoverable", credential.discoverable)]
+            for (field, value) in encrypted {
+                if let value { _ = try decryptRequired(value, field: "passkey." + field, keys: keys) }
+            }
+        }
         let uris: [LoginURI] = try (login.uris ?? []).enumerated().compactMap { index, rawURI in
             guard let encUri = rawURI.uri else { return nil }
             let uriStr = try decryptRequired(encUri, field: "uri", keys: keys)
+            guard !uriStr.isEmpty else { return nil }
             let match  = rawURI.match.flatMap { URIMatchType(rawValue: $0) }
             return LoginURI(uri: uriStr, matchType: match, sourceIndex: index)
         }
@@ -335,7 +405,7 @@ nonisolated final class CipherMapper: Sendable {
     private func mapPasswordHistory(_ history: [RawPasswordHistory], keys: CryptoKeys) -> [PasswordHistoryEntry] {
         history.compactMap { entry -> PasswordHistoryEntry? in
             guard let encrypted = entry.password,
-                  let password = try? decryptRequired(encrypted, field: "passwordHistory", keys: keys) else {
+                  let password = try? decryptRequired(encrypted, field: "Password history", keys: keys), !password.isEmpty else {
                 Self.logger.error("Skipping unreadable password history entry")
                 return nil
             }
@@ -435,11 +505,11 @@ nonisolated final class CipherMapper: Sendable {
     // MARK: - Custom Fields
 
     private func mapFields(_ rawFields: [RawField], keys: CryptoKeys) throws -> [CustomField] {
-        try rawFields.compactMap { raw in
+        try rawFields.enumerated().compactMap { index, raw in
             // name is required for CustomField; skip fields with no name
             guard let rawName = raw.name else { return nil }
-            let name     = try decryptRequired(rawName, field: "field.name", keys: keys)
-            let value    = try raw.value.map { try decryptRequired($0, field: "field.value", keys: keys) }
+            let name     = try decryptRequired(rawName, field: "Custom field \(index + 1) name", keys: keys)
+            let value    = try raw.value.map { try decryptRequired($0, field: "Custom field \(index + 1) value", keys: keys) }
             let type     = CustomFieldType(rawValue: raw.type) ?? .text
             let linkedId = raw.linkedId.flatMap { LinkedFieldId(rawValue: $0) }
             return CustomField(name: name, value: value, type: type, linkedId: linkedId)
@@ -480,6 +550,9 @@ nonisolated final class CipherMapper: Sendable {
     /// - Returns: A `RawCipher` with all sensitive string fields encrypted as EncStrings.
     /// - Throws: `EncStringError` if IV generation or AES/HMAC computation fails.
     func toRawCipher(_ draft: DraftVaultItem, encryptedWith wrappingKeys: CryptoKeys) throws -> RawCipher {
+        if let state = draft.updateContext?.state as? PreservedCipher, state.hasUnreadableFields {
+            throw CipherMapperError.partiallyDecryptedReadOnly
+        }
         let original = (draft.updateContext?.state as? PreservedCipher)?.raw
         if let original {
             guard original.id == draft.id, original.organizationId == draft.organizationId else {
@@ -512,7 +585,7 @@ nonisolated final class CipherMapper: Sendable {
                     let f = drafts[visibleIndex]
                     let oldName = try decryptRequired(name, field: "field.name", keys: keys)
                     let oldValue = try raw.value.map { try decryptRequired($0, field: "field.value", keys: keys) }
-                    if oldName == f.name && oldValue == f.value && (CustomFieldType(rawValue: raw.type) ?? .text) == f.type && raw.linkedId.flatMap({ LinkedFieldId(rawValue: $0) }) == f.linkedId {
+                    if oldName == f.name && oldValue == f.canonicalValue && (CustomFieldType(rawValue: raw.type) ?? .text) == f.type && raw.linkedId.flatMap({ LinkedFieldId(rawValue: $0) }) == f.linkedId {
                         merged.append(raw)
                     } else { merged.append(encFields[visibleIndex]) }
                     visibleIndex += 1
@@ -764,7 +837,7 @@ nonisolated final class CipherMapper: Sendable {
             RawField(
                 type:     f.type.rawValue,
                 name:     try encryptString(f.name, keys: keys),
-                value:    try f.value.map { try encryptString($0, keys: keys) },
+                value:    try f.canonicalValue.map { try encryptString($0, keys: keys) },
                 linkedId: f.linkedId?.rawValue
             )
         }
@@ -803,11 +876,13 @@ nonisolated final class CipherMapper: Sendable {
                 throw CipherMapperError.fieldDecryptionFailed(field)
             }
             return str
-        } catch let e as EncStringError {
-            throw e
         } catch {
-            Self.logger.error("Field decryption failed: \(field, privacy: .private)")
-            throw CipherMapperError.fieldDecryptionFailed(field)
+            if field == "name" { throw CipherMapperError.nameUndecryptable }
+            if let diagnostics {
+                diagnostics.record(field)
+                return ""
+            }
+            throw error
         }
     }
 }

@@ -150,7 +150,7 @@ final class HiddenSidebarCategoriesTests: XCTestCase {
         }
         let all = HiddenSidebarCategories.all
         XCTAssertEqual(Set(all).count, all.count)
-        XCTAssertEqual(all.count, 3 + ItemType.allCases.count + ItemTemplate.allCases.count + 1)
+        XCTAssertEqual(all.count, 4 + ItemType.allCases.count + ItemTemplate.allCases.count + 1)
         XCTAssertTrue(all.allSatisfy(HiddenSidebarCategories.isKey))
     }
 

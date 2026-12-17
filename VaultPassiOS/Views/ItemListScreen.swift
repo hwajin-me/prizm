@@ -6,7 +6,7 @@ struct ItemsScreen: View {
     @State private var selection: SidebarSelection = .allItems
 
     private var choices: [SidebarSelection] {
-        [.allItems, .favorites, .verificationCodes] + ItemType.allCases.map(SidebarSelection.type)
+        [.allItems, .favorites, .verificationCodes, .passkeys] + ItemType.allCases.map(SidebarSelection.type)
             + ItemTemplate.allCases.map(SidebarSelection.template).filter { (vault.itemCounts[$0] ?? 0) > 0 }
     }
 
@@ -44,6 +44,9 @@ struct ItemListScreen: View {
 
     var body: some View {
         content
+            .accessibilityIdentifier(selection == .passkeys
+                ? (vault.list.items.isEmpty ? AccessibilityID.Passkeys.emptyState : AccessibilityID.Passkeys.list)
+                : "itemList.list")
             .navigationTitle(title)
             .toolbar { toolbar }
             .environment(\.editMode, $editMode)
@@ -102,6 +105,7 @@ struct ItemListScreen: View {
     private var emptyText: (String, String) {
         if vault.listOptions.filter != .all { return ("No Matching Items", "No item here matches the filter “\(vault.listOptions.filter.title)”.") }
         return switch selection {
+        case .passkeys: ("No Passkeys", "Items with passkeys appear here after you create a passkey on a website.")
         case .favorites: ("No Favorites", "Items you add to Favorites appear here.")
         case .folder: ("Empty Folder", "Select items in a list and choose Move to Folder.")
         case .collection, .organization: ("No Items", "Nothing in this collection is shared with you.")

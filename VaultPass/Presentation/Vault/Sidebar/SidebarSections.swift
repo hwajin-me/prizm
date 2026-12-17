@@ -12,6 +12,7 @@ struct SidebarCategoryOption: Identifiable, Equatable {
 
     static var all: [SidebarCategoryOption] {
         [SidebarCategoryOption(key: HiddenSidebarCategories.favorites, title: "Favorites", symbol: "star"),
+         SidebarCategoryOption(key: HiddenSidebarCategories.passkeys, title: "Passkeys", symbol: "person.badge.key"),
          SidebarCategoryOption(key: HiddenSidebarCategories.verificationCodes, title: "Codes", symbol: "clock"),
          SidebarCategoryOption(key: HiddenSidebarCategories.securityCheck, title: "Security Check", symbol: "checkmark.shield")]
             + ItemType.allCases.compactMap { type in

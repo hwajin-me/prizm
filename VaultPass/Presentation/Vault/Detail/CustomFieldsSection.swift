@@ -12,12 +12,15 @@ import os
 ///   that field (re-prompt, "hide passwords" collections).
 struct CustomFieldsSection: View {
 
+    @Environment(\.oneTimeCodeGenerator) private var codeGenerator
+    @Environment(\.secretGate) private var codeGate
     let fields: [CustomField]
     let itemId: String
     /// The item's content, to resolve linked fields. Nil shows only the link target's name.
     var content: ItemContent? = nil
     /// The fields to render (one section's); nil renders every visible field of `fields`.
     var shown: [CustomField]? = nil
+    var shownPositions: [Int]? = nil
     let onCopy: (String) -> Void
 
     /// Positions of the fields the custom field list shows: not read by an enabled feature
@@ -69,33 +72,46 @@ struct CustomFieldsSection: View {
     }
 
     var body: some View {
-        let visibleFields = shown ?? Self.visibleFields(fields)
-        if !visibleFields.isEmpty {
-            ForEach(visibleFields.indices, id: \.self) { index in
-                let field = visibleFields[index]
-                customFieldRow(field)
-            }
+        let positions = shownPositions ?? Self.visibleIndices(fields)
+        ForEach(positions, id: \.self) { index in
+            customFieldRow(fields[index], position: index)
         }
     }
 
+    private var identityCountry: String? {
+        if case .identity(let identity) = content { return CountryRegion.code(identity.country) }
+        return nil
+    }
+
     @ViewBuilder
-    private func customFieldRow(_ field: CustomField) -> some View {
+    private func customFieldRow(_ field: CustomField, position: Int) -> some View {
+        let normalized = field.type == .text ? LegacyCustomFieldNormalizer.normalize(field.value ?? "") : LegacyCustomFieldNormalizer.Result(value: field.value ?? "", kind: nil)
+        let draftField = CustomFieldSectionDraft(fields.map(DraftCustomField.init)).entries[position].field
+        let kind = draftField.kind ?? normalized.kind ?? CustomFieldKind.fallback(field.type)
+        let country = draftField.country ?? identityCountry
+        let raw = normalized.value
+        let useful = kind.canonical(raw)
+        if kind == .oneTimePassword, let codeGenerator, !codeGate.isLocked, codeGate.hiddenReason == nil {
+            OneTimeCodePreview(seed: raw, generator: codeGenerator)
+        } else {
         switch field.type {
         case .text:
             FieldRowView(
                 label:  field.name,
-                value:  field.value,
+                value:  kind.formatted(raw, country: country),
                 itemId: itemId,
-                onCopy: onCopy
+                isMultiLine: kind == .multiline || kind == .address,
+                url: kind == .url ? URL(string: raw) : kind == .email ? URL(string: "mailto:" + raw) : kind == .phone ? URL(string: "tel:" + kind.canonical(raw)) : nil,
+                onCopy: { _ in onCopy(useful) }
             )
 
         case .hidden:
             FieldRowView(
-                label:    field.name,
-                value:    field.value,
+                label:    kind.cardBrand(raw).map { field.name + " (" + $0 + ")" } ?? field.name,
+                value:    kind.formatted(raw, country: country),
                 itemId:   itemId,
                 isMasked: true,
-                onCopy:   onCopy
+                onCopy:   { _ in onCopy(useful) }
             )
 
         case .boolean:
@@ -129,6 +145,8 @@ struct CustomFieldsSection: View {
         }
     }
 
+    }
+
     private func linkedPlaceholder(_ field: CustomField) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: Spacing.compact) {
@@ -158,14 +176,44 @@ struct CustomFieldGroupSections: View {
     /// Items whose unreadable sections were already logged in this run (no log per render).
     @MainActor private static var reported: Set<String> = []
 
+    @State private var collapsed: Set<String> = []
+    @Environment(\.secretGate) private var sectionGate
+
     var body: some View {
         let grouped = CustomFieldsSection.groups(fields)
         ForEach(grouped.groups) { group in
-            NativeDetailSection(group.title) {
-                CustomFieldsSection(fields: fields, itemId: itemId, content: content, shown: group.fields, onCopy: onCopy)
+            NativeDetailSection("\(group.title) (\(group.fields.count))") {
+                HStack(spacing: Spacing.headerGap) {
+                    Button(collapsed.contains(group.id) ? "Expand Section" : "Collapse Section", systemImage: collapsed.contains(group.id) ? "chevron.right" : "chevron.down") {
+                        if collapsed.contains(group.id) { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
+                        AppDefaults.store.set(Array(collapsed), forKey: "customFieldSections.collapsed." + itemId)
+                    }
+                    .accessibilityLabel("\(collapsed.contains(group.id) ? "Expand" : "Collapse") \(group.title)")
+                    Group {
+                        Button("Copy Section", systemImage: "doc.on.doc") {
+                            let draft = CustomFieldSectionDraft(fields.map(DraftCustomField.init))
+                            let positions = CustomFieldSections.layout(fields).positions(in: group.section, among: CustomFieldsSection.visibleIndices(fields))
+                            let lines = positions.compactMap { position -> String? in
+                                let field = fields[position]
+                                let kind = draft.entries[position].field.kind ?? CustomFieldKind.fallback(field.type)
+                                guard field.type != .hidden, field.type != .linked, kind.storageType != .hidden else { return nil }
+                                return "\(field.name): \(LegacyCustomFieldNormalizer.normalize(field.value ?? "").value)"
+                            }
+                            onCopy(lines.joined(separator: "\n"))
+                        }
+                        .disabled(sectionGate.isLocked)
+                        .accessibilityLabel("Copy non-hidden fields in \(group.title)")
+                    }
+                }
+                if !collapsed.contains(group.id) {
+                    CustomFieldsSection(fields: fields, itemId: itemId, content: content, shown: group.fields, shownPositions: CustomFieldSections.layout(fields).positions(in: group.section, among: CustomFieldsSection.visibleIndices(fields)), onCopy: onCopy)
+                }
             }
         }
-        .onAppear { Self.report(grouped.problem, itemId: itemId) }
+        .onAppear {
+            collapsed = Set(AppDefaults.store.stringArray(forKey: "customFieldSections.collapsed." + itemId) ?? [])
+            Self.report(grouped.problem, itemId: itemId)
+        }
     }
 
     private static func report(_ problem: CustomFieldSections.ReadProblem?, itemId: String) {

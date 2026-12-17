@@ -7,12 +7,15 @@ struct ItemDetailView: View {
 
     @Environment(\.vaultReadOnly) private var readOnly
 
+    var passkeyAlias: (Data) -> String? = { _ in nil }
+    var renamePasskeyAlias: (Data, String) throws -> Void = { _, _ in }
     let item:              VaultItem?
     let faviconLoader:     FaviconLoader
     let folders:           [Folder]
     var collections: [OrgCollection] = []
     var organizations:     [Organization] = []
     let onCopy:            (String) -> Void
+    var decryptionFailures: [CipherDecryptionFailure] = []
     let makeEditViewModel: (VaultItem) -> ItemEditViewModel
     /// Factory that creates an `AttachmentAddViewModel` for the given cipher ID.
     /// Injected from `AppContainer` so `ItemDetailView` stays decoupled from Data layer.
@@ -96,7 +99,9 @@ struct ItemDetailView: View {
     }
 
     private func permissions(for item: VaultItem) -> ItemPermissions {
-        ItemPermissions(item: item, collections: collections)
+        var result = ItemPermissions(item: item, collections: collections)
+        if decryptionFailures.contains(where: { $0.cipherID == item.id && SyncIssueDiagnostics.blocksEditing($0) }) { result.edit = false }
+        return result
     }
 
     @State private var paneSize: CGSize = .zero
@@ -120,6 +125,9 @@ struct ItemDetailView: View {
 
                     // A section header, not a row: the title sits on the page, not in a card.
                     Section { } header: { itemHeader(for: item) }
+                    if let issue = decryptionFailures.first(where: { $0.cipherID == item.id }) {
+                        InlineNotice(message: SyncIssueDiagnostics.text(issue), isError: true)
+                    }
                     if let iconError { InlineNotice(message: iconError, isError: true) }
                     if secretGate(for: item).isLocked {
                         HStack {
@@ -151,13 +159,16 @@ struct ItemDetailView: View {
             .environment(\.itemEditBlockedReason, permissions(for: item).edit ? nil : ItemPermissions.readOnlyReason)
             .id(item.id)
             .formStyle(.grouped)
+            .detailSurface()
             #if os(macOS)
             .contentMargins(.horizontal, sideMargin, for: .scrollContent)
             #else
             // Zero would remove the cards' own side margins on a phone.
             .contentMargins(.horizontal, sideMargin > 0 ? sideMargin : nil, for: .scrollContent)
             #endif
-            .contentMargins(.vertical, compactHeight ? Spacing.small : Spacing.footerPadding, for: .scrollContent)
+            // A grouped form already insets its first header; any margin here adds to that gap.
+            .contentMargins(.top, 0, for: .scrollContent)
+            .contentMargins(.bottom, Spacing.footerPadding, for: .scrollContent)
             #if os(iOS)
             .listSectionSpacing(compactHeight ? Spacing.cardTop : Spacing.pageMargin)
             #endif
@@ -256,7 +267,7 @@ struct ItemDetailView: View {
             : AnyLayout(HStackLayout(alignment: .center, spacing: Spacing.rowHorizontal))
         layout {
             // Click, drop or paste on the icon to change it; saved at once (ItemIconEditor.swift).
-            ItemDetailIconControl(item: item, collections: collections, readOnly: readOnly,
+            ItemDetailIconControl(item: item, collections: collections, readOnly: readOnly || !permissions(for: item).edit,
                                   makeEditViewModel: makeEditViewModel) {
                 VaultItemIcon(row: ItemListRow(item: item, orgName: nil), faviconLoader: faviconLoader,
                               size: ControlMetrics.detailHeaderIcon, loadMetadataIcon: loadMetadataIcon,
@@ -559,7 +570,7 @@ struct ItemDetailView: View {
     @ViewBuilder
     private func typeDetailView(for item: VaultItem) -> some View {
         switch item.content {
-        case .login(let l):      LoginDetailView(item: item, login: l, onCopy: onCopy, makeCodesViewModel: makeCodesViewModel, removePasskey: { credentialID in
+        case .login(let l):      LoginDetailView(passkeyAlias: passkeyAlias, renamePasskeyAlias: renamePasskeyAlias, item: item, login: l, onCopy: onCopy, makeCodesViewModel: makeCodesViewModel, removePasskey: { credentialID in
             guard let useCase = makeEditViewModel(item).removePasskeyUseCase else { throw PasskeyError.invalidRequest }
             try await useCase.execute(itemId: item.id, credentialId: credentialID)
             onAttachmentsChanged?()

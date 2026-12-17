@@ -150,10 +150,10 @@ struct CustomFieldsEditSection: View {
     private func fieldBinding(_ index: Int) -> Binding<DraftCustomField> {
         let fallback = DraftCustomField(name: "", type: .text)
         return Binding(
-            get: { fields.indices.contains(index) ? fields[index] : fallback },
+            get: { fields.indices.contains(index) ? CustomFieldSectionDraft(fields).entries[index].field : fallback },
             set: { updated in
                 guard fields.indices.contains(index) else { return }
-                if updated.name == fields[index].name { fields[index] = updated } else { edit { $0.setField(index, updated) } }
+                edit { $0.setField(index, updated) }
             })
     }
 
@@ -166,9 +166,13 @@ struct CustomFieldsEditSection: View {
 
     private func addFieldMenu(section: Int?) -> some View {
         Menu("Add Field", systemImage: "plus") {
-            Button("Text", systemImage: "textformat") { add(.text, section: section) }
-            Button("Hidden", systemImage: "eye.slash") { add(.hidden, section: section) }
-            Button("Checkbox", systemImage: "checkmark.square") { add(.boolean, section: section) }
+            ForEach(CustomFieldKind.allCases, id: \.self) { kind in
+                Button(kind.displayName, systemImage: kind.symbol) {
+                    var field = DraftCustomField(name: CustomFieldNaming.nextName(for: kind.storageType, existing: fields.map(\.name)), type: kind.storageType)
+                    field.kind = kind
+                    edit { $0.appendField(field, section: section) }
+                }
+            }
             if !linkTargets.isEmpty {
                 // A Linked field shows another field of this item under its own name (Bitwarden
                 // stores only which field; the value is never copied).
@@ -219,6 +223,7 @@ struct CustomFieldsEditSection: View {
             Menu {
                 Button("Move Up", systemImage: "arrow.up") { moveSection(section, by: -1) }.disabled(section == 0)
                 Button("Move Down", systemImage: "arrow.down") { moveSection(section, by: 1) }.disabled(section >= count - 1)
+                Button("Duplicate Section", systemImage: "plus.square.on.square") { edit { $0.duplicateSection(section) } }
                 Divider()
                 Button("Delete Section…", systemImage: "trash", role: .destructive) { pendingDeletion = section }
             } label: {
@@ -274,7 +279,13 @@ struct CustomFieldsEditSection: View {
     /// Every change that can affect sections: read, change, write the fields back.
     private func edit(_ change: (inout CustomFieldSectionDraft) -> Void) {
         var draft = CustomFieldSectionDraft(fields)
+        let original = draft
         change(&draft)
+        if case .unsupportedVersion = original.problem,
+           draft.sections != original.sections || draft.entries.map(\.section) != original.entries.map(\.section) {
+            refusal = "Sections use a newer VaultPass format. Section changes are unavailable; other field edits can still be saved."
+            return
+        }
         // Refused, not saved: a layout over the limit would reopen with every field ungrouped.
         guard draft.fitsStorage else {
             refusal = "This change was not made: the sections would be too large to save. Use fewer or shorter section and field names."
@@ -314,10 +325,42 @@ private struct CustomFieldEditRow: View {
     var body: some View {
         LabeledContent {
             HStack(spacing: Spacing.headerGap) {
-                value
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    value
+                    #if os(iOS)
+                    .frame(minHeight: MobileMetrics.touchTarget)
+                    .keyboardType(field.kind == .email ? .emailAddress : field.kind == .phone ? .phonePad : field.kind.map { [.number, .percentage, .currency].contains($0) } == true ? .numbersAndPunctuation : .default)
+                    .textInputAutocapitalization(.never)
+                    .textContentType(field.kind == .email ? .emailAddress : field.kind == .phone ? .telephoneNumber : nil)
+                    #endif
+                    if field.kind.map { [.address, .postalCode, .nationalID].contains($0) } == true {
+                        CountryField(label: "Country for " + displayName, value: Binding(get: { field.country ?? "" }, set: { new in
+                            if field.kind == .address {
+                                var lines = (field.value ?? "").components(separatedBy: "\n")
+                                if let old = field.country, lines.last == old { lines.removeLast() }
+                                if !new.isEmpty { lines.append(new) }
+                                field.value = lines.joined(separator: "\n")
+                            }
+                            field.country = new.isEmpty ? nil : new
+                        }))
+                    }
+                    if let message = field.kind?.validationMessage(field.value ?? "", country: field.country) {
+                        InlineNotice(message: message, isError: true)
+                    }
+                }
                 Spacer(minLength: Spacing.none)
                 Menu {
                     sectionChoices
+                    if field.type != .linked {
+                        Menu("Field Type") {
+                            ForEach(CustomFieldKind.allCases, id: \.self) { kind in
+                                Button(kind.displayName, systemImage: kind.symbol) {
+                                    field.kind = kind; field.type = kind.storageType
+
+                                }
+                            }
+                        }
+                    }
                 } label: {
                     Image(systemName: "rectangle.stack")
                 }
@@ -390,7 +433,14 @@ private struct CustomFieldEditRow: View {
     private var value: some View {
         switch field.type {
         case .hidden:
-            ConcealedValueField(label: displayName, value: $field.value)
+            if field.kind == .securityQuestion {
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    TextField("Question", text: structuredPart(0)).accessibilityLabel("Question for \(displayName)")
+                    ConcealedValueField(label: "Answer for " + displayName, value: Binding(get: { structuredPart(1).wrappedValue }, set: { structuredPart(1).wrappedValue = $0 ?? "" }))
+                }
+            } else {
+                ConcealedValueField(label: displayName, value: $field.value)
+            }
         case .boolean:
             Toggle(displayName, isOn: Binding(
                 get: { field.value == "true" },
@@ -403,11 +453,60 @@ private struct CustomFieldEditRow: View {
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("\(displayName), linked to \(field.linkedId?.displayName ?? "another field")")
         default:
+            if field.kind == .country {
+                CountryField(label: displayName, value: rawText)
+            } else if field.kind == .choice {
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    TextField("Value", text: rawText).accessibilityLabel(displayName)
+                    TextField("Choices, one per line", text: Binding(get: { field.choices.joined(separator: "\n") }, set: { field.choices = $0.components(separatedBy: "\n") }), axis: .vertical)
+                        .accessibilityLabel("Choices for \(displayName)")
+                    Menu("Choose Value") {
+                        ForEach(Array(field.choices.enumerated()), id: \.offset) { _, option in
+                            Button(option) { field.value = option }
+                        }
+                    }
+                    if let value = field.value, !value.isEmpty, !field.choices.contains(value) {
+                        InlineNotice(message: "Value is not in the choices. It will be saved as typed.", isError: true)
+                    }
+                }
+            } else if field.kind == .date || field.kind == .monthYear {
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    TextField(field.kind == .monthYear ? "YYYY-MM" : "YYYY-MM-DD", text: rawText)
+                        .accessibilityLabel(displayName)
+                    DatePicker("Choose date", selection: Binding(get: {
+                        storageDateFormatter.date(from: (field.value ?? "") + (field.kind == .monthYear ? "-01" : "")) ?? Date()
+                    }, set: {
+                        let date = storageDateFormatter.string(from: $0)
+                        field.value = field.kind == .monthYear ? String(date.prefix(7)) : date
+                    }), displayedComponents: .date)
+                }
+            } else if field.kind == .multiline || field.kind == .address {
+                TextField(displayName, text: rawText, axis: .vertical)
+                    .accessibilityLabel(displayName)
+            } else if field.kind == .currency {
+                CurrencyCustomFieldInput(value: rawText, label: displayName)
+            } else {
             TextField(displayName, text: Binding(get: { field.value ?? "" }, set: { field.value = $0.isEmpty ? nil : $0 }),
                       prompt: Text("Value"))
                 .labelsHidden()
                 .accessibilityLabel("Value of \(displayName)")
+            }
         }
+    }
+    private func structuredPart(_ index: Int) -> Binding<String> {
+        Binding(get: {
+            let parts = (field.value ?? "").split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            return parts.indices.contains(index) ? String(parts[index]) : ""
+        }, set: { new in
+            let parts = (field.value ?? "").split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            field.value = index == 0 ? new + "\n" + (parts.count > 1 ? parts[1] : "") : (parts.first ?? "") + "\n" + new
+        })
+    }
+    private var rawText: Binding<String> { Binding(get: { field.value ?? "" }, set: { field.value = $0.isEmpty ? nil : $0 }) }
+    private var storageDateFormatter: DateFormatter {
+        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
     }
 }
 
@@ -489,5 +588,30 @@ nonisolated enum LinkedFieldChoices {
         var number = 2
         while taken.contains("\(base) \(number)") { number += 1 }
         return "\(base) \(number)"
+    }
+}
+
+private struct CurrencyCustomFieldInput: View {
+    @Binding var value: String
+    let label: String
+    @State private var search = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            TextField("Amount ISO-code (12.50 USD)", text: $value)
+                .accessibilityLabel("Amount and currency of \(label)")
+            TextField("Search ISO currency codes", text: $search)
+                .accessibilityLabel("Search currency for \(label)")
+            Menu("Choose Currency") {
+                ForEach(Locale.commonISOCurrencyCodes.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }.sorted(), id: \.self) { code in
+                    Button(code) {
+                        let parts = value.split(separator: " ", omittingEmptySubsequences: false)
+                        // Only replace a recognizable code; preserve all invalid amount text.
+                        if let last = parts.last, Locale.commonISOCurrencyCodes.contains(String(last)) {
+                            value = parts.dropLast().joined(separator: " ") + " " + code
+                        } else { value += " " + code }
+                    }
+                }
+            }
+        }
     }
 }

@@ -81,6 +81,8 @@
 		1E75F6E9B3CA5CF2A0539188 /* RankedSearchVaultUseCaseImplTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCB919DE0D9EB15F0A2A96F1 /* RankedSearchVaultUseCaseImplTests.swift */; };
 		1F3CF9A21A2654FB0F694B04 /* OnePasswordImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2765AC4163CA1C840F264682 /* OnePasswordImportTests.swift */; };
 		1F97AB37768BB4E4E4604345 /* CustomFieldSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9983692E0623612203429BD3 /* CustomFieldSections.swift */; };
+		11A8DF91056B494C8E6BA1E2 /* LegacyCustomFieldNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5059FF78F944474BC29F4CE /* LegacyCustomFieldNormalizer.swift */; };
+		C5A6DB699E33463499396C85 /* CustomFieldKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 733DCD26499D47A6AE7CCEB2 /* CustomFieldKind.swift */; };
 		1FC55D23BB30920633C541A2 /* CryptoKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C340A16364825F197FE1A2E9 /* CryptoKeys.swift */; };
 		202F7D84D89C2D1C01C1DCDB /* EquivalentDomainsMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07A7B9A214FA48F7502B404 /* EquivalentDomainsMapper.swift */; };
 		20F769127D70C2CCE072D61B /* SecurityCheckAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 244CF617BE4AEB3F199862D8 /* SecurityCheckAnalyzer.swift */; };
@@ -230,6 +232,7 @@
 		61978BC025955AF669ADDCB5 /* SecurityCheckDismissals.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8820CE135270DB69633BC2 /* SecurityCheckDismissals.swift */; };
 		61B601A2D40BDCE2C6D9D25E /* OrganizationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 818052DF19016B63DE194F73 /* OrganizationPolicy.swift */; };
 		622D1FDECF3165742E05F94F /* SettingsSyncRepositoryImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89C0F7E0C7514DA89CDFCA70 /* SettingsSyncRepositoryImpl.swift */; };
+		CC2051A2424BA6CCEC6A876D /* PasskeyAliasStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46351CAB74B2B94B6517F0B1 /* PasskeyAliasStore.swift */; };
 		62BC17A95347F6304BC71EBD /* RootViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDC5DC21FB665F8964B9A8C1 /* RootViewModel.swift */; };
 		62CEE757EB7C578CA243CADE /* VaultKeyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D046CBDC42DA81CA36CA4C84 /* VaultKeyService.swift */; };
 		631B747BAAEE1313844F10DA /* VaultBrowserViewModel+List.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4FB0C6D4460822FE2A86E21 /* VaultBrowserViewModel+List.swift */; };
@@ -303,6 +306,7 @@
 		871D5B43142B09B29F68E358 /* PasskeyAuthenticatorImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84442CFA3EFA02252EE00075 /* PasskeyAuthenticatorImpl.swift */; };
 		8752ACF0CA0778A86082EDDD /* ZipFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E3EAEAA13F85BC81C71004 /* ZipFixture.swift */; };
 		875DA509412E7D0F165D992B /* CipherMapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EB94BC6E5D8F5BF78953400 /* CipherMapperTests.swift */; };
+		EE0464D053A6D899BC73B1C8 /* PasskeyAliasStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD40CE4DADB988BA0F845DFA /* PasskeyAliasStoreTests.swift */; };
 		886B022AEC2393E467D46463 /* PrivacyShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182EE6C60869C0B4B6AF8F24 /* PrivacyShield.swift */; };
 		88A75AF715AE4E0617AB67B9 /* EmailForwarders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 074FE628D7FCE610D0DBEFB8 /* EmailForwarders.swift */; };
 		88EF584AB640F55215637815 /* VaultBrowserViewModel+Refresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D2015CC4121565EA21F079A /* VaultBrowserViewModel+Refresh.swift */; };
@@ -426,7 +430,11 @@
 		C550352F90CC191176B274CB /* ItemDuplicate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC7196CD11B37D84D1B49E8 /* ItemDuplicate.swift */; };
 		C5618B3CD8152A72F89CE447 /* VaultPassAPIClientPreLoginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B89E0ECC2D8359E451749F /* VaultPassAPIClientPreLoginTests.swift */; };
 		C59B0D812D6D4269B670EC2A /* SidebarSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C5EEA141F6A6DB74166111C /* SidebarSelectionTests.swift */; };
+		0FF2E5440756F9B251A9631C /* ItemAutomaticIconTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */; };
+		54FE7C3C80D687874757AD3C /* PasskeyAliasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCE44F37C689159509671582 /* PasskeyAliasTests.swift */; };
 		C5AF17AF71D74FE673203C18 /* CustomFieldSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9983692E0623612203429BD3 /* CustomFieldSections.swift */; };
+		A5D4F28E0AEE4815A6C4450C /* LegacyCustomFieldNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5059FF78F944474BC29F4CE /* LegacyCustomFieldNormalizer.swift */; };
+		A180266EDD7D49388BA5CDB0 /* CustomFieldKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 733DCD26499D47A6AE7CCEB2 /* CustomFieldKind.swift */; };
 		C5DC0898B1E0EF4C36D0D738 /* VaultBrowserViewModel+Undo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5828469225BF2DE184DE0FB5 /* VaultBrowserViewModel+Undo.swift */; };
 		C7D1D2FA7BEB90973A049BBE /* SecretGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38398D9A61A8624CAABC6A2F /* SecretGate.swift */; };
 		C7ED4B3889F954D969C5E010 /* PasswordHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44761F81888AE72AB32F3DD9 /* PasswordHistoryView.swift */; };
@@ -477,10 +485,13 @@
 		DF97959A082DDA4B714FB10E /* SearchScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEE94A4663674398FFD9986C /* SearchScreen.swift */; };
 		DFAC4576F94573295CF6584B /* CustomField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486A6B9D1368AA2C252B8436 /* CustomField.swift */; };
 		DFF70AFF79D2DA99A936D42F /* AuthenticatorMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FC07109B5B6CD48A8BABBC5 /* AuthenticatorMigration.swift */; };
+		E33EC72D4D269CC76F5A3B69 /* ItemAutomaticIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 184CCD0B1DEA4768136A6102 /* ItemAutomaticIcon.swift */; };
+		E0F0B3273AF372C8C16722B9 /* PasskeyAlias.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6A7476B01474B19D2F88730 /* PasskeyAlias.swift */; };
 		DFF7C5C1749525E1DC51E4AF /* RawCipher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 191B983FC1B1DA5EE7ACDC39 /* RawCipher.swift */; };
 		E0A4B094B30845552C85B8F4 /* VaultRepositoryImpl+Passkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5D2545CF47E0EE05F0AF28B /* VaultRepositoryImpl+Passkeys.swift */; };
 		E0EFABD3C1B413F78678AAD7 /* LoginLinkOpener.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AEB9FFE87CDF752A399440D /* LoginLinkOpener.swift */; };
 		E100172D4C03E6AFA62D448A /* CustomFieldSectionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335CDAD94C1466FE30FDA97B /* CustomFieldSectionsTests.swift */; };
+		837E07DAE938415DBA11468D /* CustomFieldKindTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8FD70A770F844A49D147C40 /* CustomFieldKindTests.swift */; };
 		E100C85B5C263886229A982B /* ItemEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E623F49BF675E422E4A18B0E /* ItemEditView.swift */; };
 		E14BCF385A7DB98C3246A248 /* AttachmentEntityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC268E8039B283EB6F030B60 /* AttachmentEntityTests.swift */; };
 		E17DA769E7B983DDBCA1196C /* OrgCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C06BE9A568DA2D1F6242790 /* OrgCollection.swift */; };
@@ -512,6 +523,7 @@
 		EFFC068243A48435E6CFE880 /* AttachmentCryptoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BCD7F5AA409C662096F9A9F /* AttachmentCryptoTests.swift */; };
 		F161D418F4BCDAB989451922 /* SyncRepositoryImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26B20EC41EF72BC54CC328D4 /* SyncRepositoryImpl.swift */; };
 		F2CAECA98752B42527D3B37E /* CardBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE7B4F3BA88BA0AEB6107E3 /* CardBackground.swift */; };
+		431A225A44E7815457BFD8D6 /* SyncIssueDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C72CBF8759F84D7E1398864 /* SyncIssueDiagnostics.swift */; };
 		F2EACF3F991061BFFF2A1D8F /* VaultBrowserViewModel+Clipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 715217EB67B5CB76BA56B7B3 /* VaultBrowserViewModel+Clipboard.swift */; };
 		F3C9563266676C2482942CA0 /* VaultBrowserViewModel+Trash.swift in Sources */ = {isa = PBXBuildFile; fileRef = D95BCF6A048203F6B62629A8 /* VaultBrowserViewModel+Trash.swift */; };
 		F3EE7BFA04A98AA4E905D996 /* public_suffix_list.dat in Resources */ = {isa = PBXBuildFile; fileRef = D6B08D9A99ED728DE5ABBF66 /* public_suffix_list.dat */; };
@@ -646,6 +658,7 @@
 		1D8DD026B55DE229D53C282E /* AttachmentBatchViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AttachmentBatchViewModel.swift; path = ../VaultPass/Presentation/Vault/Attachments/AttachmentBatchViewModel.swift; sourceTree = "<group>"; };
 		1DB81AAB3FCF0E567BB208C8 /* BughuntRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BughuntRegressionTests.swift; sourceTree = "<group>"; };
 		1EB94BC6E5D8F5BF78953400 /* CipherMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CipherMapperTests.swift; sourceTree = "<group>"; };
+		AD40CE4DADB988BA0F845DFA /* PasskeyAliasStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAliasStoreTests.swift; sourceTree = "<group>"; };
 		1FB4BCEFBD55B816AAE5DB46 /* VaultPassCredentialProvider.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VaultPassCredentialProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2078D3E3FAFEB90C651B02F3 /* PolicyDecodingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolicyDecodingTests.swift; sourceTree = "<group>"; };
 		20C669427C55F5AE659AFFF7 /* CredentialTransferHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialTransferHistory.swift; sourceTree = "<group>"; };
@@ -677,12 +690,15 @@
 		2B5DDFFC8A9C3BB09B5624F1 /* AttachmentTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentTransferTests.swift; sourceTree = "<group>"; };
 		2C039D3298E902A97B57660C /* SendFeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendFeatureTests.swift; sourceTree = "<group>"; };
 		2C5EEA141F6A6DB74166111C /* SidebarSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarSelectionTests.swift; sourceTree = "<group>"; };
+		62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemAutomaticIconTests.swift; sourceTree = "<group>"; };
+		FCE44F37C689159509671582 /* PasskeyAliasTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAliasTests.swift; sourceTree = "<group>"; };
 		2E38AC811C875235B735AE44 /* URIMatchRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URIMatchRulesTests.swift; sourceTree = "<group>"; };
 		2FEF5D913547A0D934794EDD /* UnlockViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = UnlockViewModel.swift; path = ../VaultPass/Presentation/Unlock/UnlockViewModel.swift; sourceTree = "<group>"; };
 		316889C200C82CAF28C71F30 /* GenerateTOTPCodeUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenerateTOTPCodeUseCase.swift; sourceTree = "<group>"; };
 		32D5CDB1E95CC7B15E47BB6A /* SyncStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SyncStatusView.swift; path = ../VaultPass/Presentation/Vault/Sidebar/SyncStatusView.swift; sourceTree = "<group>"; };
 		3301937D4722FE05E26652CD /* SearchVaultUseCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchVaultUseCase.swift; sourceTree = "<group>"; };
 		335CDAD94C1466FE30FDA97B /* CustomFieldSectionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomFieldSectionsTests.swift; sourceTree = "<group>"; };
+		E8FD70A770F844A49D147C40 /* CustomFieldKindTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomFieldKindTests.swift; sourceTree = "<group>"; };
 		3388D9B43546D3CC778575FC /* PasswordHistoryRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasswordHistoryRule.swift; sourceTree = "<group>"; };
 		340D3A693C0B7BC644527719 /* RenameFolderUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenameFolderUseCaseImpl.swift; sourceTree = "<group>"; };
 		340D6B1FB6FE8F3900D83D21 /* SSHKeyDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SSHKeyDetailView.swift; path = ../VaultPass/Presentation/Vault/Detail/SSHKeyDetailView.swift; sourceTree = "<group>"; };
@@ -842,6 +858,7 @@
 		8780D46ED1980AE199393E13 /* AccountRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AccountRow.swift; path = ../VaultPass/Presentation/Components/AccountRow.swift; sourceTree = "<group>"; };
 		879772FFD0C3A41B652A7C68 /* UsernameGeneration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsernameGeneration.swift; sourceTree = "<group>"; };
 		89C0F7E0C7514DA89CDFCA70 /* SettingsSyncRepositoryImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSyncRepositoryImpl.swift; sourceTree = "<group>"; };
+		46351CAB74B2B94B6517F0B1 /* PasskeyAliasStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAliasStore.swift; sourceTree = "<group>"; };
 		89DEE3A6154A8DB00115B14E /* VaultRepositoryImplTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultRepositoryImplTests.swift; sourceTree = "<group>"; };
 		8A87B3283675E1EA810EB844 /* SafeZipArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeZipArchive.swift; sourceTree = "<group>"; };
 		8A9295849A8632F5EA05C4F2 /* DeleteVaultItemUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteVaultItemUseCaseImpl.swift; sourceTree = "<group>"; };
@@ -866,6 +883,8 @@
 		983A684676249511025F2993 /* VaultBrowserViewModel+Favorites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VaultBrowserViewModel+Favorites.swift"; path = "../VaultPass/Presentation/Vault/VaultBrowserViewModel+Favorites.swift"; sourceTree = "<group>"; };
 		9859D612B8F73A92216595C7 /* ItemEditViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ItemEditViewModel.swift; path = ../VaultPass/Presentation/Vault/Edit/ItemEditViewModel.swift; sourceTree = "<group>"; };
 		9983692E0623612203429BD3 /* CustomFieldSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomFieldSections.swift; sourceTree = "<group>"; };
+		B5059FF78F944474BC29F4CE /* LegacyCustomFieldNormalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyCustomFieldNormalizer.swift; sourceTree = "<group>"; };
+		733DCD26499D47A6AE7CCEB2 /* CustomFieldKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomFieldKind.swift; sourceTree = "<group>"; };
 		999A6069D402084027D0D3C6 /* SecureWipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureWipe.swift; sourceTree = "<group>"; };
 		9A133D6983BA4D3503689ABD /* VaultPassUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VaultPassUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		9B3EEEB9FAD0A16A8A17FA28 /* ItemFieldDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemFieldDiff.swift; sourceTree = "<group>"; };
@@ -880,10 +899,13 @@
 		9DFFED9321417A00331A6C95 /* SyncTimestampRepositoryImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncTimestampRepositoryImpl.swift; sourceTree = "<group>"; };
 		9E9FB9D6E5AC16CD3DA298A5 /* SafariInlineMenuPreference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariInlineMenuPreference.swift; sourceTree = "<group>"; };
 		9EE7B4F3BA88BA0AEB6107E3 /* CardBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CardBackground.swift; path = ../VaultPass/Presentation/Components/CardBackground.swift; sourceTree = "<group>"; };
+		4C72CBF8759F84D7E1398864 /* SyncIssueDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SyncIssueDiagnostics.swift; path = ../VaultPass/Presentation/Components/SyncIssueDiagnostics.swift; sourceTree = "<group>"; };
 		9F06BED58ACC1CE071896E59 /* AccessibilityIdentifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AccessibilityIdentifiers.swift; path = ../VaultPass/Presentation/AccessibilityIdentifiers.swift; sourceTree = "<group>"; };
 		9F5BAA33EAD98CD808F9EF0D /* VaultPassAPIClient+Sync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultPassAPIClient+Sync.swift"; sourceTree = "<group>"; };
 		9FBCA7DEC4E5FECA0DD2A10E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		9FC07109B5B6CD48A8BABBC5 /* AuthenticatorMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticatorMigration.swift; sourceTree = "<group>"; };
+		184CCD0B1DEA4768136A6102 /* ItemAutomaticIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemAutomaticIcon.swift; sourceTree = "<group>"; };
+		B6A7476B01474B19D2F88730 /* PasskeyAlias.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAlias.swift; sourceTree = "<group>"; };
 		A07A7B9A214FA48F7502B404 /* EquivalentDomainsMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquivalentDomainsMapper.swift; sourceTree = "<group>"; };
 		A0E1CE8C34A891501CE173E2 /* LoginUseCaseImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginUseCaseImpl.swift; sourceTree = "<group>"; };
 		A0FCE41CBDEE1134AD48022A /* CustomFieldsEditSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CustomFieldsEditSection.swift; path = ../VaultPass/Presentation/Vault/Edit/CustomFieldsEditSection.swift; sourceTree = "<group>"; };
@@ -1184,6 +1206,7 @@
 				4E61E7615E3E904059CFF42A /* CredentialExchangeUseCaseTests.swift */,
 				B3DFDCCC37C88B12592519B5 /* CredentialTransferHistoryTests.swift */,
 				335CDAD94C1466FE30FDA97B /* CustomFieldSectionsTests.swift */,
+				E8FD70A770F844A49D147C40 /* CustomFieldKindTests.swift */,
 				8755916303F17B2C4F24C480 /* DeleteRestoreVaultItemUseCaseTests.swift */,
 				F6024E0465E5367D3E1335BA /* DraftVaultItemTests.swift */,
 				E08E03089CC691DD983969B5 /* EditVaultItemUseCaseTests.swift */,
@@ -1208,6 +1231,8 @@
 				66521F4448BB995E5AC318A2 /* SecurityCheckAnalyzerTests.swift */,
 				09C0829CC7C547312254E8E6 /* SecurityLockPolicyTests.swift */,
 				2C5EEA141F6A6DB74166111C /* SidebarSelectionTests.swift */,
+				62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */,
+				FCE44F37C689159509671582 /* PasskeyAliasTests.swift */,
 				FB3CE9D8474EA819B6982602 /* TOTPCodeTests.swift */,
 				250E7EBB452F7A90F2FD36D8 /* TOTPSeedParserTests.swift */,
 				2E38AC811C875235B735AE44 /* URIMatchRulesTests.swift */,
@@ -1240,6 +1265,7 @@
 				1DB81AAB3FCF0E567BB208C8 /* BughuntRegressionTests.swift */,
 				1BB1B6BA6424C7D4817931C8 /* CipherMapperReverseTests.swift */,
 				1EB94BC6E5D8F5BF78953400 /* CipherMapperTests.swift */,
+				AD40CE4DADB988BA0F845DFA /* PasskeyAliasStoreTests.swift */,
 				815B920014C85FD671153D34 /* CipherRoundTripTests.swift */,
 				7EB8DAA2FA2FCCD7B2DF0EB1 /* CollectionUseCaseTests.swift */,
 				470F000E40BABCC5A0A67B32 /* CredentialExchangeMapperTests.swift */,
@@ -1543,6 +1569,7 @@
 				F8870E3B1514E3A59025F699 /* AppPasteboard.swift */,
 				C136F1F373E3754632C92968 /* AttachmentIconService.swift */,
 				9EE7B4F3BA88BA0AEB6107E3 /* CardBackground.swift */,
+				4C72CBF8759F84D7E1398864 /* SyncIssueDiagnostics.swift */,
 				DBA9A5A46699E604F78EFC51 /* DeviceWording.swift */,
 				9746CB8259E1902F0B644695 /* FaviconView.swift */,
 				F5DD32E992AF00032BAB5905 /* FieldDrag.swift */,
@@ -1617,8 +1644,12 @@
 			children = (
 				089062F3C3A8FD2207BA008B /* AppDefaults.swift */,
 				9FC07109B5B6CD48A8BABBC5 /* AuthenticatorMigration.swift */,
+				184CCD0B1DEA4768136A6102 /* ItemAutomaticIcon.swift */,
+				B6A7476B01474B19D2F88730 /* PasskeyAlias.swift */,
 				86DAF3AE8A74099E2F1A9A9A /* CountryRegion.swift */,
 				9983692E0623612203429BD3 /* CustomFieldSections.swift */,
+				B5059FF78F944474BC29F4CE /* LegacyCustomFieldNormalizer.swift */,
+				733DCD26499D47A6AE7CCEB2 /* CustomFieldKind.swift */,
 				6CC7196CD11B37D84D1B49E8 /* ItemDuplicate.swift */,
 				9B3EEEB9FAD0A16A8A17FA28 /* ItemFieldDiff.swift */,
 				0EA33987FA6DFF64BB1F96B2 /* ItemIconAttachment.swift */,
@@ -1704,6 +1735,7 @@
 				FA85D1A287C88BE286559D4A /* PendingPasskeyChangeConsumer.swift */,
 				F7516D8CAA0BF519554846C9 /* PendingPasskeyChangeQueue.swift */,
 				89C0F7E0C7514DA89CDFCA70 /* SettingsSyncRepositoryImpl.swift */,
+				46351CAB74B2B94B6517F0B1 /* PasskeyAliasStore.swift */,
 				26B20EC41EF72BC54CC328D4 /* SyncRepositoryImpl.swift */,
 				9DFFED9321417A00331A6C95 /* SyncTimestampRepositoryImpl.swift */,
 				0882ABD7C69B86D95FA49880 /* VaultFileUseCasesImpl.swift */,
@@ -2252,6 +2284,8 @@
 				13E08C1C0B2EA1752704532C /* AuthRepositoryImpl.swift in Sources */,
 				ABDF2B584853214ABB9D9F0B /* AuthScreens.swift in Sources */,
 				DFF70AFF79D2DA99A936D42F /* AuthenticatorMigration.swift in Sources */,
+				E33EC72D4D269CC76F5A3B69 /* ItemAutomaticIcon.swift in Sources */,
+				E0F0B3273AF372C8C16722B9 /* PasskeyAlias.swift in Sources */,
 				3C967CCC8F70DADFE0859E92 /* BiometricEnrollmentPromptView.swift in Sources */,
 				50FEF45BF8641D9CDA886C6E /* BiometricKeychainService.swift in Sources */,
 				E2CCAE86618706627E38BD97 /* BiometricKeychainServiceImpl.swift in Sources */,
@@ -2261,6 +2295,7 @@
 				2A41352D0CBD94420BB0D527 /* BreachLookupHasher.swift in Sources */,
 				D1F71B1BAC7ADB3B026053FA /* CSVVaultFileMapper.swift in Sources */,
 				F2CAECA98752B42527D3B37E /* CardBackground.swift in Sources */,
+				431A225A44E7815457BFD8D6 /* SyncIssueDiagnostics.swift in Sources */,
 				8454BAD743A81C38AD9CB7DE /* CardDetailView.swift in Sources */,
 				BC86D60BA0E050DC9375667F /* CardEditForm.swift in Sources */,
 				416FB7F34B34846CB61DDFB3 /* CheckBreachedPasswordsUseCase.swift in Sources */,
@@ -2289,6 +2324,8 @@
 				505501B3048E55A83AA27B3B /* CryptographicRandomnessProvider.swift in Sources */,
 				DFAC4576F94573295CF6584B /* CustomField.swift in Sources */,
 				C5AF17AF71D74FE673203C18 /* CustomFieldSections.swift in Sources */,
+				A5D4F28E0AEE4815A6C4450C /* LegacyCustomFieldNormalizer.swift in Sources */,
+				A180266EDD7D49388BA5CDB0 /* CustomFieldKind.swift in Sources */,
 				7A3C9A00C440F211869B9FB4 /* CustomFieldSettingsView.swift in Sources */,
 				F7320A250562698595FF3304 /* CustomFieldsEditSection.swift in Sources */,
 				E8195E4E38DEF59F850DB724 /* CustomFieldsSection.swift in Sources */,
@@ -2459,6 +2496,7 @@
 				7C909A8E90C921EDDF79F71E /* SettingsScreen.swift in Sources */,
 				19EA9AC9D7A6F97C5145424B /* SettingsSyncRepository.swift in Sources */,
 				622D1FDECF3165742E05F94F /* SettingsSyncRepositoryImpl.swift in Sources */,
+				CC2051A2424BA6CCEC6A876D /* PasskeyAliasStore.swift in Sources */,
 				77901D1DC23BCD1B13DBD9FA /* SettingsSyncViewModel.swift in Sources */,
 				6C39B9C5736F0351CAB375EB /* SharingSheets.swift in Sources */,
 				45E05FBC429FF7CF9D1EB9EF /* SidebarSections.swift in Sources */,
@@ -2577,6 +2615,8 @@
 				F5F2D55517B1D5D34FDD51E2 /* CryptoKeys.swift in Sources */,
 				A755FA53C4C8B40E1DC0DAC5 /* CustomField.swift in Sources */,
 				1F97AB37768BB4E4E4604345 /* CustomFieldSections.swift in Sources */,
+				11A8DF91056B494C8E6BA1E2 /* LegacyCustomFieldNormalizer.swift in Sources */,
+				C5A6DB699E33463499396C85 /* CustomFieldKind.swift in Sources */,
 				8F452B8F54E276D4CB0EC439 /* DesignSystem.swift in Sources */,
 				BF616CFC87175B6725B26CD6 /* DraftVaultItem.swift in Sources */,
 				C511E9E52E7C612C85CAEE13 /* EncString.swift in Sources */,
@@ -2659,6 +2699,7 @@
 				5377515F96D2F48CE24D74AA /* BughuntRegressionTests.swift in Sources */,
 				328A58DFA7350C01BF464A12 /* CipherMapperReverseTests.swift in Sources */,
 				875DA509412E7D0F165D992B /* CipherMapperTests.swift in Sources */,
+				EE0464D053A6D899BC73B1C8 /* PasskeyAliasStoreTests.swift in Sources */,
 				4F730F89A6407D88A691840D /* CipherRoundTripTests.swift in Sources */,
 				C4E0F3083F81E7DCDC8C1D30 /* CollectionPermissionTests.swift in Sources */,
 				485FE901CB7E10D519A20149 /* CollectionUseCaseTests.swift in Sources */,
@@ -2668,6 +2709,7 @@
 				D636CB5D172E554ABF70A38D /* CredentialTransferHistoryTests.swift in Sources */,
 				8C4C9F112F01E8306AFB9AFC /* CryptoKeysSerializationTests.swift in Sources */,
 				E100172D4C03E6AFA62D448A /* CustomFieldSectionsTests.swift in Sources */,
+				837E07DAE938415DBA11468D /* CustomFieldKindTests.swift in Sources */,
 				FB2837AA21EEF5DA01D0B578 /* DecryptCancellationTests.swift in Sources */,
 				F9B55C16D9AD9360432D9007 /* DeleteRestoreVaultItemUseCaseTests.swift in Sources */,
 				580884368B2B5CDCD1D0E2EA /* DraftVaultItemTests.swift in Sources */,
@@ -2736,6 +2778,8 @@
 				097D701C6CCA8FE5E2E0AC19 /* SettingsSyncRepositoryTests.swift in Sources */,
 				CFF76BE991974ED387ADE541 /* SharingTests.swift in Sources */,
 				C59B0D812D6D4269B670EC2A /* SidebarSelectionTests.swift in Sources */,
+				0FF2E5440756F9B251A9631C /* ItemAutomaticIconTests.swift in Sources */,
+				54FE7C3C80D687874757AD3C /* PasskeyAliasTests.swift in Sources */,
 				EA16042C9A61D006F7EB8690 /* SteamGuardTOTPTests.swift in Sources */,
 				465A9FC98A3649A696F265F7 /* StubURLProtocol.swift in Sources */,
 				E398F2383FCF58778E4F51BD /* SyncRepositoryImplTests.swift in Sources */,

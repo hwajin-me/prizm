@@ -39,12 +39,30 @@ nonisolated struct DraftLoginURI: Equatable, Identifiable {
 nonisolated struct DraftCustomField: Equatable {
     var name: String
     var value: String?
-    /// Read-only: field type changes are out of scope for v1 editing.
-    let type: CustomFieldType
+    /// Bitwarden wire type; rich semantics are stored in sections metadata.
+    var type: CustomFieldType
+    var kind: CustomFieldKind? = nil
+    var choices: [String] = []
+    var country: String? = nil
     /// Non-nil only when `type == .linked`.
     let linkedId: LinkedFieldId?
+    /// Importer JSON that the editor shows as plain text. Saving writes the stored form back
+    /// unless the value was edited, so an unrelated change never rewrites this field.
+    private let legacy: (stored: String, shown: String, kind: CustomFieldKind?)?
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.name == b.name && a.value == b.value && a.type == b.type && a.kind == b.kind
+            && a.choices == b.choices && a.country == b.country && a.linkedId == b.linkedId
+    }
+
+    /// The stored form of an untouched legacy value; nil once the value, kind or type was edited.
+    var untouchedLegacyValue: String? {
+        guard let legacy, type == .text, value == legacy.shown, kind == legacy.kind else { return nil }
+        return legacy.stored
+    }
 
     init(name: String, type: CustomFieldType) {
+        self.legacy = nil
         self.name = name
         self.value = type == .boolean ? "false" : nil
         self.type = type
@@ -53,7 +71,16 @@ nonisolated struct DraftCustomField: Equatable {
 
     init(_ source: CustomField) {
         self.name = source.name
-        self.value = source.value
+        if source.type == .text, let stored = source.value,
+           case let normalized = LegacyCustomFieldNormalizer.normalize(stored), normalized.kind != nil {
+            self.value = normalized.value
+            self.kind = normalized.kind
+            self.legacy = (stored, normalized.value, normalized.kind)
+        } else {
+            self.value = source.value
+            self.kind = nil
+            self.legacy = nil
+        }
         self.type = source.type
         self.linkedId = source.linkedId
     }
@@ -82,7 +109,7 @@ nonisolated struct DraftLoginContent: Equatable {
         self.uris = source.uris.map(DraftLoginURI.init)
         self.totp = source.totp
         self.notes = source.notes
-        self.customFields = source.customFields.map(DraftCustomField.init)
+        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
     }
 }
 
@@ -107,7 +134,7 @@ nonisolated struct DraftCardContent: Equatable {
         self.expYear = source.expYear
         self.code = source.code
         self.notes = source.notes
-        self.customFields = source.customFields.map(DraftCustomField.init)
+        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
     }
 }
 
@@ -156,7 +183,7 @@ nonisolated struct DraftIdentityContent: Equatable {
         self.passportNumber = source.passportNumber
         self.licenseNumber = source.licenseNumber
         self.notes = source.notes
-        self.customFields = source.customFields.map(DraftCustomField.init)
+        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
     }
 }
 
@@ -169,7 +196,7 @@ nonisolated struct DraftSecureNoteContent: Equatable {
 
     init(_ source: SecureNoteContent) {
         self.notes = source.notes
-        self.customFields = source.customFields.map(DraftCustomField.init)
+        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
     }
 }
 
@@ -190,7 +217,7 @@ nonisolated struct DraftSSHKeyContent: Equatable {
         self.publicKey = source.publicKey
         self.keyFingerprint = source.keyFingerprint
         self.notes = source.notes
-        self.customFields = source.customFields.map(DraftCustomField.init)
+        self.customFields = CustomFieldSectionDraft(source.customFields.map(DraftCustomField.init)).entries.map(\.field)
     }
 }
 
@@ -353,16 +380,16 @@ extension VaultItem {
                     uris: c.uris.filter { !$0.uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { LoginURI(uri: $0.uri, matchType: $0.matchType, sourceIndex: $0.sourceIndex) },
                     totp: c.totp,
                     notes: c.notes,
-                    customFields: c.customFields.map {
-                        CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
+                    customFields: CustomFieldSectionDraft(c.customFields).fields().map {
+                        CustomField(name: $0.name, value: $0.canonicalValue, type: $0.type, linkedId: $0.linkedId)
                     },
                     passkeys: c.passkeys
                 ))
             case .secureNote(let c):
                 return .secureNote(SecureNoteContent(
                     notes: c.notes,
-                    customFields: c.customFields.map {
-                        CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
+                    customFields: CustomFieldSectionDraft(c.customFields).fields().map {
+                        CustomField(name: $0.name, value: $0.canonicalValue, type: $0.type, linkedId: $0.linkedId)
                     }
                 ))
             case .card(let c):
@@ -374,8 +401,8 @@ extension VaultItem {
                     expYear: c.expYear,
                     code: c.code,
                     notes: c.notes,
-                    customFields: c.customFields.map {
-                        CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
+                    customFields: CustomFieldSectionDraft(c.customFields).fields().map {
+                        CustomField(name: $0.name, value: $0.canonicalValue, type: $0.type, linkedId: $0.linkedId)
                     }
                 ))
             case .identity(let c):
@@ -399,8 +426,8 @@ extension VaultItem {
                     passportNumber: c.passportNumber,
                     licenseNumber: c.licenseNumber,
                     notes: c.notes,
-                    customFields: c.customFields.map {
-                        CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
+                    customFields: CustomFieldSectionDraft(c.customFields).fields().map {
+                        CustomField(name: $0.name, value: $0.canonicalValue, type: $0.type, linkedId: $0.linkedId)
                     }
                 ))
             case .sshKey(let c):
@@ -409,8 +436,8 @@ extension VaultItem {
                     publicKey: c.publicKey,
                     keyFingerprint: c.keyFingerprint,
                     notes: c.notes,
-                    customFields: c.customFields.map {
-                        CustomField(name: $0.name, value: $0.value, type: $0.type, linkedId: $0.linkedId)
+                    customFields: CustomFieldSectionDraft(c.customFields).fields().map {
+                        CustomField(name: $0.name, value: $0.canonicalValue, type: $0.type, linkedId: $0.linkedId)
                     }
                 ))
             }

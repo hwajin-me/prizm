@@ -80,6 +80,12 @@ nonisolated enum AccessibilityID {
 
     // MARK: - Verification codes
 
+    enum Passkeys {
+        static let sidebarRow = "sidebar.passkeys"
+        static let list = "passkeys.list"
+        static let emptyState = "passkeys.empty"
+    }
+
     enum VerificationCodes {
         static let list         = "verificationCodes.list"
         static let emptyState   = "verificationCodes.empty"
