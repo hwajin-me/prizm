@@ -33,8 +33,8 @@ remove title text and hide the toolbar background with a soft top scroll edge.
 Settings uses a NavigationSplitView rather than a tab strip. Template categories
 belong to Types, never the Trash header.
 
-AppKit exception: the shared PrizmWindowChrome bridge sets the titlebar separator
+AppKit exception: the shared VaultPassWindowChrome bridge sets the titlebar separator
 and background dragging on attached scene/sheet windows. SwiftUI exposes no view
 modifier for these NSWindow properties; the same configuration is exercised by
-WindowChromeTests. Opt-in PRIZM_RENDER_DIR captures real offscreen theme frames;
+WindowChromeTests. Opt-in VAULTPASS_RENDER_DIR captures real offscreen theme frames;
 it cannot validate active glass compositing, hover states, or live scrolling.

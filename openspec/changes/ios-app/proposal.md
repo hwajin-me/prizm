@@ -1,11 +1,11 @@
 # iOS app
 
 ## Why
-Vaults are needed on the phone as much as on the Mac. People who use Prizm on macOS should find the
+Vaults are needed on the phone as much as on the Mac. People who use VaultPass on macOS should find the
 same items, settings and rules on iPhone and iPad, in a layout that follows 1Password for iOS.
 
 ## What changes
-- A new iPhone and iPad app in `PrizmiOS/` with its own generated Xcode project.
+- A new iPhone and iPad app in `VaultPassiOS/` with its own generated Xcode project.
 - Tabs: Home (favorites, recent, categories, folders, collections, tags), Items, Security Check,
   Settings, Search. Detail and editor views are shared with the Mac.
 - An AutoFill credential provider for passwords, passkeys and one-time codes.

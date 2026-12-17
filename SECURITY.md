@@ -1,6 +1,6 @@
 # Security
 
-Prizm is a password manager. This document explains exactly how it protects your
+VaultPass is a password manager. This document explains exactly how it protects your
 data — what is encrypted, where keys live, what threats it defends against, and what
 it does not. The goal is to let any developer or technically literate user audit the
 implementation and decide whether to trust it. No black boxes.
@@ -11,7 +11,7 @@ implementation and decide whether to trust it. No black boxes.
 
 Please do **not** open a public GitHub issue for security vulnerabilities.
 
-Report privately via GitHub's [Security Advisories](https://github.com/hwajin-me/prizm/security/advisories/new)
+Report privately via GitHub's [Security Advisories](https://github.com/hwajin-me/vaultpass/security/advisories/new)
 or email the maintainer directly (address in the GitHub profile). Include a description
 of the issue, steps to reproduce, and any relevant log output or proof of concept.
 
@@ -54,7 +54,7 @@ read-only.
 - Login data is never filled over plain HTTP (except on this Mac) or into embedded frames. Card data in a
   payment frame, and passport, licence or social security numbers, need an explicit confirmation each time.
 - Items that require the master password again are never filled automatically.
-- To order suggestions, Prizm keeps the time each login was last filled, keyed by the item's random ID,
+- To order suggestions, VaultPass keeps the time each login was last filled, keyed by the item's random ID,
   in the App Group preferences. It holds no name, site or account, stays there while the vault is locked
   (the order would be lost otherwise) and is deleted on sign-out, account change or server change.
 - A QuickType suggestion tapped in another app or browser reaches the provider without the page address
@@ -69,7 +69,7 @@ iCloud key-value storage. Passwords, tokens, keys and vault data are never inclu
 
 ### Clipboard
 
-Copied secrets are marked as concealed and removed after 30 seconds, on lock, on sign-out and when Prizm
+Copied secrets are marked as concealed and removed after 30 seconds, on lock, on sign-out and when VaultPass
 quits, unless something else was copied since.
 
 ### Data in transit
@@ -85,7 +85,7 @@ password itself.
 **Hostile-server defences.** The server is not trusted to choose how much protection
 the master password gets, or how ciphertext is authenticated:
 
-- *KDF floor.* Before anything derived from the master password is sent, Prizm refuses
+- *KDF floor.* Before anything derived from the master password is sent, VaultPass refuses
   parameters below Bitwarden's client minimums (PBKDF2-SHA256 5,000 iterations; Argon2id
   2 iterations, 16 MiB, parallelism 1; source: `bitwarden/clients`
   `libs/key-management/src/models/kdf-config.ts`). PBKDF2 below 600,000 iterations
@@ -102,7 +102,7 @@ the master password gets, or how ciphertext is authenticated:
 - *Organization key pinning (trust on first use).* Organization keys arrive wrapped to
   the user's RSA public key, and the server chooses what it wraps: a malicious server
   can substitute its own key and read items saved into the organization afterwards. The
-  protocol cannot prevent this. Prizm pins an HMAC-SHA256 fingerprint of each
+  protocol cannot prevent this. VaultPass pins an HMAC-SHA256 fingerprint of each
   organization key per account in the Keychain (keyed with a random per-account secret).
   When a key changes, saving into that organization is blocked until the user confirms
   the rotation. **Limits:** the first key seen is trusted; items the server already
@@ -179,7 +179,7 @@ Keychain item protected by `SecAccessControl` with `.biometryCurrentSet`.
 
 The master password is **never** stored in the biometric Keychain item. Only the
 already-derived vault symmetric keys are cached. On biometric unlock, the keys are
-read directly and passed to `PrizmCryptoService.unlockWith(keys:)`, skipping the KDF
+read directly and passed to `VaultPassCryptoService.unlockWith(keys:)`, skipping the KDF
 entirely.
 
 ---
@@ -246,13 +246,13 @@ The server retains the empty metadata record. The client shows a "Retry" action 
 
 ## Verification Codes (TOTP)
 
-Prizm can show the current one-time code for any Login that has a TOTP seed, in the
+VaultPass can show the current one-time code for any Login that has a TOTP seed, in the
 item's detail pane and in a "Codes" list.
 
 - **Where codes come from** — The seed is already in your synced vault and is decrypted with
   the rest of the item. A code is derived from it on demand using RFC 6238 (TOTP) on top of
   RFC 4226 (HOTP), with HMAC-SHA-1, HMAC-SHA-256, or HMAC-SHA-512 as the seed specifies.
-  The HMAC comes from Apple CryptoKit, behind `PrizmCryptoService`; nothing is hand-rolled.
+  The HMAC comes from Apple CryptoKit, behind `VaultPassCryptoService`; nothing is hand-rolled.
   It is verified against the RFC 6238 Appendix B and RFC 4226 Appendix D test vectors.
 - **SHA-1** — SHA-1 is the RFC 6238 default and what almost every service issues. Its known
   weakness is collision resistance, which HMAC does not depend on, so HMAC-SHA-1 is still a

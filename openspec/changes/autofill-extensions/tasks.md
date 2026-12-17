@@ -15,8 +15,8 @@
 - [ ] 4.2 Manual test matrix: Safari, native app, locked/unlocked/offline
 
 ### Phase 2 implementation notes (credential provider only)
-- App Group and shared Keychain entitlement are configured on Prizm and
-  PrizmCredentialProvider; Safari remains out of scope.
+- App Group and shared Keychain entitlement are configured on VaultPass and
+  VaultPassCredentialProvider; Safari remains out of scope.
 - Target, LocalConfig inheritance, dependency and PlugIns embed phase are present.
   Provisioning profile / signed device validation remains pending (unsigned local build).
 - The extension compiles these existing/shared sources explicitly, in addition to
@@ -25,7 +25,7 @@
     OrgCollection, KdfParams, TOTPConfiguration, DraftVaultItem, SidebarSelection.
   - Domain/Repositories: SyncRepository (shared cache error types).
   - Domain/UseCases: CredentialVault.
-  - Data/Crypto: PrizmCryptoService, EncString, CryptoKeys, AttachmentCrypto,
+  - Data/Crypto: VaultPassCryptoService, EncString, CryptoKeys, AttachmentCrypto,
     OneTimeCodeHMAC (protocol conformances share these existing crypto dependencies).
   - Data/Mappers: CipherMapper, AttachmentMapper (Draft types are mapper dependencies).
   - Data/Network/Models: RawCipher, RawFolder, SyncResponse, AttachmentDTO
@@ -52,7 +52,7 @@
 - New coverage: migration/fallback, origin spoof rejection, identifiers-only index,
   sync→index / lock+logout→clear, authenticated encrypted-cache password and
   biometric-key unlock, wrong-password rejection, and absence of token reads.
-- `Prizm.app/Contents/PlugIns/PrizmCredentialProvider.appex` exists in build products.
+- `VaultPass.app/Contents/PlugIns/VaultPassCredentialProvider.appex` exists in build products.
 - Source and built plist metadata checked; source entitlement plists and project
   parse cleanly. Signed profile validation and UI journey tests remain pending.
 - Disk hygiene dry-run: all candidates were recent and skipped; 0 bytes removed.
@@ -68,7 +68,7 @@
   same team and exact identifiers. Unsigned/ad-hoc peers fail closed.
 - One-use 20-second item grants bind tab, frame, origins, kind and vault generation;
   lock/sign-out block synchronously and generation changes invalidate pending reads.
-- Popup supports Open Prizm/retry, frame selection and explicit HTTP/cross-origin
+- Popup supports Open VaultPass/retry, frame selection and explicit HTTP/cross-origin
   confirmations. Injection validates frame origin and top ancestor origin.
 - Limits: 8 KiB requests, 256 KiB responses, 100 summaries, 200 grants,
   60 authenticated requests/minute and two-second socket I/O waits.
@@ -128,7 +128,7 @@ lint, popup syntax check and diff whitespace check passed. XCTest intentionally 
   in-flight/completion guards, and terminal ASExtensionError mapping including
   matchedExcludedCredential. Registration incrementally indexes its durable item.
 
-Passkey review evidence (paths relative to Prizm):
+Passkey review evidence (paths relative to VaultPass):
 | Check | Result / evidence |
 | --- | --- |
 | RP exact system value | Correct already: Data/Crypto/PasskeyAuthenticatorImpl.swift:91; no normalization |
@@ -171,7 +171,7 @@ an allowed integration point or parent edit in the forbidden repository file.
 - [x] `SafariSaveCoordinator`, `SafariSaveLoginViewModel`, `SafariSaveLoginView` (app target)
 - [x] Popup Save login / Generate password; fields.js form reading and new-password filling
 - [x] Tests: SafariSaveTests (unrun), test-safari-fields.cjs save/generate groups
-- [ ] Wiring by owners: AppContainer (`safariSaves`), PrizmApp (`SafariAppBridge.start(..., saves:)`), root `.sheet(item:)`
+- [ ] Wiring by owners: AppContainer (`safariSaves`), VaultPassApp (`SafariAppBridge.start(..., saves:)`), root `.sheet(item:)`
 - [ ] Signed install: save on login and change-password pages, generate on sign-up pages
 - [x] Document fills: kr-rrn / jp-my-number / jp-residence-card kinds, companions, split boxes, ambiguity refusal, tests (SafariFillTests unrun; JS run)
 

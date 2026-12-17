@@ -122,7 +122,7 @@ A user locks the vault, by hand or by the app's existing lock behavior, while co
 - **SC-004**: After a code's period ends, the new code is displayed within 1 second.
 - **SC-005**: After the vault locks, no code is visible in 100% of checks, and none reappears until after unlock.
 - **SC-006**: A copied code is gone from the clipboard within 30 seconds in 100% of checks.
-- **SC-007**: The requester can sign in to a TOTP-protected service using only a code from Prizm.
+- **SC-007**: The requester can sign in to a TOTP-protected service using only a code from VaultPass.
 
 ## Assumptions
 

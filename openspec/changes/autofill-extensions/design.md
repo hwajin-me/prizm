@@ -24,7 +24,7 @@ Login fills require HTTPS except literal loopback hosts.
 - Locked state: always returns locked. OfflineCredentialVault requires a master
   password or interactive biometric authentication, and has a separate 60-second
   session. This background handler has neither credential-provider UI nor an
-  authenticated session. Opening Prizm does NOT unlock the handler. No decrypted
+  authenticated session. Opening VaultPass does NOT unlock the handler. No decrypted
   cache, key persistence or background Keychain prompts were introduced.
 - Re-prompt items and deleted entries are excluded by the projection policy.
   Login projections require existing conservative URI matching.
@@ -36,9 +36,9 @@ SafariAppBridge. The app must already be running and unlocked. No vault key or
 independent extension unlock is shared; lock/account transitions block responses
 and invalidate one-use grants. Signed installation validation remains required.
 
-The target inherits LocalConfig, is embedded in Prizm, and uses the shared App
-Group. It needs its OWN provisioning profile for us.myong.prizm.safari.
-release.sh accepts SAFARI_PROFILE; dev-install.sh accepts PRIZM_SAFARI_PROFILE.
+The target inherits LocalConfig, is embedded in VaultPass, and uses the shared App
+Group. It needs its OWN provisioning profile for us.myong.vaultpass.safari.
+release.sh accepts SAFARI_PROFILE; dev-install.sh accepts VAULTPASS_SAFARI_PROFILE.
 Signed activation, Safari/manual/VoiceOver tests and security review are pending.
 
 ## Verification
@@ -47,7 +47,7 @@ Signed activation, Safari/manual/VoiceOver tests and security review are pending
   plus 4 Safari tests). A subsequent run reported one unrelated collection-test
   runner early exit; all four Safari tests still passed. The final exact-command
   rerun passed 732/732 with zero failures.
-- App embeds PrizmSafariExtension.appex with Contents/Resources/manifest.json (MV3).
+- App embeds VaultPassSafariExtension.appex with Contents/Resources/manifest.json (MV3).
 - plutil project/extension plists, bash script syntax and git diff whitespace pass;
   no duplicate project object IDs. No signed activation or Safari UI run performed.
 - Build cleanup dry-run found recent outputs only; no removal, 0 bytes freed.
@@ -89,7 +89,7 @@ Both local peers require same-team code signatures and Hardened Runtime, includi
 
 ### Fill path revision (2026-12-16)
 Popup: opening it injects `fields.js` into the top frame (activeTab) and runs
-`prizmDetect`, which reads field metadata only, to preselect the kind (one-time code,
+`vaultpassDetect`, which reads field metadata only, to preselect the kind (one-time code,
 login, card, identity, then documents); otherwise the last kind is used. localStorage
 holds that kind name and nothing else. Summaries load at once; rows show the title plus
 the username (logins), brand and last four digits (cards) or name and email
@@ -123,7 +123,7 @@ skipped. Split one-time codes and grouped card numbers continue into following u
 boxes and are filled only when the whole value fits. A card provider's frames of the one
 origin the user confirmed are all filled (one frame per field is common).
 
-Native statuses: ok, locked, unavailable (no listener: Prizm not running), untrusted
+Native statuses: ok, locked, unavailable (no listener: VaultPass not running), untrusted
 (peer signature check failed) and rejected. While locked or unavailable the popup retries
 every two seconds for 90 seconds; locked replies do not count against the rate limit.
 Debug builds: the extension verifies the app's Hardened Runtime flag, so the app's Debug
@@ -152,7 +152,7 @@ keep the leading 0; +7 uses 8; +36 uses 06). A number written without a calling 
 gets one only from an explicit default region; the Safari projection passes none, so
 such a number is filled exactly as stored and country controls stay untouched.
 Payload for identities: "tel" (as stored), "tel-national" (with trunk prefix), and only
-when a calling code is stored: "tel-country-code", Prizm-internal "tel-e164",
+when a calling code is stored: "tel-country-code", VaultPass-internal "tel-e164",
 "tel-subscriber", "tel-region" (unique code, or the identity's own country for shared
 codes; never guessed), NANP "tel-area-code"/"tel-local*", "tel-extension".
 Page side: the calling-code control (autocomplete, label, or a dropdown whose options
@@ -177,7 +177,7 @@ fields are skipped.
   extension and ends at navigation. Save Login and the generator below cover it on demand.
 
 ### Save Login and password generator (2026-12-16)
-- Popup "Save login…" (login kind, top frame only): after the click, `prizmReadLogin`
+- Popup "Save login…" (login kind, top frame only): after the click, `vaultpassReadLogin`
   reads the visible form whose password box is filled (focused form first). On a
   change-password form it takes the new password; a differing confirmation, or two
   unlabeled boxes with different values, is refused, not guessed. The values go once over
@@ -197,7 +197,7 @@ fields are skipped.
   cancel, sheet dismissal, `.vaultDidLock`, epoch change, vault generation change, and
   after 5 minutes. Locked vault: the bridge answers `locked` before decoding. Nothing is
   logged except error types.
-- "Generate password": `prizmSignupInfo` reads minlength/maxlength/`passwordrules` of the
+- "Generate password": `vaultpassSignupInfo` reads minlength/maxlength/`passwordrules` of the
   new-password boxes (labels in en/ko/ja/zh/de/fr/es). The app generates with the user's
   saved generator settings (passphrase only when the page states no rules; otherwise
   character classes narrowed to the page's simple rules, length clamped 5…128, else
@@ -237,15 +237,15 @@ no password of its own. Files: `providers.js` (exact provider origins and words,
 popup, background and pages), `signin.js` (page logic, top frame only), `background.js`
 (driver), `signin-popup.js` (popup helpers), `App/SafariSignInFlow.swift` (app policy).
 
-Flow: the popup asks Prizm (`signInOptions`) which listed logins qualify; on the click it
+Flow: the popup asks VaultPass (`signInOptions`) which listed logins qualify; on the click it
 requests host permission for that provider's origins only, synchronously in the gesture,
 after saying why on the status line. Without permission, or for re-prompt, hidden, chained or
 unrecognised links, it falls back to the existing fill (names the button). The background page
-asks Prizm to start a flow (`signInStart`), presses the one confident provider button in the
+asks VaultPass to start a flow (`signInStart`), presses the one confident provider button in the
 site's top frame (sign-up wording, ads, hidden or off-canvas elements and links to unrelated
 or look-alike hosts are refused; two matches or none: nothing is clicked), then follows the
 same tab or the one window it opened (`signInBind`). On an exact provider origin it classifies
-the page and asks Prizm for one step at a time (`signInStep`: account, username, password,
+the page and asks VaultPass for one step at a time (`signInStep`: account, username, password,
 otp), choosing the linked account in a chooser or "Use another account", filling and pressing
 the single Next/Sign in button. It stops and says why (popup status, toolbar badge, a notice
 on the provider page) at consent or sharing screens (Allow/Continue are never pressed),
@@ -271,7 +271,7 @@ Depends on Safari behaviour not yet confirmed in the real browser:
 - activeTab still covering the site tab when the background (not the popup) injects.
 - `webNavigation.onCreatedNavigationTarget` / `tabs.onCreated.openerTabId` for popup windows.
 - `element.click()` from the extension carries no user activation: a site that opens the
-  provider with `window.open` may be blocked by the popup blocker (Prizm then says so after
+  provider with `window.open` may be blocked by the popup blocker (VaultPass then says so after
   8 s and continues if the user presses the button).
 - `tabs.get` hiding the URL without host access (treated as "left the provider").
 - `browser.action.setBadgeText` per tab, closed shadow roots for the notice.
@@ -307,7 +307,7 @@ app flow; the next step reply ("locked"/"expired") ends the driver.
 
 Website access (Safari 17+, per site): without access Safari withholds the page address. The
 start reports "websiteAccess" for the site; after the press, an address withheld for 3 s means
-the provider is not allowed yet, and Prizm stops with an instruction to allow it on that site.
+the provider is not allowed yet, and VaultPass stops with an instruction to allow it on that site.
 
 Provider windows: Safari reports no opener. The first tab that appears within 15 s of the press
 and reaches an exact provider origin before any step is bound, once (`signInBind`).
@@ -337,8 +337,8 @@ form's button.
 ### Safari App Extension conversion (2026-12-16)
 Supersedes every Safari Web Extension section above (manifest.json, popup.html/css/js, fields.js,
 background.js, signin.js, providers.js, signin-popup.js and SafariWebExtensionHandler are gone).
-PrizmSafariExtension is now a Safari App Extension (`com.apple.Safari.extension`); bundle ID
-`us.myong.prizm.safari`, product `PrizmSafariExtension.appex`, App Group, deployment target and
+VaultPassSafariExtension is now a Safari App Extension (`com.apple.Safari.extension`); bundle ID
+`us.myong.vaultpass.safari`, product `VaultPassSafariExtension.appex`, App Group, deployment target and
 version variables are unchanged.
 
 **Shape.** `SafariExtensionHandler` (SFSafariExtensionHandler) only routes: page messages to
@@ -353,7 +353,7 @@ sibling-subdomain login shows its saved host and is never preselected.
 
 **Why one script remains.** An App Extension's native code cannot see or change the DOM:
 SFSafariPage offers only messaging, properties, reload and screenshots. Reading form fields
-and setting their values needs code in the page, so `prizm-page.js` (one file, every frame,
+and setting their values needs code in the page, so `vaultpass-page.js` (one file, every frame,
 Safari's isolated script world) does exactly three things, each only when asked: report a
 bounded snapshot without field values; apply a plan to the elements of that same snapshot
 (same document token and sequence, each element rechecked: connected, same tag/type, enabled,
@@ -383,7 +383,7 @@ the access hint and nothing is filled; no workaround is attempted.
 
 **Website access.** `SFSafariWebsiteAccess` Level `All`: shops are arbitrary, so no URL list
 would work. Safari still asks per site (or the user allows all). Without access the popover
-says how to allow the site (Safari Settings > Extensions > Prizm Safari AutoFill) and that
+says how to allow the site (Safari Settings > Extensions > VaultPass Safari AutoFill) and that
 pages already open need one reload; a page whose script does not answer shows "reload".
 A payment frame from another site needs access to that site too; the popover says so.
 
@@ -393,10 +393,10 @@ stored value is the last kind chosen. In a private window a fill is not recorded
 (per origin, cleared on lock) still applies while the window is open.
 
 **Tests (unrun).** SafariPageAnalysisTests (ported fields.js cases, visibility, forms, frames,
-decoding, ranking), SafariPageScriptTests (real prizm-page.js in an offscreen WKWebView:
+decoding, ranking), SafariPageScriptTests (real vaultpass-page.js in an offscreen WKWebView:
 snapshot, fill, stale/other document, all-or-nothing, read login, account-chip text),
 SafariPopoverModelTests (fake page and app). Scripts/test-safari-*.cjs were removed; CI keeps
-`node --check` on prizm-page.js.
+`node --check` on vaultpass-page.js.
 
 #### Review fixes (2026-12-16)
 - Popover flows carry a session number; closing (or reopening) changes it, cancels owned
@@ -421,7 +421,7 @@ SafariPopoverModelTests (fake page and app). Scripts/test-safari-*.cjs were remo
 
 #### Speed (2026-12-16)
 Budgets: first rows < 100 ms with 5,000 items; choose → filled < 150 ms. Signposts
-(`com.prizm` / SafariPerformance, no hosts or names): `popover-open`, `list`, `fill`, `index-build`.
+(`com.vaultpass` / SafariPerformance, no hosts or names): `popover-open`, `list`, `fill`, `index-build`.
 - Page load: the script only registers its listener; no observers, timers or messages.
 - Open: the popover shows a skeleton at once. Tab and page properties are read (two Safari
   calls), then the app's list (by host) and the page snapshot run in parallel; the snapshot
@@ -446,10 +446,10 @@ Budgets: first rows < 100 ms with 5,000 items; choose → filled < 150 ms. Signp
 Built: popover search, keyboard (↓/↑/Return/Escape), favorites first with a star, logins with
 saved-host notes, one-time codes, cards (including confirmed payment frames), addresses and
 identities, identity documents, Generate Password, Save Login, "Sign in with" automation,
-right-click "Fill with Prizm…" (opens the popover). Inline password and passkey suggestions
-in fields come from Prizm's credential provider through macOS AutoFill, not from this extension.
+right-click "Fill with VaultPass…" (opens the popover). Inline password and passkey suggestions
+in fields come from VaultPass's credential provider through macOS AutoFill, not from this extension.
 Partial: updating an existing login goes through the Save Login sheet; no automatic submit.
-Not possible in a Safari App Extension under these rules: a Prizm menu drawn inside the page's
+Not possible in a Safari App Extension under these rules: a VaultPass menu drawn inside the page's
 fields (would need UI injected into the page, visible to and scriptable by it); a keyboard
 shortcut (App Extensions have no command API; a page key listener would read keystrokes);
 detecting form submission to offer saving automatically (would need page observers);

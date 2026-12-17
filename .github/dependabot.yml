@@ -2,7 +2,7 @@ version: 2
 updates:
   # Swift Package Manager (Xcode project)
   - package-ecosystem: "swift"
-    directory: "/Prizm"
+    directory: "/VaultPass"
     schedule:
       interval: "weekly"
       day: "monday"

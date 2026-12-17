@@ -1,0 +1,232 @@
+import Combine
+import Network
+import SwiftUI
+import UIKit
+import os
+
+/// Auto-lock, periodic sync and shared preferences on iOS: the counterpart of the macOS
+/// `AppLifetimeController`, with the same settings and policies.
+///
+/// iOS suspends the app soon after it leaves the screen, so timers cannot lock it there. The
+/// moment it left is recorded instead, and the timeout is applied before anything is drawn on
+/// return. Both use wall-clock time, so time asleep counts.
+@MainActor
+final class MobileLifetime: ObservableObject {
+    private let container: AppContainer
+    private let root: RootViewModel
+    private var subscriptions = Set<AnyCancellable>()
+    private let monitor = NWPathMonitor()
+    private var online = false
+    private var timer: Timer?
+    private var syncTask: Task<Void, Never>?
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private(set) var lastActivity = Date()
+    private var lastSyncAttempt = Date.distantPast
+    private var failures = 0
+    private let logger = Logger(subsystem: "com.vaultpass", category: "AppLifetime")
+    private let shield = PrivacyShield()
+
+    init(container: AppContainer, root: RootViewModel) {
+        self.container = container
+        self.root = root
+        guard !AppContainer.isRunningTests else { return }
+        shield.isNeeded = { [weak root] in root?.isVaultUnlocked ?? false }
+        shield.beforeReveal = { [weak self] in
+            guard let self, root.isVaultUnlocked else { return false }
+            return lockIfDue()
+        }
+        let settings = container.settingsSyncViewModel.$settings
+        settings.map(\.hiddenSidebarCategories).removeDuplicates()
+            .sink { [weak root] in root?.vaultBrowserVM.hiddenSidebarCategories = $0 }.store(in: &subscriptions)
+        settings.map(\.lockTriggers).removeDuplicates()
+            .sink { [weak root] in root?.lockTriggers = $0 }.store(in: &subscriptions)
+        settings.map(\.reauthIntervalDays).removeDuplicates()
+            .sink { [weak container] in container?.authRepository.masterPasswordIntervalDays = $0 }.store(in: &subscriptions)
+        settings.map(\.fieldIntegrations).removeDuplicates().sink { [weak root] integrations in
+            guard FieldIntegrations.update(integrations) else { return }
+            NotificationCenter.default.post(name: FieldIntegrations.didChangeNotification, object: nil)
+            guard let root, root.isVaultUnlocked else { return }
+            root.vaultBrowserVM.refreshItems()
+            root.vaultBrowserVM.refreshCounts()
+        }.store(in: &subscriptions)
+        // The AutoFill extension cannot read synced settings; it reads these from the App Group.
+        settings.map { SharedChoices(order: $0.loginOrder, fields: $0.fieldIntegrations) }.removeDuplicates()
+            .sink { [weak self] choices in
+                do { try SharedPreferences.publish(loginOrder: choices.order, fieldIntegrations: choices.fields) }
+                catch { self?.logger.error("Sharing AutoFill preferences failed: \(error.localizedDescription, privacy: .public)") }
+                guard let refresh = self?.container.refreshAutoFillRanks else { return }
+                Task { await refresh() }
+            }.store(in: &subscriptions)
+        root.$screen.map { if case .vault = $0 { true } else { false } }.removeDuplicates()
+            .sink { [weak self] in self?.vaultVisible($0) }.store(in: &subscriptions)
+        monitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let returned = connected && !online
+                online = connected
+                if returned, root.isVaultUnlocked, root.vaultBrowserVM.accessMode == .offlineReadOnly { sync() }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.vaultpass.connectivity"))
+    }
+
+    deinit { monitor.cancel() }
+
+    /// The user's choice, shortened to an organization's "Maximum vault timeout" policy.
+    private var lockTimeout: Double {
+        PolicyEvaluator.cappedLockTimeout(container.settingsSyncViewModel.settings.lockTimeout,
+                                          maximumMinutes: OrganizationPolicyState.shared.effective.maximumVaultTimeoutMinutes)
+    }
+
+    func noteActivity() { lastActivity = Date() }
+
+    func sceneChanged(to phase: ScenePhase) {
+        switch phase {
+        case .active:
+            endBackgroundTask()
+            guard root.isVaultUnlocked else { return }
+            if lockIfDue() { return }
+            lastActivity = Date()
+            startTimer()
+            syncIfDue()
+        case .background:
+            timer?.invalidate()
+            beginBackgroundTask()
+        default: break
+        }
+    }
+
+    private func vaultVisible(_ visible: Bool) {
+        timer?.invalidate()
+        guard visible else { syncTask?.cancel(); syncTask = nil; return }
+        lastActivity = Date()
+        // Opening the vault has just synced.
+        lastSyncAttempt = Date()
+        failures = 0
+        startTimer()
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.root.isVaultUnlocked, !self.lockIfDue() else { return }
+                self.syncIfDue()
+            }
+        }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    /// - Returns: true when the vault was locked.
+    private func lockIfDue(now: Date = Date()) -> Bool {
+        guard Self.mustLock(timeout: lockTimeout, lastActivity: lastActivity, now: now) else { return false }
+        logger.info("Locking: the inactivity timeout passed")
+        syncTask?.cancel()
+        root.lockVault()
+        return true
+    }
+
+    /// Fails closed when the clock was set back: a negative absence cannot be trusted.
+    nonisolated static func mustLock(timeout: Double, lastActivity: Date, now: Date) -> Bool {
+        let idle = now.timeIntervalSince(lastActivity)
+        return timeout > 0 && (idle >= timeout || idle < -60)
+    }
+
+    // MARK: - Sync
+
+    private func syncIfDue() {
+        let interval = container.settingsSyncViewModel.settings.syncInterval
+        guard interval > 0 else { return }
+        let wait = failures == 0 ? interval : min(3600, max(60, interval) * pow(2, Double(failures)))
+        if Date().timeIntervalSince(lastSyncAttempt) >= wait { sync() }
+    }
+
+    private func sync() {
+        guard online, syncTask == nil, !root.vaultBrowserVM.isSyncing else { return }
+        lastSyncAttempt = Date()
+        syncTask = Task { [weak self, weak browser = root.vaultBrowserVM] in
+            let succeeded = await browser?.syncNow() ?? false
+            guard let self, !Task.isCancelled else { return }
+            syncTask = nil
+            failures = succeeded ? 0 : min(failures + 1, 6)
+        }
+    }
+
+    // MARK: - Background
+
+    /// Keeps the app running for the few seconds iOS allows, so it still hears that the device
+    /// locked (`protectedDataWillBecomeUnavailable`) and can clear the vault at once.
+    private func beginBackgroundTask() {
+        guard root.isVaultUnlocked, backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Auto-lock") { [weak self] in
+            MainActor.assumeIsolated { self?.backgroundTimeEnded() }
+        }
+    }
+
+    /// iOS suspends the app now. Suspended, it cannot hear the device lock, so with "Lock when
+    /// the device locks" on the vault locks here instead of staying open until the return.
+    private func backgroundTimeEnded() {
+        if root.isVaultUnlocked, Self.locksWhenSuspended(root.lockTriggers) {
+            logger.info("Locking: suspended in the background")
+            syncTask?.cancel()
+            root.lockVault()
+        }
+        endBackgroundTask()
+    }
+
+    nonisolated static func locksWhenSuspended(_ triggers: LockTriggers) -> Bool { triggers.screenLock }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+}
+
+private nonisolated struct SharedChoices: Equatable {
+    let order: LoginOrder
+    let fields: FieldIntegrationSettings
+}
+
+// MARK: - Activity
+
+/// Reports touches anywhere in the window without taking part in any gesture.
+struct ActivityMonitor: UIViewRepresentable {
+    let onTouch: () -> Void
+
+    func makeUIView(context: Context) -> HostView { HostView(onTouch: onTouch) }
+    func updateUIView(_ view: HostView, context: Context) {}
+
+    final class HostView: UIView {
+        private let recognizer: TouchRecognizer
+        init(onTouch: @escaping () -> Void) {
+            recognizer = TouchRecognizer(onTouch: onTouch)
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recognizer.view?.removeGestureRecognizer(recognizer)
+            window?.addGestureRecognizer(recognizer)
+        }
+    }
+
+    final class TouchRecognizer: UIGestureRecognizer {
+        private let onTouch: () -> Void
+        init(onTouch: @escaping () -> Void) {
+            self.onTouch = onTouch
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesEnded = false
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            onTouch()
+            // Failing at once leaves every other recognizer untouched.
+            state = .failed
+        }
+    }
+}

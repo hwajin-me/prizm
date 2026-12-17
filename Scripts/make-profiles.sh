@@ -9,14 +9,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . Scripts/team-id.sh
-PROFILE_DIR="${PROFILE_DIR:-$HOME/Library/Application Support/PrizmRelease}"
+PROFILE_DIR="${PROFILE_DIR:-$HOME/Library/Application Support/VaultPassRelease}"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 echo "▸ Archiving with automatic signing…"
-xcodebuild archive -project Prizm/Prizm.xcodeproj -scheme Prizm -configuration Release \
+xcodebuild archive -project VaultPass/VaultPass.xcodeproj -scheme VaultPass -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath .build/profiles \
-    -archivePath "$WORK/Prizm.xcarchive" -allowProvisioningUpdates \
+    -archivePath "$WORK/VaultPass.xcarchive" -allowProvisioningUpdates \
     > "$WORK/archive.log" 2>&1 || { grep -E 'error:' "$WORK/archive.log" | sort -u >&2; exit 1; }
 
 cat > "$WORK/options.plist" <<PLIST
@@ -29,14 +29,14 @@ cat > "$WORK/options.plist" <<PLIST
 </dict></plist>
 PLIST
 echo "▸ Exporting with Developer ID…"
-xcodebuild -exportArchive -archivePath "$WORK/Prizm.xcarchive" -exportPath "$WORK/export" \
+xcodebuild -exportArchive -archivePath "$WORK/VaultPass.xcarchive" -exportPath "$WORK/export" \
     -exportOptionsPlist "$WORK/options.plist" -allowProvisioningUpdates \
     > "$WORK/export.log" 2>&1 || { grep -E 'error:' "$WORK/export.log" | sort -u >&2; exit 1; }
 
-APP="$WORK/export/Prizm.app/Contents"
+APP="$WORK/export/VaultPass.app/Contents"
 umask 077
 mkdir -p "$PROFILE_DIR"
 cp "$APP/embedded.provisionprofile" "$PROFILE_DIR/app.provisionprofile"
-cp "$APP/PlugIns/PrizmCredentialProvider.appex/Contents/embedded.provisionprofile" "$PROFILE_DIR/ext.provisionprofile"
-cp "$APP/PlugIns/PrizmSafariExtension.appex/Contents/embedded.provisionprofile" "$PROFILE_DIR/safari.provisionprofile"
+cp "$APP/PlugIns/VaultPassCredentialProvider.appex/Contents/embedded.provisionprofile" "$PROFILE_DIR/ext.provisionprofile"
+cp "$APP/PlugIns/VaultPassSafariExtension.appex/Contents/embedded.provisionprofile" "$PROFILE_DIR/safari.provisionprofile"
 echo "✓ Profiles saved. Scripts/release.sh finds them there."

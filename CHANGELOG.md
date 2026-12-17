@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prizm is now VaultPass: new name, bundle identifier us.myong.vaultpass and repository; sign in again after installing.
+
 - Stable update checks use a quota-free release CDN feed, with compatibility for older releases.
 
 - Fix: deleting an attachment, or creating, renaming or deleting a folder or collection, while

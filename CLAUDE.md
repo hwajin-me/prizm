@@ -1,4 +1,4 @@
-# Prizm Development Guidelines
+# VaultPass Development Guidelines
 
 **Constitution: [CONSTITUTION.md](CONSTITUTION.md) (v1.6.0) — READ THIS FIRST.**
 The Constitution defines eight non-negotiable principles that govern every decision in this
@@ -19,23 +19,23 @@ architectural decision, consult the Constitution. Violations are blocking PR rej
 - **Storage**: macOS Keychain (secrets), UserDefaults (UI prefs), in-memory (decrypted vault)
 - **Networking**: `URLSession` (no third-party networking library)
 - **Testing**: XCTest (unit + integration), XCUITest (UI journeys)
-- **Logging**: `os.Logger` with subsystem `com.prizm`
+- **Logging**: `os.Logger` with subsystem `com.vaultpass`
 
 ## Project Structure
 
 ```text
-Prizm/
-├── Prizm.xcodeproj/
+VaultPass/
+├── VaultPass.xcodeproj/
 ├── App/                # @main, AppContainer (DI), Config
 ├── Domain/             # Entities, UseCase protocols, Repository protocols, Utilities
 ├── Data/               # Crypto, Network, Keychain, Repository impls, UseCase impls, Mappers
 ├── Presentation/       # SwiftUI Views, ViewModels, Components
-├── PrizmTests/     # Unit + integration tests (XCTest)
+├── VaultPassTests/     # Unit + integration tests (XCTest)
 └── Tests/UITests/      # UI journey tests (XCUITest)
 
-PrizmiOS/               # iOS app: own project (project.yml; regenerate with PrizmiOS/generate.sh), shares Prizm/ sources
+VaultPassiOS/               # iOS app: own project (project.yml; regenerate with VaultPassiOS/generate.sh), shares VaultPass/ sources
 ├── App/ Views/ Components/ Data/   # container, lifetime, screens, touch components
-└── Tests/ UITests/     # iOS-only tests; also runs Prizm/PrizmTests Domain + Data
+└── Tests/ UITests/     # iOS-only tests; also runs VaultPass/VaultPassTests Domain + Data
 
 openspec/
 ├── changes/            # Active and archived change specs (one dir per feature)
@@ -44,22 +44,22 @@ openspec/
 
 ## Setup
 
-**Team ID required:** Always ask the user for their Apple Developer Team ID before running any build or test command. The build will fail without `Prizm/LocalConfig.xcconfig` containing a valid `DEVELOPMENT_TEAM`. See `DEVELOPMENT.md` for full setup instructions.
+**Team ID required:** Always ask the user for their Apple Developer Team ID before running any build or test command. The build will fail without `VaultPass/LocalConfig.xcconfig` containing a valid `DEVELOPMENT_TEAM`. See `DEVELOPMENT.md` for full setup instructions.
 
 ## Commands
 
 ```bash
 # Open project
-open "Prizm/Prizm.xcodeproj"
+open "VaultPass/VaultPass.xcodeproj"
 
 # Build
-xcodebuild -project "Prizm/Prizm.xcodeproj" \
-           -scheme "Prizm" -configuration Debug build
+xcodebuild -project "VaultPass/VaultPass.xcodeproj" \
+           -scheme "VaultPass" -configuration Debug build
 
 # Run all tests
 xcodebuild test \
-  -project "Prizm/Prizm.xcodeproj" \
-  -scheme "Prizm" \
+  -project "VaultPass/VaultPass.xcodeproj" \
+  -scheme "VaultPass" \
   -destination "platform=macOS"
 ```
 
@@ -80,7 +80,7 @@ then `/opsx:archive` when done. Archived changes move to `openspec/changes/archi
 ## Design System
 
 All Presentation layer typography and spacing is defined in one place:
-`Prizm/Presentation/DesignSystem.swift`
+`VaultPass/Presentation/DesignSystem.swift`
 
 **Never use raw font or spacing literals in views.** Always reference the tokens below.
 

@@ -6,7 +6,7 @@ The "Touch ID unlock" toggle in Settings → Security can become permanently gra
 
 ## What Changes
 
-- Add a `Notification.Name.vaultDidUnlock` notification, posted by `AuthRepositoryImpl` after any successful vault unlock. `BiometricUnlockToggle` (`Prizm/Presentation/Settings/BiometricUnlockToggle.swift`) subscribes to it and clears the `showVaultLockedHint` flag that disables the toggle, instead of only clearing it on a successful toggle retry. The toggle must remain interactable so the user can retry once the vault is unlocked, even while the Settings window stays open.
+- Add a `Notification.Name.vaultDidUnlock` notification, posted by `AuthRepositoryImpl` after any successful vault unlock. `BiometricUnlockToggle` (`VaultPass/Presentation/Settings/BiometricUnlockToggle.swift`) subscribes to it and clears the `showVaultLockedHint` flag that disables the toggle, instead of only clearing it on a successful toggle retry. The toggle must remain interactable so the user can retry once the vault is unlocked, even while the Settings window stays open.
 - Log the discarded `NSError` from `LAContext.canEvaluatePolicy` at the three call sites (`SettingsView.swift:13`, `AuthRepositoryImpl.swift:441`, `:448`) via `os.Logger`, so future biometric-availability failures are diagnosable instead of silently swallowed as a boolean.
 
 ## Capabilities
@@ -20,8 +20,8 @@ The "Touch ID unlock" toggle in Settings → Security can become permanently gra
 
 ## Impact
 
-- `Prizm/Presentation/Settings/BiometricUnlockToggle.swift` — subscribe to `vaultDidUnlock`, drop the one-way latch
-- `Prizm/Data/Repositories/AuthRepositoryImpl.swift` — post `vaultDidUnlock` on successful unlock; add logging around `canEvaluatePolicy` calls (lines 441, 448)
-- `Prizm/Presentation/Settings/SettingsView.swift` — add logging around `canEvaluatePolicy` call (line 13)
+- `VaultPass/Presentation/Settings/BiometricUnlockToggle.swift` — subscribe to `vaultDidUnlock`, drop the one-way latch
+- `VaultPass/Data/Repositories/AuthRepositoryImpl.swift` — post `vaultDidUnlock` on successful unlock; add logging around `canEvaluatePolicy` calls (lines 441, 448)
+- `VaultPass/Presentation/Settings/SettingsView.swift` — add logging around `canEvaluatePolicy` call (line 13)
 - New: a `Notification.Name.vaultDidUnlock` definition in the Domain layer (Foundation-only, no layer violation)
 - No API, storage, or crypto changes.

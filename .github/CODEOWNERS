@@ -2,8 +2,8 @@
 * @hwajin-me
 
 # Crypto and keychain — security-critical, mandatory review
-Prizm/Data/Crypto/ @hwajin-me
-Prizm/Data/Keychain/ @hwajin-me
+VaultPass/Data/Crypto/ @hwajin-me
+VaultPass/Data/Keychain/ @hwajin-me
 
 # Architecture contracts
 CONSTITUTION.md @hwajin-me

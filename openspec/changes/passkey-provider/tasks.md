@@ -22,7 +22,7 @@ Passkey provider follow-up: added Domain PasskeyAssertionUseCase (durable nonzer
 
 Previously outstanding (addressed below): lost create responses and cross-process counter contention. Signed AuthenticationServices/Bitwarden interoperability remains pending.
 
-Verification for this follow-up: requested unsigned macOS xcodebuild test passed on final sources, 645 tests / 0 failures (four new regression tests). PrizmCredentialProvider compiled and linked. git diff --check passed. Signed OS/Bitwarden interoperability was not run. Tests were added during implementation; a complete red-before-green cycle was not established for every change. Cleanup dry-run found only recent outputs; no deletion applied, 0 bytes freed.
+Verification for this follow-up: requested unsigned macOS xcodebuild test passed on final sources, 645 tests / 0 failures (four new regression tests). VaultPassCredentialProvider compiled and linked. git diff --check passed. Signed OS/Bitwarden interoperability was not run. Tests were added during implementation; a complete red-before-green cycle was not established for every change. Cleanup dry-run found only recent outputs; no deletion applied, 0 bytes freed.
 
 
 - [x] Reconcile uncertain creates by decrypted credential ID (UUID/base64url/b64. forms) before retrying POST; persist attempt state before sending and server-ID receipts before dequeue. Retain definite 4xx rejections and block blind retries.

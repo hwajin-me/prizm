@@ -22,9 +22,9 @@ _None — this is a styling and layout change within existing capabilities._
 
 ## Impact
 
-- `Prizm/Presentation/Vault/VaultBrowserView.swift` — remove soft-delete toolbar item and alert from detail toolbar
-- `Prizm/Presentation/Vault/Edit/ItemEditView.swift` — add Delete button at bottom of form
-- `Prizm/Presentation/Vault/Edit/ItemEditViewModel.swift` — add soft-delete callback
-- `Prizm/Presentation/Vault/Sidebar/SidebarView.swift` — verify red styling on Delete Folder / Delete Collection context menu items
-- `Prizm/Presentation/Vault/Detail/ItemDetailView.swift` — remove `onSoftDelete` callback (permanent delete for trashed items stays)
+- `VaultPass/Presentation/Vault/VaultBrowserView.swift` — remove soft-delete toolbar item and alert from detail toolbar
+- `VaultPass/Presentation/Vault/Edit/ItemEditView.swift` — add Delete button at bottom of form
+- `VaultPass/Presentation/Vault/Edit/ItemEditViewModel.swift` — add soft-delete callback
+- `VaultPass/Presentation/Vault/Sidebar/SidebarView.swift` — verify red styling on Delete Folder / Delete Collection context menu items
+- `VaultPass/Presentation/Vault/Detail/ItemDetailView.swift` — remove `onSoftDelete` callback (permanent delete for trashed items stays)
 - UI tests covering delete flows need updating

@@ -76,7 +76,7 @@ VaultItem (login.totp: String?)
 TOTPSeedParser ──▶ TOTPConfiguration ──▶ GenerateTOTPCodeUseCase ──▶ TOTPCode
                                                  │ uses
                                                  ▼
-                                    PrizmCryptoService.hmac(...)
+                                    VaultPassCryptoService.hmac(...)
 ```
 
 State transitions for one tracked item:

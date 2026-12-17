@@ -1,0 +1,333 @@
+#if canImport(AppKit)
+import AppKit
+#else
+import UIKit
+#endif
+import AuthenticationServices
+import Foundation
+import os
+import Security
+
+/// Decrypted passkey material for export only. The vault repository implements it; the
+/// service asks only for the items being exported, at the moment of export.
+nonisolated protocol CredentialExchangePasskeySource: Sendable {
+    func exportablePasskeys(itemIds: [String]) async throws -> [String: [ExportablePasskey]]
+}
+
+@MainActor
+final class CredentialExchangeServiceImpl: CredentialExchangeService {
+    private let vault: any VaultRepository
+    private let passkeys: (any CredentialExchangePasskeySource)?
+    private let logger = Logger(subsystem: "com.vaultpass", category: "CredentialExchange")
+
+    /// `passkeys` defaults to the vault itself when it can supply passkey material, so the
+    /// existing composition root needs no change; without it passkeys are counted as skipped.
+    init(vault: any VaultRepository, passkeys: (any CredentialExchangePasskeySource)? = nil) {
+        self.vault = vault
+        self.passkeys = passkeys ?? (vault as? any CredentialExchangePasskeySource)
+    }
+
+    /// Source-neutral: whichever app offered the transfer (Apple Passwords today, 1Password or
+    /// any other Credential Exchange exporter later), macOS hands VaultPass the same CXF data.
+    func receive(token: UUID) async throws -> CredentialImportBatch {
+        do {
+            let received = try await ASCredentialImportManager().importCredentials(token: token)
+            try Task.checkCancellation()
+            let batch = try Self.prepare(received)
+            logger.info("Credential import prepared for review")
+            return batch
+        } catch is CancellationError {
+            throw CredentialExchangeError.cancelled
+        } catch let error as ASAuthorizationError where error.code == .canceled {
+            throw CredentialExchangeError.cancelled
+        } catch let error as CredentialExchangeError {
+            throw error
+        } catch {
+            logger.error("System credential import failed")
+            throw CredentialExchangeError.unavailable
+        }
+    }
+
+    /// Received CXF data → batch, with the sender named, the limit enforced and repeated
+    /// passkeys removed. Separate from `receive` so it can be tested with synthetic data.
+    nonisolated static func prepare(_ received: ASExportedCredentialData) throws -> CredentialImportBatch {
+        let total = received.accounts.reduce(0) { $0 + $1.items.count }
+        guard total <= CredentialExchangeLimits.maximumImportItems else {
+            throw CredentialExchangeError.limitExceeded(CredentialExchangeLimits.maximumImportItems)
+        }
+        var batch = CredentialImportBatch(drafts: [], pending: [])
+        let name = String(received.exporterDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            .filter { !$0.isNewline }.prefix(64))
+        batch.source = CredentialExchangeSource(kind: .systemExchange, displayName: name.isEmpty ? "another app" : name,
+                                                identifier: String(received.exporterRelyingPartyIdentifier.prefix(256)))
+        for account in received.accounts {
+            let mapped = try CredentialExchangeMapper.importAccount(account, exporter: batch.source.identifier)
+            batch.drafts += mapped.drafts
+            batch.pending += mapped.pending
+            batch.notConverted.merge(mapped.notConverted, uniquingKeysWith: +)
+            batch.origins.merge(mapped.origins) { first, _ in first }
+        }
+        CredentialImportReview.removeRepeatedPasskeys(&batch)
+        return batch
+    }
+
+    func send(items: [VaultItem], expectedGeneration generation: UInt64) async throws -> CredentialExportSummary {
+        try Task.checkCancellation()
+        guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
+        guard !(await vault.isReadOnly()) else { throw VaultAccessError.readOnly }
+        let folders = try await vault.folders()
+        let collections = try await vault.collections()
+        let withPasskeys = items.compactMap { item -> String? in
+            guard case .login(let login) = item.content, !login.passkeys.isEmpty else { return nil }
+            return item.id
+        }
+        // Private keys are decrypted only now, only for the selected items, and only in memory.
+        let material = withPasskeys.isEmpty ? [:] : (try await passkeys?.exportablePasskeys(itemIds: withPasskeys) ?? [:])
+        guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
+        // Converting thousands of items is pure work on value types: keep it off the main actor.
+        let mapped = try await Task.detached(priority: .userInitiated) {
+            try CredentialExchangeMapper.exportItems(items, folders: folders, collections: collections, passkeys: material)
+        }.value
+        try Task.checkCancellation()
+        guard !mapped.account.items.isEmpty else { throw CredentialExchangeError.noSelection }
+        #if canImport(AppKit)
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        #else
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        #endif
+        guard let anchor = window else { throw CredentialExchangeError.unavailable }
+        do {
+            let manager = ASCredentialExportManager(presentationAnchor: anchor)
+            let options = try await manager.requestExport(for: "us.myong.vaultpass.credential-provider")
+            try Task.checkCancellation()
+            guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
+            guard !(await vault.isReadOnly()) else { throw VaultAccessError.readOnly }
+            do {
+                try await manager.exportCredentials(.init(accounts: [mapped.account], formatVersion: options.formatVersion,
+                    exporterRelyingPartyIdentifier: "us.myong.vaultpass", exporterDisplayName: "VaultPass", timestamp: Date()))
+            } catch let error as ASAuthorizationError where error.code == .canceled {
+                throw CredentialExchangeError.cancelled
+            } catch {
+                // The hand-over began: the receiver may hold some or all of it. Never retry
+                // automatically; the history records the result as unknown.
+                logger.error("System credential export ended without confirmation")
+                throw CredentialExchangeError.resultUnknown
+            }
+            logger.info("Credentials handed to the system exporter")
+            return .init(exportedItems: mapped.account.items.count, skippedAttachments: mapped.skippedAttachments,
+                         skippedItems: mapped.skippedItems, skippedPasskeys: mapped.skippedPasskeys,
+                skippedURLs: mapped.skippedURLs, skippedTOTPs: mapped.skippedTOTPs,
+                skippedFolders: mapped.skippedFolders, skippedCollections: mapped.skippedCollections,
+                skippedURLMatchRules: mapped.skippedURLMatchRules, notExported: mapped.notExported,
+                exportedItemIDs: mapped.exportedItemIDs)
+        } catch is CancellationError {
+            throw CredentialExchangeError.cancelled
+        } catch let error as ASAuthorizationError where error.code == .canceled {
+            throw CredentialExchangeError.cancelled
+        } catch let error as VaultError { throw error
+        } catch let error as VaultAccessError { throw error
+        } catch let error as CredentialExchangeError { throw error
+        } catch {
+            logger.error("System credential export failed")
+            throw CredentialExchangeError.unavailable
+        }
+    }
+}
+
+@MainActor
+struct ImportCredentialsUseCaseImpl: ImportCredentialsUseCase {
+    let service: any CredentialExchangeService
+    let vault: any VaultRepository
+
+    func execute(token: UUID) async throws -> CredentialImportPreview {
+        try Task.checkCancellation()
+        guard !(await vault.isReadOnly()) else { throw VaultAccessError.readOnly }
+        let generation = await vault.sessionGeneration
+        let batch = try await service.receive(token: token)
+        try Task.checkCancellation()
+        guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
+        guard !(await vault.isReadOnly()) else { throw VaultAccessError.readOnly }
+        return try await CredentialImportReview.preview(batch, vault: vault, generation: generation)
+    }
+}
+
+/// Review step shared by every import route: duplicates, repeated passkeys and merge targets.
+/// Lives in Data because received passkeys are opaque `ImportedPasskeys` handles.
+nonisolated enum CredentialImportReview {
+    /// Marks duplicates against the vault (trash included) and within the batch, drops passkeys
+    /// whose credential ID the vault already holds (a second copy of one credential confuses
+    /// every authenticator), and finds an existing login each passkey-bearing item could join.
+    @MainActor
+    static func preview(_ batch: CredentialImportBatch, vault: any VaultRepository,
+                        generation: UInt64) async throws -> CredentialImportPreview {
+        // Trash and Archive count too: re-importing something just deleted or archived is still a duplicate.
+        let existing = try await vault.itemsIncludingArchived() + vault.items(for: .trash)
+        let collections = try await vault.collections()
+        guard generation == (await vault.sessionGeneration) else { throw VaultError.vaultLocked }
+        var identities = Set<CredentialImportIdentity.Key>()
+        var signatures = Set<CredentialImportIdentity.Signature>()
+        var storedPasskeys = Set<CredentialImportIdentity.Key>()
+        var logins: [CredentialImportIdentity.Key: VaultItem] = [:]
+        for item in existing {
+            let keys = CredentialImportIdentity.keys(item.content)
+            identities.formUnion(keys)
+            storedPasskeys.formUnion(keys.filter { $0.host.hasPrefix("passkey:") })
+            signatures.insert(CredentialImportIdentity.signature(name: item.name, content: item.content))
+            guard !item.isDeleted, item.canEdit(in: collections), item.content.updateContext != nil,
+                  case .login(let login) = item.content else { continue }
+            for key in CredentialImportIdentity.keys(urls: login.uris.map(\.uri), username: login.username)
+            where logins[key] == nil { logins[key] = item }
+        }
+        var pending = batch.pending
+        var origins = batch.origins
+        var entries: [CredentialImportEntry] = []
+        entries.reserveCapacity(batch.drafts.count)
+        for original in batch.drafts {
+            var draft = original
+            var origin = origins[draft.id] ?? CredentialImportOrigin()
+            let removed = stripPasskeys(&draft) { storedPasskeys.contains(passkeyKey($0)) }
+            if removed > 0 {
+                origin.passkeyCount -= removed
+                pending.append(.init(title: draft.name, reason: "\(removed) passkey(s) already in your vault; not imported again"))
+            }
+            origins[draft.id] = origin
+            let item = VaultItem(draft)
+            let keys = CredentialImportIdentity.keys(item.content)
+            let signature = CredentialImportIdentity.signature(name: item.name, content: item.content)
+            let duplicate = !keys.isDisjoint(with: identities) || signatures.contains(signature)
+            signatures.insert(signature)
+            identities.formUnion(keys)
+            var entry = CredentialImportEntry(draft: draft, isDuplicate: duplicate, origin: origin)
+            if origin.passkeyCount > 0, case .login(let login) = item.content {
+                let target = CredentialImportIdentity.keys(urls: login.uris.map(\.uri), username: login.username)
+                    .lazy.compactMap { logins[$0] }.first
+                entry.mergeTarget = target.map { CredentialImportTarget(itemID: $0.id, name: $0.name) }
+            }
+            entries.append(entry)
+        }
+        return CredentialImportPreview(entries: entries, pending: pending, notConverted: batch.notConverted,
+            source: batch.source, passkeysNeedingTransfer: batch.passkeysNeedingTransfer,
+            attachmentsNotImported: batch.attachmentsNotImported)
+    }
+
+    /// Within one transfer, a credential ID for the same relying party is kept once.
+    nonisolated static func removeRepeatedPasskeys(_ batch: inout CredentialImportBatch) {
+        var seen = Set<CredentialImportIdentity.Key>()
+        for index in batch.drafts.indices {
+            var draft = batch.drafts[index]
+            let removed = stripPasskeys(&draft) { !seen.insert(passkeyKey($0)).inserted }
+            guard removed > 0 else { continue }
+            batch.drafts[index] = draft
+            batch.origins[draft.id]?.passkeyCount -= removed
+            batch.pending.append(.init(title: draft.name, reason: "\(removed) passkey(s) repeated in this transfer; imported once"))
+        }
+    }
+
+    nonisolated private static func passkeyKey(_ credential: CryptoKitPasskeyCredential) -> CredentialImportIdentity.Key {
+        // Same form as `CredentialImportIdentity.keys` uses for stored passkeys.
+        .init(host: "passkey:" + credential.rpId.lowercased(), username: credential.credentialId.base64EncodedString())
+    }
+
+    /// Removes received passkeys matching `drop` from a draft, keeping its summaries in step.
+    nonisolated private static func stripPasskeys(_ draft: inout DraftVaultItem,
+                                                  drop: (CryptoKitPasskeyCredential) -> Bool) -> Int {
+        guard let imported = draft.updateContext?.state as? ImportedPasskeys else { return 0 }
+        let kept = imported.credentials.filter { !drop($0) }
+        let removed = imported.credentials.count - kept.count
+        guard removed > 0 else { return 0 }
+        let item = VaultItem(draft)
+        guard case .login(let login) = item.content else { return 0 }
+        let ids = Set(kept.map(\.credentialId))
+        var content = ItemContent.login(LoginContent(username: login.username, password: login.password, uris: login.uris,
+            totp: login.totp, notes: login.notes, customFields: login.customFields,
+            passkeys: login.passkeys.filter { $0.credentialId.map(ids.contains) ?? false }))
+        content.updateContext = kept.isEmpty ? nil : CipherUpdateContext(state: ImportedPasskeys(kept))
+        draft = DraftVaultItem(VaultItem(id: item.id, name: item.name, isFavorite: item.isFavorite, isDeleted: false,
+            creationDate: item.creationDate, revisionDate: item.revisionDate, content: content))
+        return removed
+    }
+}
+
+@MainActor
+struct ExportCredentialsUseCaseImpl: ExportCredentialsUseCase {
+    let service: any CredentialExchangeService
+    let vault: any VaultRepository
+
+    /// Security goal: an export hands every secret of the selected items to another app, so
+    /// items protected by master-password re-prompt (Bitwarden `reprompt = 1`) go only after the
+    /// user re-entered it for this export, and items whose passwords an organization hides are
+    /// never sent (the mapper leaves them out and counts them).
+    func execute(itemIDs: Set<String>, repromptVerified: Bool) async throws -> CredentialExportSummary {
+        guard !(await vault.isReadOnly()) else { throw VaultAccessError.readOnly }
+        guard !itemIDs.isEmpty else { throw CredentialExchangeError.noSelection }
+        guard itemIDs.count <= CredentialExchangeLimits.maximumExportItems else {
+            throw CredentialExchangeError.limitExceeded(CredentialExchangeLimits.maximumExportItems)
+        }
+        let generation = await vault.sessionGeneration
+        var items: [VaultItem] = []
+        items.reserveCapacity(itemIDs.count)
+        // Archived items can be chosen for export too.
+        let indexed = Dictionary((try await vault.itemsIncludingArchived()).map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        for id in itemIDs.sorted() {
+            guard let item = indexed[id] else { throw VaultError.itemNotFound(id) }
+            items.append(item)
+        }
+        guard repromptVerified || !items.contains(where: { $0.reprompt != 0 }) else {
+            throw CredentialExchangeError.reauthenticationRequired
+        }
+        if let refusal = PolicyEvaluator.exportRefusal(organizationIds: items.map(\.organizationId),
+                                                       policies: try await vault.effectivePolicies()) {
+            throw VaultError.policyForbids(refusal)
+        }
+        try Task.checkCancellation()
+        return try await service.send(items: items, expectedGeneration: generation)
+    }
+}
+
+/// A local preflight of what Credential Exchange needs, using only public APIs on this app's
+/// own bundle. Passing it does not prove macOS will offer VaultPass; failing it explains why not.
+/// Same checks as password-bridge's preflight, minus decoding the provisioning profile, which
+/// would need a subprocess the sandbox does not allow.
+nonisolated enum CredentialExchangeAvailability {
+    static let extensionIdentifier = "us.myong.vaultpass.credential-provider"
+    private static let capability = "com.apple.developer.authentication-services.autofill-credential-provider"
+
+    /// Nil when every check passes; otherwise one sentence for the user.
+    static func problem(bundle: Bundle = .main) -> String? {
+        guard (bundle.object(forInfoDictionaryKey: "NSUserActivityTypes") as? [String])?
+            .contains("ASCredentialExchangeActivity") == true else {
+            return "This build of VaultPass does not register for credential transfers."
+        }
+        guard let plugins = bundle.builtInPlugInsURL,
+              let provider = (try? FileManager.default.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil))?
+                .compactMap(Bundle.init(url:)).first(where: { $0.bundleIdentifier == extensionIdentifier }),
+              let attributes = (provider.object(forInfoDictionaryKey: "NSExtension") as? [String: Any])?["NSExtensionAttributes"] as? [String: Any],
+              let capabilities = attributes["ASCredentialProviderExtensionCapabilities"] as? [String: Any],
+              capabilities["SupportsCredentialExchange"] as? Bool == true,
+              (capabilities["SupportedCredentialExchangeVersions"] as? [String])?.contains("1.0") == true else {
+            return "VaultPass AutoFill, which handles credential transfers, is missing from this build."
+        }
+        guard hasCapability() else {
+            return "This build is not signed with the AutoFill Credential Provider capability, so macOS will not offer VaultPass for transfers."
+        }
+        return nil
+    }
+
+    /// Reads this process's own entitlements (Security framework, public API).
+    private static func hasCapability() -> Bool {
+        #if os(macOS)
+        var code: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess, let staticCode else { return false }
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let values = (information as? [String: Any])?[kSecCodeInfoEntitlementsDict as String] as? [String: Any] else { return false }
+        return values[capability] as? Bool == true
+        #else
+        // iOS has no SecCode API; without the capability the system refuses the request itself.
+        return true
+        #endif
+    }
+}

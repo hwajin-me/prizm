@@ -39,7 +39,7 @@ Behavior:
 - Throws `TOTPError` from the parser. Never throws for a locked vault: the operation needs no vault key.
 - Pure with respect to its arguments: same seed and date give the same result.
 
-## PrizmCryptoService addition (Data)
+## VaultPassCryptoService addition (Data)
 
 ```swift
 func hmac(_ algorithm: TOTPHashAlgorithm, key: Data, message: Data) -> Data
@@ -48,7 +48,7 @@ func hmac(_ algorithm: TOTPHashAlgorithm, key: Data, message: Data) -> Data
 - Returns the full MAC (20, 32, or 64 bytes).
 - Stateless: does not read or require vault keys.
 - Implemented with CryptoKit `HMAC<Insecure.SHA1>`, `HMAC<SHA256>`, `HMAC<SHA512>`. Doc comment cites RFC 2104, RFC 6238 §1.2 (SHA-1 default), and explains why SHA-1 is acceptable inside HMAC.
-- `MockPrizmCryptoService` gains a matching method for tests.
+- `MockVaultPassCryptoService` gains a matching method for tests.
 
 ## Known-answer vectors the tests must include
 

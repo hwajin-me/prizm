@@ -11,8 +11,8 @@ No package managers required. Dependencies are vendored under `LocalPackages/`.
 ## Cloning and Setup
 
 ```bash
-git clone https://github.com/hwajin-me/prizm.git
-cd prizm
+git clone https://github.com/hwajin-me/vaultpass.git
+cd vaultpass
 ```
 
 ### LocalConfig.xcconfig (required before building)
@@ -20,10 +20,10 @@ cd prizm
 The project requires a per-developer signing config file that is not committed to the repository:
 
 ```bash
-cp Prizm/LocalConfig.xcconfig.template Prizm/LocalConfig.xcconfig
+cp VaultPass/LocalConfig.xcconfig.template VaultPass/LocalConfig.xcconfig
 ```
 
-Open `Prizm/LocalConfig.xcconfig` and fill in `DEVELOPMENT_TEAM`:
+Open `VaultPass/LocalConfig.xcconfig` and fill in `DEVELOPMENT_TEAM`:
 
 ```
 DEVELOPMENT_TEAM = AB12CD34EF
@@ -43,7 +43,7 @@ A free Apple ID ("Personal Team") works for local builds. You do not need a paid
 Open the project in Xcode:
 
 ```bash
-open "Prizm/Prizm.xcodeproj"
+open "VaultPass/VaultPass.xcodeproj"
 ```
 
 Then press `⌘R` to build and run. No additional steps needed.
@@ -51,39 +51,39 @@ Then press `⌘R` to build and run. No additional steps needed.
 Or build from the command line:
 
 ```bash
-xcodebuild -project "Prizm/Prizm.xcodeproj" \
-           -scheme "Prizm" \
+xcodebuild -project "VaultPass/VaultPass.xcodeproj" \
+           -scheme "VaultPass" \
            -configuration Debug \
            build
 ```
 
 ## iOS app
 
-The iPhone and iPad app lives in `PrizmiOS/` with a project of its own. It compiles the Mac app's
-`Domain/`, `Data/`, view models and most detail and editor views from `Prizm/`; only navigation,
+The iPhone and iPad app lives in `VaultPassiOS/` with a project of its own. It compiles the Mac app's
+`Domain/`, `Data/`, view models and most detail and editor views from `VaultPass/`; only navigation,
 touch components, app lifetime and the dependency container are separate.
 
 ```bash
-open PrizmiOS/PrizmiOS.xcodeproj     # scheme "Prizm-iOS"
+open VaultPassiOS/VaultPassiOS.xcodeproj     # scheme "VaultPass-iOS"
 
-xcodebuild test -project PrizmiOS/PrizmiOS.xcodeproj -scheme Prizm-iOS \
+xcodebuild test -project VaultPassiOS/VaultPassiOS.xcodeproj -scheme VaultPass-iOS \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
 ```
 
-- The project is generated from `PrizmiOS/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen)
-  (`PrizmiOS/generate.sh`, which also keeps the Team ID out of the project). Change the YAML, not the project. Files in `Domain/` and `Data/` are
+- The project is generated from `VaultPassiOS/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+  (`VaultPassiOS/generate.sh`, which also keeps the Team ID out of the project). Change the YAML, not the project. Files in `Domain/` and `Data/` are
   picked up by folder; a shared file in `Presentation/` or `App/` must be listed there.
 - Shared views use small `#if os(macOS)` branches. Where a Mac component needs a different touch
-  design, `PrizmiOS/Components` has one with the same name (`FieldRowView`, `RowActionButton`).
+  design, `VaultPassiOS/Components` has one with the same name (`FieldRowView`, `RowActionButton`).
 - It uses the same `LocalConfig.xcconfig`, App Group and iCloud key-value store as the Mac app.
   AutoFill, iCloud and the App Group need a paid team on a real device.
 - `--ui-test-vault` and `--ui-test-locked` start the Debug app with sample data.
 
 ## Keychain access and signing
 
-The app bundle identifier is `us.myong.prizm`; signing uses `DEVELOPMENT_TEAM`
-from the git-ignored `Prizm/LocalConfig.xcconfig`, with no target-level override.
-The keychain access group is `$(AppIdentifierPrefix)us.myong.prizm`. Keep the same
+The app bundle identifier is `us.myong.vaultpass`; signing uses `DEVELOPMENT_TEAM`
+from the git-ignored `VaultPass/LocalConfig.xcconfig`, with no target-level override.
+The keychain access group is `$(AppIdentifierPrefix)us.myong.vaultpass`. Keep the same
 Team ID across builds so entitlement-based access remains stable.
 
 Repeated Keychain Access “Always Allow” prompts disappear only for builds signed
@@ -95,7 +95,7 @@ must be Developer ID signed and notarized.
 
 When the data-protection keychain is available, reads migrate legacy items lazily,
 one account at a time on a modern-keychain miss. The first migration can still
-request access to the old item. Prizm copies and reads back the new item before
+request access to the old item. VaultPass copies and reads back the new item before
 deleting the legacy copy; a failure preserves the legacy item. Biometric items
 retain their biometric gate during migration. No bulk keychain scan runs at launch.
 Service names remain unchanged so existing stored credentials can be found.
@@ -106,8 +106,8 @@ Press `⌘U` in Xcode, or from the command line:
 
 ```bash
 xcodebuild test \
-  -project "Prizm/Prizm.xcodeproj" \
-  -scheme "Prizm" \
+  -project "VaultPass/VaultPass.xcodeproj" \
+  -scheme "VaultPass" \
   -destination "platform=macOS"
 ```
 
@@ -159,14 +159,14 @@ Releases are built, signed, notarized and published from a Mac. CI only builds a
 
 Once per Mac:
 
-1. Put your Team ID in `Prizm/LocalConfig.xcconfig` (git-ignored) and install a *Developer ID Application* certificate.
-2. `xcrun notarytool store-credentials prizm` — asks for the Apple ID, Team ID and an app-specific password, and keeps them in the keychain.
+1. Put your Team ID in `VaultPass/LocalConfig.xcconfig` (git-ignored) and install a *Developer ID Application* certificate.
+2. `xcrun notarytool store-credentials vaultpass` — asks for the Apple ID, Team ID and an app-specific password, and keeps them in the keychain.
 3. `Scripts/make-profiles.sh` — creates the provisioning profiles and stores them outside the repository.
 
 For each release:
 
 1. Bump `MARKETING_VERSION` (every entry), and commit on `main`.
-2. `Scripts/publish-release.sh` — checks that nothing private would be pushed, runs `Scripts/release.sh` (sign, notarize, staple), pushes `main`, creates the GitHub release with `Prizm-<version>.zip` and updates `Casks/prizm.rb`.
+2. `Scripts/publish-release.sh` — checks that nothing private would be pushed, runs `Scripts/release.sh` (sign, notarize, staple), pushes `main`, creates the GitHub release with `VaultPass-<version>.zip` and updates `Casks/vaultpass.rb`.
 
 This repository is its own Homebrew tap, so `brew upgrade` and the in-app update check both see the release once it is published.
 
@@ -184,26 +184,26 @@ Use the installed team's signing identity without configuring an Xcode account:
 ```sh
 Scripts/dev-install.sh
 # Preview only; no build, signing, quit, or installation:
-DRY_RUN=1 INSTALL_DIR=/tmp/prizm-preview Scripts/dev-install.sh
+DRY_RUN=1 INSTALL_DIR=/tmp/vaultpass-preview Scripts/dev-install.sh
 ```
 
 The script builds unsigned Release under `.build/dev`, signs frameworks,
 extensions and the app inside out with Apple Development (Developer ID Application
 fallback), enables hardened runtime and verifies a stable bundle-ID/team designated
-requirement before replacing `/Applications/Prizm.app`. `INSTALL_DIR` overrides
+requirement before replacing `/Applications/VaultPass.app`. `INSTALL_DIR` overrides
 that destination. Signing is offline; this local build is not notarized.
 Without profiles, only sandbox, outgoing network and user-selected file access
 entitlements are retained. App Groups, cloud preferences and credential-provider
 integration require profiles and are unavailable in this fallback build.
 
-Set `PRIZM_APP_PROFILE` and `PRIZM_EXT_PROFILE` to matching provisioning profiles
+Set `VAULTPASS_APP_PROFILE` and `VAULTPASS_EXT_PROFILE` to matching provisioning profiles
 to embed them and retain full entitlements. The complete distribution fix is a
 Developer ID identity **and Developer ID profiles** for both bundle IDs, followed
 by the signing/notarization process in `Scripts/release.sh`. This enables the
 data-protection keychain, whose entitlement-based access eliminates legacy ACL
 password prompts after migration (the first legacy migration may still ask).
 
-Launch audit: AppContainer's timestamp scoping and PrizmApp's session restoration
+Launch audit: AppContainer's timestamp scoping and VaultPassApp's session restoration
 each reconstruct the stored account (active user ID, email, optional name, server
 environment: four reads per reconstruction, eight before unlock for a stored
 account). Later settings/account scoping can request the same metadata again.
@@ -216,7 +216,7 @@ remains one add/delete pair at service initialization, independent of these read
 
 ## App Store build
 
-For a future Mac App Store archive, use `Prizm/AppStore.xcconfig` as the base
+For a future Mac App Store archive, use `VaultPass/AppStore.xcconfig` as the base
 configuration (it includes `LocalConfig.xcconfig`) or add `APP_STORE` to the Swift
 active compilation conditions. This excludes the self-updater and its UI. No
 App Store scheme or configuration is created yet. The owner must configure App

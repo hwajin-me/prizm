@@ -1,8 +1,8 @@
 <div align="center">
 
-# Prizm
+# VaultPass
 
-[![CI](https://github.com/hwajin-me/prizm/actions/workflows/ci.yml/badge.svg)](https://github.com/hwajin-me/prizm/actions/workflows/ci.yml)
+[![CI](https://github.com/hwajin-me/vaultpass/actions/workflows/ci.yml/badge.svg)](https://github.com/hwajin-me/vaultpass/actions/workflows/ci.yml)
 [![Swift 6.2](https://img.shields.io/badge/Swift-6.2-orange.svg)](https://swift.org/)
 [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-blue.svg)](https://www.apple.com/macos/)
 [![License: MIT + Commons Clause](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue.svg)](LICENSE)
@@ -16,22 +16,22 @@ Native macOS, iPhone and iPad client for Vaultwarden and self-hosted Bitwarden, 
 ---
 
 <div align="center">
-  <img alt="Prizm: verification codes, organisations and collections, folders and search, and every item type including attachments, in a native macOS app" src="assets/collage.png" width="100%">
+  <img alt="VaultPass: verification codes, organisations and collections, folders and search, and every item type including attachments, in a native macOS app" src="assets/collage.png" width="100%">
 </div>
 
 ---
 
-## Why Prizm
+## Why VaultPass
 
 The official Bitwarden desktop app is built with Electron — a Chromium-based web wrapper. It works, but it doesn't feel like a Mac app.
 
-Prizm fills that gap: a fully native macOS client, built in SwiftUI, that connects to the same self-hosted Vaultwarden or Bitwarden server you already run. It looks and behaves like a real Mac app because it is one.
+VaultPass fills that gap: a fully native macOS client, built in SwiftUI, that connects to the same self-hosted Vaultwarden or Bitwarden server you already run. It looks and behaves like a real Mac app because it is one.
 
-If you self-host your passwords and care about software quality on your own machine, Prizm is for you.
+If you self-host your passwords and care about software quality on your own machine, VaultPass is for you.
 
 ### Mission & Principles
 
-Prizm exists to give macOS users a native, auditable, trustworthy interface to their self-hosted password vault.
+VaultPass exists to give macOS users a native, auditable, trustworthy interface to their self-hosted password vault.
 
 **Native-first.** SwiftUI only. No Electron, no web views, no compromise on the Mac experience.
 
@@ -75,37 +75,37 @@ Tested against Vaultwarden 1.35.4. Older versions may work but are not validated
 ### Homebrew
 
 ```bash
-brew tap hwajin-me/prizm https://github.com/hwajin-me/prizm
-brew install --cask hwajin-me/prizm/prizm
+brew tap hwajin-me/vaultpass https://github.com/hwajin-me/vaultpass
+brew install --cask hwajin-me/vaultpass/vaultpass
 ```
 
 Update later with:
 
 ```bash
-brew update && brew upgrade --cask hwajin-me/prizm/prizm
+brew update && brew upgrade --cask hwajin-me/vaultpass/vaultpass
 ```
 
 ### Direct Download
 
-**[Download Prizm](https://github.com/hwajin-me/prizm/releases/latest)**
+**[Download VaultPass](https://github.com/hwajin-me/vaultpass/releases/latest)**
 
 Builds made with `Scripts/release.sh` are signed with a Developer ID and notarized. Builds made from source without a provisioning profile keep their session in the login keychain, where macOS may ask once for access.
 
 ### Build from source
 
 ```bash
-git clone https://github.com/hwajin-me/prizm.git
-cd prizm
-cp Prizm/LocalConfig.xcconfig.template Prizm/LocalConfig.xcconfig
+git clone https://github.com/hwajin-me/vaultpass.git
+cd vaultpass
+cp VaultPass/LocalConfig.xcconfig.template VaultPass/LocalConfig.xcconfig
 # Fill in your Apple Team ID in LocalConfig.xcconfig, then:
-open "Prizm/Prizm.xcodeproj"
+open "VaultPass/VaultPass.xcodeproj"
 ```
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for full setup instructions, including how to get a free Team ID.
 
 ## Privacy & Security
 
-Prizm collects nothing. No telemetry, no analytics, no crash reporting, no usage data. There is no Prizm server — your vault is only ever sent, encrypted, to your Vaultwarden or Bitwarden instance.
+VaultPass collects nothing. No telemetry, no analytics, no crash reporting, no usage data. There is no VaultPass server — your vault is only ever sent, encrypted, to your Vaultwarden or Bitwarden instance.
 
 The app contacts other servers only for these features:
 
@@ -118,7 +118,7 @@ All cryptography runs locally on your device:
 
 - **Argon2id key derivation** (RFC 9106, memory-hard) — makes offline brute-force attacks computationally infeasible
 - **AES-256-CBC + HMAC-SHA256** authenticated encryption — vault data is encrypted on disk and in transit, and decrypted in memory only while the vault is unlocked
-- **RSA-OAEP-SHA1 organisation key unwrapping** (Security.framework) — organisation symmetric keys are RSA-wrapped per member; Prizm unwraps them at sync time using your account's private key, following the Bitwarden protocol
+- **RSA-OAEP-SHA1 organisation key unwrapping** (Security.framework) — organisation symmetric keys are RSA-wrapped per member; VaultPass unwraps them at sync time using your account's private key, following the Bitwarden protocol
 - **macOS Keychain** storage (device-only, `WhenUnlockedThisDeviceOnly`) — session keys never touch iCloud. Optional settings sync carries only preferences and the server address and account email
 
 The app is open source. Verify these claims by reading the code. See [SECURITY.md](SECURITY.md) for the full threat model, algorithm specifications, and what the app does not protect against. See [ACCESSIBILITY.md](ACCESSIBILITY.md) for the WCAG 2.1 conformance statement.
@@ -137,7 +137,7 @@ The app is open source. Verify these claims by reading the code. See [SECURITY.m
 | ⌥⇧⌘C | Copy website |
 | ⌥ (hold) | Reveal masked fields |
 
-Any shortcut can be remapped in **System Settings → Keyboard → Keyboard Shortcuts → App Shortcuts**. Add a rule for Prizm with the exact menu item name and your preferred key combination.
+Any shortcut can be remapped in **System Settings → Keyboard → Keyboard Shortcuts → App Shortcuts**. Add a rule for VaultPass with the exact menu item name and your preferred key combination.
 
 ## Roadmap
 
@@ -148,7 +148,7 @@ Any shortcut can be remapped in **System Settings → Keyboard → Keyboard Shor
 
 **Now** — actively in development. **Next** — planned for the following 3–6 months. **Later** — on the list with no fixed timeline.
 
-Want to shift something up the list? [Open an issue](https://github.com/hwajin-me/prizm/issues) — priorities are driven by user feedback.
+Want to shift something up the list? [Open an issue](https://github.com/hwajin-me/vaultpass/issues) — priorities are driven by user feedback.
 
 ## Known Limitations
 
@@ -169,7 +169,7 @@ Pull requests welcome. Please open an issue first for anything significant.
 
 ## Credits
 
-Prizm began as a fork of [b0x42's Prizm](https://github.com/b0x42/prizm), © 2026 Benjamin (b0x42). It is now developed independently. The original copyright notice and license (MIT with the Commons Clause) are kept in [LICENSE](LICENSE).
+VaultPass began as a fork of [b0x42's Prizm](https://github.com/b0x42/prizm), © 2026 Benjamin (b0x42). It is now developed independently. The original copyright notice and license (MIT with the Commons Clause) are kept in [LICENSE](LICENSE).
 
 ---
 

@@ -20,7 +20,7 @@ What actually happened.
 
 **Environment**
 - macOS version:
-- Prizm version (Prizm → About Prizm):
+- VaultPass version (VaultPass → About VaultPass):
 - Vaultwarden version (if known):
 
 **Additional context**

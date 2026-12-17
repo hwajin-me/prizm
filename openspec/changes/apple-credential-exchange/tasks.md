@@ -13,4 +13,4 @@
 Automated verification: the requested unsigned macOS `xcodebuild test` command succeeded.
 The test-first failing run was not captured; signed exchange cannot be established by unsigned tests.
 
-- [x] Export request explicitly identifies us.myong.prizm.credential-provider. Existing App/PrizmApp.swift import-activity routing handles UUID and string tokens; inspected without modification. Signed registration remains unverified.
+- [x] Export request explicitly identifies us.myong.vaultpass.credential-provider. Existing App/VaultPassApp.swift import-activity routing handles UUID and string tokens; inspected without modification. Signed registration remains unverified.

@@ -1,0 +1,252 @@
+import XCTest
+@testable import VaultPass
+
+@MainActor
+final class SettingsSyncRepositoryTests: XCTestCase {
+    final class Store: SettingsKeyValueStore {
+        var values: [String: Data] = [:]
+        var writtenKeys: [String] = []
+        var available = true
+        var onExternalChange: (@MainActor () -> Void)?
+        func data(forKey key: String) -> Data? { values[key] }
+        func set(_ data: Data, forKey key: String) { values[key] = data; writtenKeys.append(key) }
+        func synchronize() -> Bool { available }
+    }
+
+    func testStricterLocalTimeoutDoesNotRepublishEqualMetadata() throws {
+        let aStore = Store(), bStore = Store()
+        let a = SettingsSyncRepositoryImpl(store: aStore, defaults: InMemoryDefaults())
+        let b = SettingsSyncRepositoryImpl(store: bStore, defaults: InMemoryDefaults())
+        var strict = a.settings
+        strict.lockTimeout = 60
+        strict.revealTimeout = 10
+        try a.update(strict)
+        // Values that differ from the defaults (300 / 30): equal values are no edit, so B
+        // would carry no newer metadata and A's stricter values would rightly win.
+        var relaxed = b.settings
+        relaxed.lockTimeout = 600
+        relaxed.revealTimeout = 60
+        try b.update(relaxed)
+        a.setEnabled(true)
+        b.setEnabled(true)
+        defer { a.setEnabled(false); b.setEnabled(false) }
+        // B has newer metadata; A preserves its stricter values without inventing a new write.
+        b.publish()
+        aStore.values = bStore.values
+        aStore.onExternalChange?()
+        a.publish()
+        bStore.values = aStore.values
+        bStore.onExternalChange?()
+        let writes = aStore.writtenKeys.count + bStore.writtenKeys.count
+        for _ in 0..<8 {
+            a.publish()
+            bStore.values = aStore.values
+            bStore.onExternalChange?()
+            b.publish()
+            aStore.values = bStore.values
+            aStore.onExternalChange?()
+        }
+        XCTAssertEqual(aStore.writtenKeys.count + bStore.writtenKeys.count, writes)
+        XCTAssertEqual(a.settings.lockTimeout, 60)
+        XCTAssertEqual(a.settings.revealTimeout, 10)
+        XCTAssertEqual(b.settings.lockTimeout, 600)
+        XCTAssertEqual(b.settings.revealTimeout, 60)
+    }
+
+    func testTwoDeviceTimeoutConvergenceTerminates() throws {
+        let aStore = Store(), bStore = Store()
+        let a = SettingsSyncRepositoryImpl(store: aStore, defaults: InMemoryDefaults())
+        let b = SettingsSyncRepositoryImpl(store: bStore, defaults: InMemoryDefaults())
+        var relaxed = b.settings
+        relaxed.lockTimeout = 600
+        relaxed.revealTimeout = 60
+        try b.update(relaxed)
+        b.setEnabled(true)
+        b.publish()
+        aStore.values = bStore.values
+        a.setEnabled(true)
+        var strict = a.settings
+        strict.lockTimeout = 60
+        strict.revealTimeout = 10
+        try a.update(strict)
+        defer { a.setEnabled(false); b.setEnabled(false) }
+        a.publish()
+        bStore.values = aStore.values
+        bStore.onExternalChange?()
+        let writes = aStore.writtenKeys.count + bStore.writtenKeys.count
+        for _ in 0..<8 {
+            b.publish()
+            aStore.values = bStore.values
+            aStore.onExternalChange?()
+            a.publish()
+            bStore.values = aStore.values
+            bStore.onExternalChange?()
+        }
+        XCTAssertEqual(a.settings, b.settings)
+        XCTAssertEqual(b.settings.lockTimeout, 60)
+        XCTAssertEqual(b.settings.revealTimeout, 10)
+        XCTAssertEqual(aStore.writtenKeys.count + bStore.writtenKeys.count, writes)
+    }
+
+    func testDefaultOffAndAllAppSettingsPayloadContainsNoSecrets() async throws {
+        let store = Store()
+        let defaults = InMemoryDefaults()
+        defaults.set("DO-NOT-SYNC", forKey: "accessToken")
+        defaults.set("DO-NOT-SYNC", forKey: "password")
+        for key in ["refreshToken", "masterKey", "passwordHash", "secret", "keychain", "vaultData"] {
+            defaults.set("DO-NOT-SYNC", forKey: key)
+        }
+        let repository = SettingsSyncRepositoryImpl(store: store, defaults: defaults)
+        XCTAssertFalse(repository.isEnabled)
+        try repository.update(NonSecretSettings(serverURL: "https://vault.example", accountEmail: "a@example.com"))
+        XCTAssertTrue(store.writtenKeys.isEmpty)
+        repository.setEnabled(true)
+        try await Task.sleep(for: .seconds(2.2))
+        XCTAssertEqual(Set(store.writtenKeys), [SettingsSyncRepositoryImpl.cloudKey])
+        let payload = String(decoding: try XCTUnwrap(store.values.values.first), as: UTF8.self)
+        let decoded = try JSONDecoder().decode(SettingsSyncEnvelope.self, from: XCTUnwrap(store.values.values.first))
+        XCTAssertEqual(decoded.settings, repository.settings)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded.settings)) as? [String: Any])
+        // Reviewed names that only look sensitive: a reveal preference, a hot-key code and
+        // the list's sort/filter choices (closed option lists, see AppSettings).
+        let reviewed: Set<String> = ["revealSecretsByDefault", "quickAccessKeyCode",
+                                     "vaultSortField", "vaultSortDescending", "vaultListFilter"]
+        for key in fields.keys where !reviewed.contains(key) {
+            for forbidden in ["token", "key", "password", "secret", "vault"] {
+                XCTAssertFalse(key.lowercased().contains(forbidden), "Forbidden settings field: \(key)")
+            }
+        }
+        XCTAssertEqual(fields["pwgenMode"] as? String, "password")
+        for secret in ["accessToken", "refreshToken", "masterKey", "passwordHash", "secret", "keychain", "vaultData", "DO-NOT-SYNC"] {
+            // As a whole JSON string (key or value): "revealSecretsByDefault" is a harmless name.
+            XCTAssertFalse(payload.lowercased().contains("\"\(secret.lowercased())\""), secret)
+        }
+    }
+
+    func testExternalChangesUseLastWriterWinsAndDisabledIgnoresChanges() throws {
+        let store = Store()
+        let repository = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        repository.setEnabled(true)
+        try repository.update(NonSecretSettings(serverURL: "https://local.example"))
+        let newer = SettingsSyncEnvelope(settings: NonSecretSettings(serverURL: "https://remote.example"), modifiedAt: Date.distantFuture, writer: "remote")
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(newer)
+        store.onExternalChange?()
+        XCTAssertEqual(repository.settings.serverURL, "https://remote.example")
+        let older = SettingsSyncEnvelope(settings: NonSecretSettings(serverURL: "https://stale.example"), modifiedAt: Date.distantPast, writer: "remote")
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(older)
+        store.onExternalChange?()
+        XCTAssertEqual(repository.settings.serverURL, "https://remote.example")
+        repository.setEnabled(false)
+        let disabled = SettingsSyncEnvelope(
+            settings: NonSecretSettings(serverURL: "https://disabled.example"),
+            modifiedAt: Date.distantFuture.addingTimeInterval(1), writer: "remote"
+        )
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(disabled)
+        store.onExternalChange?()
+        XCTAssertEqual(repository.settings.serverURL, "https://remote.example")
+    }
+
+    func testUnavailableAndCorruptRemoteSettingsSurfaceErrors() {
+        let store = Store()
+        store.available = false
+        let repository = SettingsSyncRepositoryImpl(
+            store: store, defaults: InMemoryDefaults()
+        )
+        repository.setEnabled(true)
+        XCTAssertNotNil(repository.error)
+        store.available = true
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = Data("not settings".utf8)
+        store.onExternalChange?()
+        XCTAssertNotNil(repository.error)
+    }
+
+    func testInvalidServerDoesNotPersistAndUIOnlyPreferencesRoundTrip() async throws {
+        let store = Store()
+        let repository = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        repository.setEnabled(true)
+        for url in ["http://vault.example", "https://u:p@vault.example", "https://vault.example/?token=value",
+                    "https://vault.example/#secret"] {
+            XCTAssertThrowsError(try repository.update(NonSecretSettings(serverURL: url)))
+        }
+        XCTAssertThrowsError(try repository.update(NonSecretSettings(iconsURL: "http://icons.example")))
+        let settings = NonSecretSettings(serverURL: "https://vault.example", accountEmail: "a@example.com", appearance: .dark)
+        try repository.update(settings)
+        XCTAssertEqual(repository.settings, settings)
+        try await Task.sleep(for: .seconds(2.2))
+        let other = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        other.setEnabled(true)
+        XCTAssertEqual(other.settings, settings)
+    }
+    func testSecurityClampAndAbsentLegacyKeys() throws {
+        let store = Store()
+        let repo = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        repo.setEnabled(true)
+        var local = repo.settings; local.lockTimeout = 60; local.revealTimeout = 10
+        try repo.update(local)
+        let remote = SettingsSyncEnvelope(settings: AppSettings(), modifiedAt: .distantFuture, writer: "remote")
+        var raw = try JSONSerialization.jsonObject(with: JSONEncoder().encode(remote)) as! [String: Any]
+        raw["settings"] = ["lockTimeout": 0, "biometricUnlockPreferred": true]
+        repo.biometricSupported = { false }
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONSerialization.data(withJSONObject: raw)
+        store.onExternalChange?()
+        XCTAssertEqual(repo.settings.lockTimeout, 60)
+        XCTAssertEqual(repo.settings.revealTimeout, 10)
+        XCTAssertFalse(repo.settings.biometricUnlockPreferred)
+        XCTAssertNotNil(repo.securityNotice)
+    }
+    func testFutureSchemaPreventsPublication() async throws {
+        let store = Store()
+        var future = AppSettings(); future.schemaVersion = 99
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(SettingsSyncEnvelope(settings: future, modifiedAt: .distantFuture, writer: "future"))
+        let repo = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        repo.setEnabled(true)
+        var next = repo.settings; next.appearance = .dark
+        try repo.update(next)
+        try await Task.sleep(for: .seconds(2.2))
+        XCTAssertTrue(store.writtenKeys.isEmpty)
+    }
+    func testRemoteServerRequiresLocalApproval() async throws {
+        let store = Store()
+        let repo = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        let vm = SettingsSyncViewModel(repository: repo, defaults: InMemoryDefaults())
+        repo.setEnabled(true)
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONEncoder().encode(SettingsSyncEnvelope(settings: AppSettings(serverURL: "https://remote.example"), modifiedAt: .distantFuture, writer: "remote"))
+        store.onExternalChange?()
+        XCTAssertEqual(vm.settings.serverURL, "")
+        XCTAssertNotNil(vm.pendingServer)
+        vm.edit { $0.appearance = .dark }
+        XCTAssertEqual(vm.pendingServer?.serverURL, "https://remote.example")
+        XCTAssertEqual(repo.settings.serverURL, "https://remote.example")
+        await vm.applyRemoteServer()
+        XCTAssertEqual(vm.settings.serverURL, "")
+        vm.canApplyServer = { true }
+        await vm.applyRemoteServer()
+        XCTAssertEqual(vm.settings.serverURL, "https://remote.example")
+    }
+
+    func testDebounceCoalescesWritesAndPreservesUnknownKeys() async throws {
+        let store = Store()
+        let remote = SettingsSyncEnvelope(settings: AppSettings(), modifiedAt: Date(), writer: "remote")
+        var raw = try JSONSerialization.jsonObject(with: JSONEncoder().encode(remote)) as! [String: Any]
+        raw["settings"] = ["appearance": "light", "extensionSetting": "preserved"]
+        store.values[SettingsSyncRepositoryImpl.cloudKey] = try JSONSerialization.data(withJSONObject: raw)
+        let repo = SettingsSyncRepositoryImpl(store: store, defaults: InMemoryDefaults())
+        repo.setEnabled(true)
+        var next = repo.settings
+        for length in 20...25 { next.pwgenLength = length; try repo.update(next) }
+        XCTAssertTrue(store.writtenKeys.isEmpty)
+        try await Task.sleep(for: .seconds(2.2))
+        XCTAssertEqual(store.writtenKeys.count, 1)
+        let published = try JSONSerialization.jsonObject(with: XCTUnwrap(store.values[SettingsSyncRepositoryImpl.cloudKey])) as! [String: Any]
+        XCTAssertEqual((published["settings"] as? [String: Any])?["extensionSetting"] as? String, "preserved")
+    }
+    func testLocalPasswordLengthClampsWithSpecificError() {
+        let defaults = InMemoryDefaults()
+        defaults.set(999, forKey: "pwgen.length")
+        let repo = SettingsSyncRepositoryImpl(store: Store(), defaults: defaults)
+        XCTAssertEqual(repo.settings.pwgenLength, 128)
+        XCTAssertEqual(defaults.integer(forKey: "pwgen.length"), 128)
+        XCTAssertEqual(repo.error?.localizedDescription, SettingsSyncError.passwordLengthClamped.localizedDescription)
+    }
+
+}

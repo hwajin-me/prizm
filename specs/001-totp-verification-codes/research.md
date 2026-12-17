@@ -2,12 +2,12 @@
 
 Resolves the open technical questions for [plan.md](plan.md). No `NEEDS CLARIFICATION` items remain.
 
-**Documentation check**: Context7 was queried for Apple's CryptoKit HMAC API (`/apple/swift-crypto`, the open-source mirror of CryptoKit's API). It returned no usable HMAC documentation, so the API usage below comes from existing code in this repo (`PrizmCryptoService.swift:380` already uses `HMAC<SHA256>.authenticationCode(for:using:)`) and training knowledge. Verify `Insecure.SHA1` usage against Apple's documentation at implementation time.
+**Documentation check**: Context7 was queried for Apple's CryptoKit HMAC API (`/apple/swift-crypto`, the open-source mirror of CryptoKit's API). It returned no usable HMAC documentation, so the API usage below comes from existing code in this repo (`VaultPassCryptoService.swift:380` already uses `HMAC<SHA256>.authenticationCode(for:using:)`) and training knowledge. Verify `Insecure.SHA1` usage against Apple's documentation at implementation time.
 
 ## 1. Where does HMAC live?
 
-- **Decision**: Add a stateless `hmac(algorithm:key:message:)` operation to `PrizmCryptoService`, implemented with CryptoKit. A Domain enum names the algorithm (SHA-1, SHA-256, SHA-512).
-- **Rationale**: Constitution §III says all crypto operations go behind `PrizmCryptoService` in the Data layer. The service already uses `HMAC<SHA256>` internally, so the pattern exists.
+- **Decision**: Add a stateless `hmac(algorithm:key:message:)` operation to `VaultPassCryptoService`, implemented with CryptoKit. A Domain enum names the algorithm (SHA-1, SHA-256, SHA-512).
+- **Rationale**: Constitution §III says all crypto operations go behind `VaultPassCryptoService` in the Data layer. The service already uses `HMAC<SHA256>` internally, so the pattern exists.
 - **Alternatives**: A standalone Data helper (rejected: bypasses the protocol); a third-party OTP library (rejected: third-party crypto is prohibited without an amendment); hand-rolled HMAC (prohibited).
 
 ## 2. Which algorithm and seed forms are supported?

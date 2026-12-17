@@ -1,6 +1,6 @@
 ## Why
 
-Users want to share items with family or a team. In Bitwarden, sharing is done through Organizations and Collections, and Send covers one-off sharing. Prizm can already read org items (`org-vault-items`, `org-collections`) but cannot share.
+Users want to share items with family or a team. In Bitwarden, sharing is done through Organizations and Collections, and Send covers one-off sharing. VaultPass can already read org items (`org-vault-items`, `org-collections`) but cannot share.
 
 ## What Changes
 
@@ -21,5 +21,5 @@ Users want to share items with family or a team. In Bitwarden, sharing is done t
 
 ## Impact
 
-- Data: new endpoints in `Prizm/Data/Network`; re-encryption with the org key in the crypto service.
+- Data: new endpoints in `VaultPass/Data/Network`; re-encryption with the org key in the crypto service.
 - Presentation: a "Share…" action in the detail toolbar and a collection picker sheet.

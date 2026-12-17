@@ -2,21 +2,21 @@
 
 ## Issues
 
-1. **Duplicate `Prizm_V1.icon`** — identical at top-level and inside `Prizm/`. Only the inner copy is referenced by Xcode.
-2. **Flat test directory** — 43 unit test files dumped in `PrizmTests/` with no layer organization.
-3. **Split test locations** — unit tests in `PrizmTests/`, UI tests in `Tests/UITests/`. Phantom groups (`Tests/DomainTests`, `Tests/DataTests`, `Tests/PresentationTests`) exist in pbxproj but not on disk.
+1. **Duplicate `VaultPass_V1.icon`** — identical at top-level and inside `VaultPass/`. Only the inner copy is referenced by Xcode.
+2. **Flat test directory** — 43 unit test files dumped in `VaultPassTests/` with no layer organization.
+3. **Split test locations** — unit tests in `VaultPassTests/`, UI tests in `Tests/UITests/`. Phantom groups (`Tests/DomainTests`, `Tests/DataTests`, `Tests/PresentationTests`) exist in pbxproj but not on disk.
 4. **Attachment files crowding `Presentation/Vault/`** — 5 attachment files loose alongside main vault views, while other concerns already have subfolders.
 
 ## Steps
 
-### 1. Delete top-level `Prizm_V1.icon` duplicate
+### 1. Delete top-level `VaultPass_V1.icon` duplicate
 
-Remove `./Prizm_V1.icon/`. The Xcode project references `./Prizm/Prizm_V1.icon/`.
+Remove `./VaultPass_V1.icon/`. The Xcode project references `./VaultPass/VaultPass_V1.icon/`.
 
 ### 2. Create test subdirectories mirroring source layers
 
 ```
-PrizmTests/
+VaultPassTests/
   Domain/
   Data/
   Presentation/
@@ -46,7 +46,7 @@ PrizmTests/
 - CipherMapperTests.swift
 - CipherMapperReverseTests.swift
 - AttachmentMapperTests.swift
-- PrizmCryptoServiceTests.swift
+- VaultPassCryptoServiceTests.swift
 - AttachmentCryptoTests.swift
 - EncStringTests.swift
 - KeychainServiceTests.swift
@@ -78,13 +78,13 @@ PrizmTests/
 
 ### 4. Keep `Mocks/` in place
 
-`PrizmTests/Mocks/` stays as-is — already properly organized.
+`VaultPassTests/Mocks/` stays as-is — already properly organized.
 
-### 5. Delete empty `PrizmTests.swift` placeholder
+### 5. Delete empty `VaultPassTests.swift` placeholder
 
-### 6. Move UITests into `PrizmTests/UITests/`
+### 6. Move UITests into `VaultPassTests/UITests/`
 
-Move `Tests/UITests/*.swift` → `PrizmTests/UITests/`. Delete the now-empty `Tests/` directory.
+Move `Tests/UITests/*.swift` → `VaultPassTests/UITests/`. Delete the now-empty `Tests/` directory.
 
 ### 7. Create `Presentation/Vault/Attachments/` subfolder
 
@@ -100,7 +100,7 @@ Move into `Presentation/Vault/Attachments/`:
 - Rewrite file reference paths for all moved files
 - Remove phantom `Tests/` group and its empty subgroups
 - Remove `Recovered References` group
-- Add new `PrizmTests/Domain`, `Data`, `Presentation`, `App`, `UITests` groups
+- Add new `VaultPassTests/Domain`, `Data`, `Presentation`, `App`, `UITests` groups
 - Add `Presentation/Vault/Attachments` group
 
 ### 9. Verify build succeeds

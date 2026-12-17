@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 #
-# Build Prizm for release, sign it with Developer ID, have Apple notarize it,
+# Build VaultPass for release, sign it with Developer ID, have Apple notarize it,
 # staple the ticket and zip it. Modelled on open-caffeine's Scripts/release.sh.
 #
-# Unlike open-caffeine, Prizm uses restricted entitlements (keychain-access-groups,
+# Unlike open-caffeine, VaultPass uses restricted entitlements (keychain-access-groups,
 # App Group, AutoFill credential provider, iCloud key-value store). macOS only
 # honours them when a matching *Developer ID* provisioning profile is embedded in
 # each bundle, so the script needs one profile per bundle:
 #
-#   us.myong.prizm                        → $APP_PROFILE
-#   us.myong.prizm.credential-provider    → $EXT_PROFILE
-#   us.myong.prizm.safari                 → $SAFARI_PROFILE
+#   us.myong.vaultpass                        → $APP_PROFILE
+#   us.myong.vaultpass.credential-provider    → $EXT_PROFILE
+#   us.myong.vaultpass.safari                 → $SAFARI_PROFILE
 #
 # Scripts/make-profiles.sh creates them and stores them in $PROFILE_DIR, where this
 # script looks by default. Profiles, .p12 files and private keys never go into the repository.
@@ -18,7 +18,7 @@
 # The login keychain needs:
 #   - a "Developer ID Application" certificate of team $TEAM_ID
 #   - notarytool credentials saved as $NOTARY_PROFILE, once:
-#       xcrun notarytool store-credentials prizm --apple-id <Apple ID> --team-id <TEAM_ID>
+#       xcrun notarytool store-credentials vaultpass --apple-id <Apple ID> --team-id <TEAM_ID>
 #
 # Usage: Scripts/release.sh   (Scripts/publish-release.sh also publishes the result)
 #   SIGN_IDENTITY=<SHA-1 or name>  sign with another certificate of the team
@@ -27,17 +27,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PROJECT_ROOT="$(pwd)"
-REPO=hwajin-me/prizm
+REPO=hwajin-me/vaultpass
 
 . Scripts/team-id.sh
-PROFILE_DIR="${PROFILE_DIR:-$HOME/Library/Application Support/PrizmRelease}"
+PROFILE_DIR="${PROFILE_DIR:-$HOME/Library/Application Support/VaultPassRelease}"
 APP_PROFILE="${APP_PROFILE:-$PROFILE_DIR/app.provisionprofile}"
 EXT_PROFILE="${EXT_PROFILE:-$PROFILE_DIR/ext.provisionprofile}"
 SAFARI_PROFILE="${SAFARI_PROFILE:-$PROFILE_DIR/safari.provisionprofile}"
-NOTARY_PROFILE="${NOTARY_PROFILE:-prizm}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-vaultpass}"
 SIGN_ONLY="${SIGN_ONLY:-0}"
 NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
-APP_ID="us.myong.prizm"
+APP_ID="us.myong.vaultpass"
 EXT_ID="$APP_ID.credential-provider"
 BUILD="$PROJECT_ROOT/.build/release"
 DIST="$PROJECT_ROOT/dist"
@@ -120,24 +120,24 @@ check_profile() { # profile bundle-id source-entitlements
     [ "$(date -j -f '%a %b %d %T %Z %Y' "$expiry" +%s 2>/dev/null || echo 0)" -gt "$(date +%s)" ] ||
         echo "! Could not confirm that $1 is still valid (expires $expiry)." >&2
 }
-check_profile "$APP_PROFILE" "$APP_ID" Prizm/Prizm/Prizm.entitlements
+check_profile "$APP_PROFILE" "$APP_ID" VaultPass/VaultPass/VaultPass.entitlements
 [ -n "${EXT_PROFILE:-}" ] && [ -f "$EXT_PROFILE" ] || fail "Set EXT_PROFILE for $EXT_ID."
-[ -n "${SAFARI_PROFILE:-}" ] && [ -f "$SAFARI_PROFILE" ] || fail "Set SAFARI_PROFILE for us.myong.prizm.safari."
-check_profile "$EXT_PROFILE" "$EXT_ID" Prizm/CredentialProvider/CredentialProvider.entitlements
-check_profile "$SAFARI_PROFILE" us.myong.prizm.safari Prizm/SafariExtension/SafariExtension.entitlements
+[ -n "${SAFARI_PROFILE:-}" ] && [ -f "$SAFARI_PROFILE" ] || fail "Set SAFARI_PROFILE for us.myong.vaultpass.safari."
+check_profile "$EXT_PROFILE" "$EXT_ID" VaultPass/CredentialProvider/CredentialProvider.entitlements
+check_profile "$SAFARI_PROFILE" us.myong.vaultpass.safari VaultPass/SafariExtension/SafariExtension.entitlements
 
 SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')
 echo "▸ Building Release…"
 # Built unsigned; every bundle is signed below with the Developer ID and its profile,
 # which needs no Apple account in Xcode.
-xcodebuild -project Prizm/Prizm.xcodeproj -scheme Prizm -configuration Release \
+xcodebuild -project VaultPass/VaultPass.xcodeproj -scheme VaultPass -configuration Release \
     -destination 'generic/platform=macOS' ONLY_ACTIVE_ARCH=NO \
     -derivedDataPath "$BUILD" \
     CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
     ${BUILD_NUMBER:+CURRENT_PROJECT_VERSION="$BUILD_NUMBER"} build >/dev/null
-APP="$BUILD/Build/Products/Release/Prizm.app"
-EXT="$APP/Contents/PlugIns/PrizmCredentialProvider.appex"
-[ -d "$APP" ] || fail "Build produced no Prizm.app."
+APP="$BUILD/Build/Products/Release/VaultPass.app"
+EXT="$APP/Contents/PlugIns/VaultPassCredentialProvider.appex"
+[ -d "$APP" ] || fail "Build produced no VaultPass.app."
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
 
 # Expand the build-setting variables in the source entitlements, then add the identifiers
@@ -160,23 +160,23 @@ echo "▸ Signing…"
 # Inside out: each signature seals the code inside it.
 if [ -d "$EXT" ]; then
     [ -n "${EXT_PROFILE:-}" ] && [ -f "$EXT_PROFILE" ] || fail "The app embeds $EXT_ID; set EXT_PROFILE to its Developer ID profile."
-    check_profile "$EXT_PROFILE" "$EXT_ID" Prizm/CredentialProvider/CredentialProvider.entitlements
+    check_profile "$EXT_PROFILE" "$EXT_ID" VaultPass/CredentialProvider/CredentialProvider.entitlements
     cp "$EXT_PROFILE" "$EXT/Contents/embedded.provisionprofile"
-    resolve_entitlements Prizm/CredentialProvider/CredentialProvider.entitlements "$EXT_ID" "$WORK/ext.entitlements"
+    resolve_entitlements VaultPass/CredentialProvider/CredentialProvider.entitlements "$EXT_ID" "$WORK/ext.entitlements"
     sign --entitlements "$WORK/ext.entitlements" "$EXT"
 fi
 # Safari has a separate App ID and provisioning profile; never reuse EXT_PROFILE.
-SAFARI_EXT="$APP/Contents/PlugIns/PrizmSafariExtension.appex"
+SAFARI_EXT="$APP/Contents/PlugIns/VaultPassSafariExtension.appex"
 if [ -d "$SAFARI_EXT" ]; then
-    [ -n "${SAFARI_PROFILE:-}" ] || fail "SAFARI_PROFILE is required for us.myong.prizm.safari (own provisioning profile)."
-    check_profile "$SAFARI_PROFILE" us.myong.prizm.safari Prizm/SafariExtension/SafariExtension.entitlements
+    [ -n "${SAFARI_PROFILE:-}" ] || fail "SAFARI_PROFILE is required for us.myong.vaultpass.safari (own provisioning profile)."
+    check_profile "$SAFARI_PROFILE" us.myong.vaultpass.safari VaultPass/SafariExtension/SafariExtension.entitlements
     cp "$SAFARI_PROFILE" "$SAFARI_EXT/Contents/embedded.provisionprofile"
-    resolve_entitlements Prizm/SafariExtension/SafariExtension.entitlements us.myong.prizm.safari "$WORK/safari.entitlements"
+    resolve_entitlements VaultPass/SafariExtension/SafariExtension.entitlements us.myong.vaultpass.safari "$WORK/safari.entitlements"
     sign --entitlements "$WORK/safari.entitlements" "$SAFARI_EXT"
 fi
 while IFS= read -r -d '' fw; do sign "$fw"; done < <(find "$APP/Contents/Frameworks" -maxdepth 1 -name '*.framework' -print0 2>/dev/null)
 cp "$APP_PROFILE" "$APP/Contents/embedded.provisionprofile"
-resolve_entitlements Prizm/Prizm/Prizm.entitlements "$APP_ID" "$WORK/app.entitlements"
+resolve_entitlements VaultPass/VaultPass/VaultPass.entitlements "$APP_ID" "$WORK/app.entitlements"
 sign --entitlements "$WORK/app.entitlements" "$APP"
 
 echo "▸ Checking signatures…"
@@ -219,7 +219,7 @@ xcrun stapler staple -q "$APP"
 spctl --assess --type execute "$APP" || fail "Gatekeeper rejects the stapled app."
 
 mkdir -p "$DIST"
-ZIP="$DIST/Prizm-$VERSION.zip"
+ZIP="$DIST/VaultPass-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 SIZE=$(stat -f%z "$ZIP")
@@ -227,7 +227,7 @@ SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
 python3 - "$DIST/update.json" "$VERSION" "$REPO" "$SIZE" "$SHA" <<'PYMANIFEST'
 import json, sys
 path, version, repo, size, sha = sys.argv[1:]
-asset = f"Prizm-{version}.zip"
+asset = f"VaultPass-{version}.zip"
 release = dict(tag_name=f"v{version}", draft=False, prerelease=False, body="",
                html_url=f"https://github.com/{repo}/releases/tag/v{version}",
                assets=[dict(name=asset, size=int(size),

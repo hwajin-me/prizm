@@ -1,6 +1,6 @@
 # Accessibility Conformance Statement
 
-**Product**: Prizm (macOS)
+**Product**: VaultPass (macOS)
 **Version**: 1.3.0
 **Date**: 2026-04-10
 **Standard**: EN 301 549 v3.2.1 / WCAG 2.1 Level AA
@@ -10,7 +10,7 @@
 
 ## Summary
 
-Prizm is a native macOS SwiftUI application. It inherits platform accessibility features (VoiceOver, keyboard navigation, focus rings, Dynamic Type) from SwiftUI and AppKit. This document reports conformance against WCAG 2.1 Level A and Level AA success criteria as mapped to native software by EN 301 549 Chapter 11.
+VaultPass is a native macOS SwiftUI application. It inherits platform accessibility features (VoiceOver, keyboard navigation, focus rings, Dynamic Type) from SwiftUI and AppKit. This document reports conformance against WCAG 2.1 Level A and Level AA success criteria as mapped to native software by EN 301 549 Chapter 11.
 
 ---
 
@@ -92,4 +92,4 @@ Accessibility was tested with:
 
 ## Contact
 
-To report an accessibility issue, [open an issue](https://github.com/hwajin-me/prizm/issues) with the "accessibility" label.
+To report an accessibility issue, [open an issue](https://github.com/hwajin-me/vaultpass/issues) with the "accessibility" label.

@@ -24,17 +24,17 @@ jobs:
       - name: Check scripts
         run: |
           for f in Scripts/*.sh; do bash -n "$f"; done
-          ruby -c Casks/prizm.rb
-          node --check Prizm/SafariExtension/Resources/prizm-page.js
+          ruby -c Casks/vaultpass.rb
+          node --check VaultPass/SafariExtension/Resources/vaultpass-page.js
 
       - name: Create CI signing config
-        run: cp Prizm/LocalConfig.xcconfig.template Prizm/LocalConfig.xcconfig
+        run: cp VaultPass/LocalConfig.xcconfig.template VaultPass/LocalConfig.xcconfig
 
       - name: Build (no signing)
         run: |
           xcodebuild -quiet \
-            -project "Prizm/Prizm.xcodeproj" \
-            -scheme "Prizm" \
+            -project "VaultPass/VaultPass.xcodeproj" \
+            -scheme "VaultPass" \
             -configuration Debug \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
@@ -44,8 +44,8 @@ jobs:
       - name: Test (no signing)
         run: |
           xcodebuild -quiet test \
-            -project "Prizm/Prizm.xcodeproj" \
-            -scheme "Prizm" \
+            -project "VaultPass/VaultPass.xcodeproj" \
+            -scheme "VaultPass" \
             -destination "platform=macOS" \
             -enableAddressSanitizer YES \
             CODE_SIGN_IDENTITY="" \

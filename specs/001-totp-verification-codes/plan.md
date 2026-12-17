@@ -11,7 +11,7 @@ Show the current TOTP code for Login items, in the detail pane and in a new "Cod
 Approach (see [research.md](research.md)):
 
 - **Domain** (Foundation only): seed parsing (plain base32 and `otpauth://totp`), the code value type, and a `GenerateTOTPCodeUseCase` protocol.
-- **Data**: one new stateless HMAC operation on `PrizmCryptoService` (CryptoKit), and the use case implementation that combines the parsed seed with it.
+- **Data**: one new stateless HMAC operation on `VaultPassCryptoService` (CryptoKit), and the use case implementation that combines the parsed seed with it.
 - **Presentation**: a `.verificationCodes` sidebar selection, a list view, a detail-pane card, and a shared tracker view model.
 
 ## Technical Context
@@ -30,7 +30,7 @@ Approach (see [research.md](research.md)):
 
 **Performance Goals**: New code visible within 1 s of the period ending (SC-004). Sidebar to copied code under 10 s (SC-002). One refresh pass for 100 seeds takes under 50 ms on the developer's Mac (measured in T050).
 
-**Constraints**: No hand-rolled HMAC. Crypto only in the Data layer behind `PrizmCryptoService`. No logging of seeds or codes. No refresh while locked, hidden/minimized, or off-screen. Merely losing focus does not hide codes. Design tokens only, no raw font or spacing literals.
+**Constraints**: No hand-rolled HMAC. Crypto only in the Data layer behind `VaultPassCryptoService`. No logging of seeds or codes. No refresh while locked, hidden/minimized, or off-screen. Merely losing focus does not hide codes. Design tokens only, no raw font or spacing literals.
 
 **Scale/Scope**: Tens to low hundreds of items with seeds. One new sidebar entry, one list view, one detail card, one menu command changed.
 
@@ -42,7 +42,7 @@ Approach (see [research.md](research.md)):
 |---|---|---|
 | I. Native-First | Pass | SwiftUI only. No AppKit needed. |
 | II. Clean Architecture | Pass | Domain stays `import Foundation`. HMAC lives in Data. Presentation reaches code generation only through a Domain use case. |
-| III. Security-First | Pass with a requested exception | Vetted CryptoKit HMAC behind `PrizmCryptoService`. Seeds never logged or stored. Clipboard clears in 30 s. Codes are removed on lock. **Exception**: TOTP codes are always visible, like other TOTP apps, and are exempt from the "sensitive data shown in the UI MUST auto-clear after a configurable timeout" rule. The Constitution wins in a conflict, so the exception is made by a narrow amendment (task in tasks.md). See Complexity Tracking. |
+| III. Security-First | Pass with a requested exception | Vetted CryptoKit HMAC behind `VaultPassCryptoService`. Seeds never logged or stored. Clipboard clears in 30 s. Codes are removed on lock. **Exception**: TOTP codes are always visible, like other TOTP apps, and are exempt from the "sensitive data shown in the UI MUST auto-clear after a configurable timeout" rule. The Constitution wins in a conflict, so the exception is made by a narrow amendment (task in tasks.md). See Complexity Tracking. |
 | IV. TDD | Pass | RFC 6238 Appendix B and RFC 4226 Appendix D known-answer tests written first. |
 | V. Observability | Pass | Failures surface as typed errors. Logging via `os.Logger` with no secret content. |
 | VI. Simplicity | Pass | One tracker reused by both views. No caching of parsed seeds. No new settings. |
@@ -72,7 +72,7 @@ specs/001-totp-verification-codes/
 ### Source Code (repository root)
 
 ```text
-Prizm/
+VaultPass/
 ├── Domain/
 │   ├── Entities/
 │   │   ├── SidebarSelection.swift        # + .verificationCodes case, equality, hash, name
@@ -84,7 +84,7 @@ Prizm/
 │       └── GenerateTOTPCodeUseCase.swift # NEW: protocol
 ├── Data/
 │   ├── Crypto/
-│   │   └── PrizmCryptoService.swift      # + hmac(algorithm:key:message:)
+│   │   └── VaultPassCryptoService.swift      # + hmac(algorithm:key:message:)
 │   ├── Repositories/
 │   │   └── VaultRepositoryImpl.swift     # + .verificationCodes index and count
 │   └── UseCases/
@@ -102,8 +102,8 @@ Prizm/
 │   └── DesignSystem.swift                     # + code typography token if none fits
 ├── App/
 │   ├── AppContainer.swift                     # wire use case
-│   └── PrizmApp.swift                         # "Copy Code" copies generated code
-├── PrizmTests/
+│   └── VaultPassApp.swift                         # "Copy Code" copies generated code
+├── VaultPassTests/
 │   ├── Domain/TOTPSeedParserTests.swift       # NEW
 │   ├── Domain/TOTPCodeTests.swift             # NEW
 │   ├── Domain/SidebarSelectionTests.swift     # NEW
@@ -114,7 +114,7 @@ Prizm/
 │   ├── Presentation/RootViewModelCopyCodeTests.swift # NEW
 │   ├── Presentation/VerificationCodesSelectionTests.swift # NEW
 │   ├── Presentation/RootViewModelLockTests.swift # + lock clears codes
-│   └── Mocks/MockPrizmCryptoService.swift     # + hmac
+│   └── Mocks/MockVaultPassCryptoService.swift     # + hmac
 └── UITests/                                   # + verification-codes journey
 ```
 
@@ -127,6 +127,6 @@ Docs touched: `openspec/specs/copy-menu-commands/spec.md` (Copy Code semantics),
 | Violation | Why Needed | Simpler Alternative Rejected Because |
 |---|---|---|
 | TOTP codes exempt from the §III UI auto-clear timeout (FR-015) | The requester decided TOTP codes work like other TOTP apps: always visible, with no reveal step and no auto-hide timeout. Why this is acceptable: a code is valid for one period (default 30 s) and is replaced on rotation, so it expires on its own; it is removed on lock, when the app is hidden or minimized, and when no code view is on screen; the copied value still clears from the clipboard in 30 s; the raw seed is never displayed. The exemption covers generated TOTP codes only, never passwords, seeds, or other secrets. | Reveal-on-demand and visible-then-hide were offered and declined. There is no auto-hide preference fallback. Made by a narrow amendment to §III (Constitution v1.6.0, proposal issue #72), plus security review at PR time. |
-| New `hmac` operation on `PrizmCryptoService` (an actor protocol) | Constitution §III requires all crypto behind that protocol, including HMAC. | A separate Data-layer HMAC helper would be simpler but bypasses the protocol, and breaks the rule that Domain and Presentation never see crypto. It is declared `nonisolated`, like the existing attachment crypto, so there is no actor hop. |
+| New `hmac` operation on `VaultPassCryptoService` (an actor protocol) | Constitution §III requires all crypto behind that protocol, including HMAC. | A separate Data-layer HMAC helper would be simpler but bypasses the protocol, and breaks the rule that Domain and Presentation never see crypto. It is declared `nonisolated`, like the existing attachment crypto, so there is no actor hop. |
 | SHA-1 (`Insecure.SHA1`) in HMAC | RFC 6238 default and what nearly all services issue. Without it most real seeds would show "unavailable". | Rejecting SHA-1 would make the feature unusable. HMAC-SHA1 remains secure as a MAC; the known SHA-1 weakness is collision resistance, which HMAC does not rely on. Documented in code and `SECURITY.md`. |
 | AppKit window-occlusion check (`AppVisibility.swift`) | FR-011 needs codes to stop when the app is hidden or all windows are minimized but NOT on mere focus loss. `NSWindow.occlusionState` reports exactly window visibility. SwiftUI `scenePhase` is defined in terms of scene activity and could not be relied on to separate hide/minimize from focus change on macOS. | `scenePhase` alone: would clear codes every time the user switches to another app to type one, which contradicts "like other TOTP apps". Constitution §I allows AppKit only where SwiftUI has no equivalent. |

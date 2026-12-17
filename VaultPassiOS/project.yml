@@ -1,0 +1,535 @@
+# VaultPass for iOS and iPadOS. The Xcode project is generated: `cd VaultPassiOS && xcodegen`.
+#
+# The app shares the Mac app's Domain, Data and view models, and most detail and editor views;
+# the files listed here are compiled into both. A project of its own keeps the Mac target's
+# settings, signing and release scripts untouched.
+name: VaultPassiOS
+options:
+  bundleIdPrefix: us.myong.vaultpass
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+# Team ID comes from the git-ignored file every build already needs (DEVELOPMENT.md).
+configFiles:
+  Debug: ../VaultPass/LocalConfig.xcconfig
+  Release: ../VaultPass/LocalConfig.xcconfig
+packages:
+  Argon2Swift:
+    path: ../LocalPackages/Argon2Swift
+settings:
+  base:
+    MARKETING_VERSION: 1.0.4
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+targets:
+  VaultPass:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Components
+      - path: Data
+      - path: Views
+      - path: PrivacyInfo.xcprivacy
+      - path: ../VaultPass/Domain
+        group: Shared
+      - path: ../VaultPass/Data
+        group: Shared
+        excludes:
+          - "**/GitHubSoftwareUpdate*"
+      - path: ../VaultPass/Resources/public_suffix_list.dat
+        group: Shared/Resources
+      - path: ../VaultPass/Resources/eff-large-wordlist.txt
+        group: Shared/Resources
+      - path: ../VaultPass/VaultPass/VaultPass_V3.icon
+        group: Shared/Resources
+      - path: ../VaultPass/VaultPass/Assets.xcassets
+        group: Shared/Resources
+      - path: ../VaultPass/App/AttachmentTempFileManager.swift
+        group: Shared/App
+      - path: ../VaultPass/App/Config.swift
+        group: Shared/App
+      - path: ../VaultPass/App/FieldIntegrationDefaults.swift
+        group: Shared/App
+      - path: ../VaultPass/App/FieldIntegrations.swift
+        group: Shared/App
+      - path: ../VaultPass/App/RootViewModel.swift
+        group: Shared/App
+      - path: ../VaultPass/App/SecurityPrompts.swift
+        group: Shared/App
+      - path: ../VaultPass/App/UITestFixtures.swift
+        group: Shared/App
+      - path: ../VaultPass/Presentation/About/AboutViewModel.swift
+        group: Shared/Presentation/About
+      - path: ../VaultPass/Presentation/AccessibilityIdentifiers.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/Components/AccountRow.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/AccountSwitcherModel.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/AppPasteboard.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/AttachmentIconService.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/CardBackground.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/DeviceWording.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/FaviconView.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/FieldDrag.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/ItemLabel.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/NativeContentControls.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/NativeControlLogic.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/NativeInputControls.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/SecretGate.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/URIRowView.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/Components/VerticalLabeledContentStyle.swift
+        group: Shared/Presentation/Components
+      - path: ../VaultPass/Presentation/ContrastAwareOpacity.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/DesignSystem.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/GlassSurface.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/Login/LoginViewModel.swift
+        group: Shared/Presentation/Login
+      - path: ../VaultPass/Presentation/OptionalAnimation.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/Settings/BiometricUnlockToggle.swift
+        group: Shared/Presentation/Settings
+      - path: ../VaultPass/Presentation/Settings/BiometricUnlockToggleViewModel.swift
+        group: Shared/Presentation/Settings
+      - path: ../VaultPass/Presentation/Settings/CustomFieldSettingsView.swift
+        group: Shared/Presentation/Settings
+      - path: ../VaultPass/Presentation/Settings/GeneratorSettingsView.swift
+        group: Shared/Presentation/Settings
+      - path: ../VaultPass/Presentation/Settings/SettingsDurationFormatter.swift
+        group: Shared/Presentation/Settings
+      - path: ../VaultPass/Presentation/Settings/SettingsSyncViewModel.swift
+        group: Shared/Presentation/Settings
+      - path: ../VaultPass/Presentation/TempFileManaging.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/Unlock/BiometricEnrollmentPromptView.swift
+        group: Shared/Presentation/Unlock
+      - path: ../VaultPass/Presentation/Unlock/EnrollmentReason.swift
+        group: Shared/Presentation/Unlock
+      - path: ../VaultPass/Presentation/Unlock/UnlockViewModel.swift
+        group: Shared/Presentation/Unlock
+      - path: ../VaultPass/Presentation/Vault/AppleSyncViewModel.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/Attachments/AttachmentAddViewModel.swift
+        group: Shared/Presentation/Vault/Attachments
+      - path: ../VaultPass/Presentation/Vault/Attachments/AttachmentBatchSheet.swift
+        group: Shared/Presentation/Vault/Attachments
+      - path: ../VaultPass/Presentation/Vault/Attachments/AttachmentBatchViewModel.swift
+        group: Shared/Presentation/Vault/Attachments
+      - path: ../VaultPass/Presentation/Vault/Attachments/AttachmentConfirmSheet.swift
+        group: Shared/Presentation/Vault/Attachments
+      - path: ../VaultPass/Presentation/Vault/Attachments/AttachmentRowViewModel.swift
+        group: Shared/Presentation/Vault/Attachments
+      - path: ../VaultPass/Presentation/Vault/Detail/AddressMapView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/AttachmentRowView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/AttachmentsSectionView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/CardDetailView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/CustomFieldsSection.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/IdentityDetailView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/IdentityDocuments.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/ItemDetailView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/ItemHistorySection.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/ItemHistoryView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/ItemMetadataIcon.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/LoginDetailView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/PasswordHistoryView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/SSHKeyDetailView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/SecureNoteDetailView.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/TemplateDetailSection.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Detail/WiFiNetworkSection.swift
+        group: Shared/Presentation/Vault/Detail
+      - path: ../VaultPass/Presentation/Vault/Edit/CardEditForm.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/CountryField.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/CustomFieldsEditSection.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/EditFieldRow.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/IdentityEditForm.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/ItemEditView.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/ItemEditViewModel.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/ItemIconEditor.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/ItemIconEditorModel.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/ItemMetadataEditSection.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/LoginEditForm.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/LoginEditRules.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/OneTimeCodeSetupModel.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/PasswordGeneratorView.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/PasswordGeneratorViewModel.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/SSHKeyEditForm.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/SecureNoteEditForm.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/TemplateEditSection.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/Edit/UsernameGenerateMenu.swift
+        group: Shared/Presentation/Vault/Edit
+      - path: ../VaultPass/Presentation/Vault/ItemList/ItemListModel.swift
+        group: Shared/Presentation/Vault/ItemList
+      - path: ../VaultPass/Presentation/Vault/ItemList/ItemRowView.swift
+        group: Shared/Presentation/Vault/ItemList
+      - path: ../VaultPass/Presentation/Vault/MasterPasswordPrompt.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/OrganizationPolicyState.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/RemovalUndo.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/SendListViewModel.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/SharingSheets.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/Sidebar/SidebarSections.swift
+        group: Shared/Presentation/Vault/Sidebar
+      - path: ../VaultPass/Presentation/Vault/Sidebar/SyncStatusView.swift
+        group: Shared/Presentation/Vault/Sidebar
+      - path: ../VaultPass/Presentation/Vault/SyncLabelFormatter.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Archive.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Clipboard.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Collections.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Favorites.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Folders.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+List.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Refresh.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Search.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Selection.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Sync.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Trash.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel+Undo.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultBrowserViewModel.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultMenuAction.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VaultMutationControl.swift
+        group: Shared/Presentation/Vault
+      - path: ../VaultPass/Presentation/Vault/VerificationCodes/TOTPCodeRowView.swift
+        group: Shared/Presentation/Vault/VerificationCodes
+      - path: ../VaultPass/Presentation/Vault/VerificationCodes/TOTPCodesViewModel.swift
+        group: Shared/Presentation/Vault/VerificationCodes
+      - path: ../VaultPass/Presentation/Vault/VerificationCodes/VerificationCodeCard.swift
+        group: Shared/Presentation/Vault/VerificationCodes
+      - path: ../VaultPass/Presentation/Vault/VerificationCodes/VerificationCodesListView.swift
+        group: Shared/Presentation/Vault/VerificationCodes
+      - path: ../VaultPass/Presentation/Watchtower/SecurityCheckDismissals.swift
+        group: Shared/Presentation/Watchtower
+      - path: ../VaultPass/Presentation/Watchtower/SecurityCheckView.swift
+        group: Shared/Presentation/Watchtower
+      - path: ../VaultPass/Presentation/Watchtower/SecurityCheckViewModel.swift
+        group: Shared/Presentation/Watchtower
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: VaultPass
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSFaceIDUsageDescription: VaultPass uses Face ID to unlock your vault.
+        NSCameraUsageDescription: VaultPass uses the camera to scan QR codes that set up one-time codes.
+        NSLocalNetworkUsageDescription: VaultPass connects to your Bitwarden or Vaultwarden server when it runs on your local network.
+        NSUserActivityTypes: [ASCredentialExchangeActivity]
+    entitlements:
+      path: App/VaultPass.entitlements
+      properties:
+        com.apple.security.application-groups: [group.us.myong.vaultpass]
+        # The Mac app's store, so settings sync between both (settings only, never vault data).
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)us.myong.vaultpass
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        keychain-access-groups: [$(AppIdentifierPrefix)us.myong.vaultpass]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: us.myong.vaultpass
+        ASSETCATALOG_COMPILER_APPICON_NAME: VaultPass_V3
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - package: Argon2Swift
+      - target: VaultPassCredentialProvider
+  VaultPassCredentialProvider:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../VaultPass/Resources/public_suffix_list.dat
+        group: Shared/Resources
+      - path: ../VaultPass/App/Config.swift
+        group: Shared/App
+      - path: ../VaultPass/App/FieldIntegrations.swift
+        group: Shared/App
+      - path: ../VaultPass/CredentialProvider/CredentialProviderViewController.swift
+        group: Shared/CredentialProvider
+      - path: ../VaultPass/Data/Crypto/AttachmentCrypto.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Crypto/CryptoKeys.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Crypto/EncString.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Crypto/OneTimeCodeHMAC.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Crypto/PasskeyAuthenticatorImpl.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Crypto/PasskeyCBOR.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Crypto/VaultPassCryptoService.swift
+        group: Shared/Data/Crypto
+      - path: ../VaultPass/Data/Keychain/BiometricKeychainService.swift
+        group: Shared/Data/Keychain
+      - path: ../VaultPass/Data/Keychain/BiometricKeychainServiceImpl.swift
+        group: Shared/Data/Keychain
+      - path: ../VaultPass/Data/Keychain/KeychainKey.swift
+        group: Shared/Data/Keychain
+      - path: ../VaultPass/Data/Keychain/KeychainService.swift
+        group: Shared/Data/Keychain
+      - path: ../VaultPass/Data/Mappers/AttachmentMapper.swift
+        group: Shared/Data/Mappers
+      - path: ../VaultPass/Data/Mappers/CipherMapper.swift
+        group: Shared/Data/Mappers
+      - path: ../VaultPass/Data/Mappers/PasskeyCredentialMapper.swift
+        group: Shared/Data/Mappers
+      - path: ../VaultPass/Data/Network/Models/AttachmentDTO.swift
+        group: Shared/Data/Network/Models
+      - path: ../VaultPass/Data/Network/Models/RawCipher.swift
+        group: Shared/Data/Network/Models
+      - path: ../VaultPass/Data/Network/Models/RawFolder.swift
+        group: Shared/Data/Network/Models
+      - path: ../VaultPass/Data/Network/Models/SyncResponse.swift
+        group: Shared/Data/Network/Models
+      - path: ../VaultPass/Data/Repositories/EncryptedVaultCache.swift
+        group: Shared/Data/Repositories
+      - path: ../VaultPass/Data/Repositories/PendingPasskeyChangeQueue.swift
+        group: Shared/Data/Repositories
+      - path: ../VaultPass/Data/UseCases/GenerateTOTPCodeUseCaseImpl.swift
+        group: Shared/Data/UseCases
+      - path: ../VaultPass/Data/UseCases/OfflineCredentialVault.swift
+        group: Shared/Data/UseCases
+      - path: ../VaultPass/Domain/Entities/Account.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/Attachment.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/CustomField.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/DraftVaultItem.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/Folder.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/KdfParams.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/OrgCollection.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/Organization.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/OrganizationPolicy.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/SidebarSelection.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/TOTPCode.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/TOTPConfiguration.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Entities/VaultItem.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Repositories/SyncRepository.swift
+        group: Shared/Domain/Repositories
+      - path: ../VaultPass/Domain/UseCases/CredentialVault.swift
+        group: Shared/Domain/UseCases
+      - path: ../VaultPass/Domain/UseCases/GenerateTOTPCodeUseCase.swift
+        group: Shared/Domain/UseCases
+      - path: ../VaultPass/Domain/UseCases/PasskeyAuthenticator.swift
+        group: Shared/Domain/UseCases
+      - path: ../VaultPass/Domain/UseCases/TextSendUseCase.swift
+        group: Shared/Domain/UseCases
+      - path: ../VaultPass/Domain/Utilities/AppDefaults.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/CountryRegion.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/CustomFieldSections.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/ItemMetadata.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/ItemTemplate.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/LoginMatchRanking.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Entities/VaultContext.swift
+        group: Shared/Domain/Entities
+      - path: ../VaultPass/Domain/Utilities/VaultContextResolver.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/VaultContextStore.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/URIMatchRules.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Data/Mappers/EquivalentDomainsMapper.swift
+        group: Shared/Data/Mappers
+      - path: ../VaultPass/Domain/Utilities/LoginUsage.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/PasswordHistoryRule.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/PhoneNumber.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/PublicSuffixList.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/SafariInlineMenuPreference.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/SecureWipe.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Domain/Utilities/TOTPSeedParser.swift
+        group: Shared/Domain/Utilities
+      - path: ../VaultPass/Presentation/DesignSystem.swift
+        group: Shared/Presentation
+      - path: ../VaultPass/Presentation/GlassSurface.swift
+        group: Shared/Presentation
+    info:
+      path: CredentialProvider/Info.plist
+      properties:
+        CFBundleDisplayName: VaultPass
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSFaceIDUsageDescription: VaultPass uses Face ID to unlock your vault.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesOneTimeCodes: true
+              ProvidesPasskeys: true
+              ProvidesPasswords: true
+    entitlements:
+      path: CredentialProvider/CredentialProvider.entitlements
+      properties:
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.security.application-groups: [group.us.myong.vaultpass]
+        keychain-access-groups: [$(AppIdentifierPrefix)us.myong.vaultpass]
+    settings:
+      base:
+        # CredentialExchangeServiceImpl and the Mac extension use the same identifier.
+        PRODUCT_BUNDLE_IDENTIFIER: us.myong.vaultpass.credential-provider
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    dependencies:
+      - package: Argon2Swift
+  VaultPassTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      # The Mac suite's platform-independent part, run against the iOS build too.
+      - path: ../VaultPass/VaultPassTests/Domain
+        group: Shared
+        excludes:
+          # Mac only: the updater, importers the iOS app does not have, an AppKit image check.
+          - "SoftwareUpdate*"
+          - AuthenticatorMigrationTests.swift
+          - ItemTemplateTests.swift
+      - path: ../VaultPass/VaultPassTests/Data
+        group: Shared
+        excludes:
+          # Mac only: AppKit images, the Mac updater.
+          - FaviconLoaderTests.swift
+          - "SoftwareUpdate*"
+          - VaultFileTransferTests.swift
+      - path: ../VaultPass/VaultPassTests/Mocks
+        group: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: us.myong.vaultpass.tests
+        # The credential exchange tests build types added in iOS 26.1.
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_STRICT_CONCURRENCY: minimal
+    dependencies:
+      - target: VaultPass
+  VaultPassUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: us.myong.vaultpass.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    dependencies:
+      - target: VaultPass
+schemes:
+  VaultPass-iOS:
+    build:
+      targets:
+        VaultPass: all
+        VaultPassTests: [test]
+        VaultPassUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [VaultPassTests, VaultPassUITests]
+    archive:
+      config: Release

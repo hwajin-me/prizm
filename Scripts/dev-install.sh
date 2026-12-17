@@ -60,15 +60,15 @@ else
 fi
 [ "$IDENTITY" != "-" ] || fail "Ad-hoc signing cannot preserve keychain authorization"
 printf 'Signing identity: %s\n' "$IDENTITY"
-run xcodebuild -project Prizm/Prizm.xcodeproj -scheme Prizm -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$BUILD" CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -disableAutomaticPackageResolution build
-APP="$BUILD/Build/Products/Release/Prizm.app"
+run xcodebuild -project VaultPass/VaultPass.xcodeproj -scheme VaultPass -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$BUILD" CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -disableAutomaticPackageResolution build
+APP="$BUILD/Build/Products/Release/VaultPass.app"
 if [ "$DRY_RUN" = 1 ]; then
     echo "▸ Sign nested frameworks, extensions, then app with $IDENTITY (hardened runtime, offline timestamp)."
-    echo "▸ Profiles: app=${PRIZM_APP_PROFILE:-none}, extension=${PRIZM_EXT_PROFILE:-none}; omit restricted entitlements without profiles."
-    echo "▸ Verify designated requirement: identifier \"us.myong.prizm\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
-    run osascript -e 'if application "Prizm" is running then tell application "Prizm" to quit'
+    echo "▸ Profiles: app=${VAULTPASS_APP_PROFILE:-none}, extension=${VAULTPASS_EXT_PROFILE:-none}; omit restricted entitlements without profiles."
+    echo "▸ Verify designated requirement: identifier \"us.myong.vaultpass\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+    run osascript -e 'if application "VaultPass" is running then tell application "VaultPass" to quit'
     run mkdir -p "$INSTALL_DIR"
-    run ditto "$APP" "$INSTALL_DIR/Prizm.app"
+    run ditto "$APP" "$INSTALL_DIR/VaultPass.app"
     exit 0
 fi
 WORK=$(mktemp -d)
@@ -110,21 +110,21 @@ while IFS= read -r -d '' fw; do
 done < <(find "$APP/Contents" -depth -type d -name '*.framework' -print0)
 while IFS= read -r -d '' ext; do
     case "$ext" in
-        */PrizmSafariExtension.appex)
-            # Safari requires its own profile for us.myong.prizm.safari.
-            sign_bundle "$ext" Prizm/SafariExtension/SafariExtension.entitlements "${PRIZM_SAFARI_PROFILE:-}" ;;
-        *) sign_bundle "$ext" Prizm/CredentialProvider/CredentialProvider.entitlements "${PRIZM_EXT_PROFILE:-}" ;;
+        */VaultPassSafariExtension.appex)
+            # Safari requires its own profile for us.myong.vaultpass.safari.
+            sign_bundle "$ext" VaultPass/SafariExtension/SafariExtension.entitlements "${VAULTPASS_SAFARI_PROFILE:-}" ;;
+        *) sign_bundle "$ext" VaultPass/CredentialProvider/CredentialProvider.entitlements "${VAULTPASS_EXT_PROFILE:-}" ;;
     esac
 done < <(find "$APP/Contents/PlugIns" -maxdepth 1 -name '*.appex' -print0)
-sign_bundle "$APP" Prizm/Prizm/Prizm.entitlements "${PRIZM_APP_PROFILE:-}"
+sign_bundle "$APP" VaultPass/VaultPass/VaultPass.entitlements "${VAULTPASS_APP_PROFILE:-}"
 run codesign --verify --deep --strict "$APP"
-requirement="identifier \"us.myong.prizm\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\""
+requirement="identifier \"us.myong.vaultpass\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\""
 codesign --verify -R "=$requirement" "$APP"
 designated=$(codesign -d -r- "$APP" 2>&1)
 printf '%s\n' "$designated"
-[[ "$designated" == *'identifier "us.myong.prizm"'* && "$designated" == *'subject.OU'* && "$designated" == *"$TEAM_ID"* ]] || fail "Unstable designated requirement"
-run osascript -e 'if application "Prizm" is running then tell application "Prizm" to quit'
+[[ "$designated" == *'identifier "us.myong.vaultpass"'* && "$designated" == *'subject.OU'* && "$designated" == *"$TEAM_ID"* ]] || fail "Unstable designated requirement"
+run osascript -e 'if application "VaultPass" is running then tell application "VaultPass" to quit'
 run mkdir -p "$INSTALL_DIR"
 # Remove the old bundle to prevent stale nested code surviving ditto.
-run rm -rf "$INSTALL_DIR/Prizm.app"
-run ditto "$APP" "$INSTALL_DIR/Prizm.app"
+run rm -rf "$INSTALL_DIR/VaultPass.app"
+run ditto "$APP" "$INSTALL_DIR/VaultPass.app"

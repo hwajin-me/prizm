@@ -18,7 +18,7 @@ Follow-up TODOs:
 Rationale: see specs/001-totp-verification-codes/plan.md (Complexity Tracking).
 -->
 
-# Prizm Constitution
+# VaultPass Constitution
 
 ## Core Principles
 
@@ -68,7 +68,7 @@ This is a credential vault. Security is not a feature — it is the foundation.
 - Hand-rolled implementations of cryptographic algorithms (AES, HMAC, KDF, RSA) are
   PROHIBITED regardless of the source. Always use a vetted library.
 - All crypto operations MUST be wrapped entirely within the Data layer behind a
-  `PrizmCryptoService` protocol. Domain and Presentation layers MUST NOT import
+  `VaultPassCryptoService` protocol. Domain and Presentation layers MUST NOT import
   crypto modules directly; all types are translated to Domain entities at the boundary.
 - All vault-touching code paths require a mandatory security review before merge.
 - The app MUST support macOS App Sandbox and Hardened Runtime.
@@ -109,7 +109,7 @@ Red → Green → Refactor. No exceptions.
 Silent failures are prohibited in vault and sync operations.
 
 - Structured logging is REQUIRED for all vault, sync, auth, and crypto operations.
-  Use `os.Logger` with subsystem = `com.prizm` and appropriate categories.
+  Use `os.Logger` with subsystem = `com.vaultpass` and appropriate categories.
 - Log levels MUST be used correctly: `.debug` for trace, `.info` for normal flow,
   `.error` for recoverable faults, `.fault` for unrecoverable states.
 - Secrets MUST NEVER appear in log output — scrub before logging.
@@ -248,7 +248,7 @@ Client identifier registration with Bitwarden, Inc. is not required and does not
   This is the only approved exception to the Apple-frameworks-first rule for crypto.
 - **Implementation**: Thin Swift wrapper around the reference C implementation of Argon2
   (same code used in the official Argon2 reference library). No custom algorithm.
-- **Scope**: Used exclusively in `PrizmCryptoServiceImpl` for KDF only.
+- **Scope**: Used exclusively in `VaultPassCryptoServiceImpl` for KDF only.
   MUST NOT be used for any purpose other than Argon2id key derivation.
 - **Supply-chain note**: Pin the exact version and review on every bump.
 
@@ -273,7 +273,7 @@ Client identifier registration with Bitwarden, Inc. is not required and does not
   build scripts) is a private Bitwarden repository and is not accessible.
 - **Revisit**: If Bitwarden officially packages a macOS slice of `BitwardenFFI.xcframework`
   in a future release, migrating to `sdk-swift` SHOULD be evaluated. The
-  `PrizmCryptoService` protocol boundary makes this swap straightforward.
+  `VaultPassCryptoService` protocol boundary makes this swap straightforward.
 
 ---
 

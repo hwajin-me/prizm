@@ -1,6 +1,6 @@
 # Vault element inventory
 
-Paths below are relative to `Prizm/Presentation/Vault`.
+Paths below are relative to `VaultPass/Presentation/Vault`.
 
 | Element | Shared component | Files using it | Exceptions and reason |
 |---|---|---|---|
@@ -26,7 +26,7 @@ Paths below are relative to `Prizm/Presentation/Vault`.
 
 ## Verification limits
 
-Render fixture coverage is opt-in through PRIZM_RENDER_DIR: six editors, generator, Share and Send, light/dark. Fixtures do not submit mutations. Native keyboard/VoiceOver behavior still needs interactive validation; PNGs cannot establish accessibility correctness. Inventory records remaining exceptions explicitly rather than claiming complete migration.
+Render fixture coverage is opt-in through VAULTPASS_RENDER_DIR: six editors, generator, Share and Send, light/dark. Fixtures do not submit mutations. Native keyboard/VoiceOver behavior still needs interactive validation; PNGs cannot establish accessibility correctness. Inventory records remaining exceptions explicitly rather than claiming complete migration.
 
 Render review found two shared-control refinements for the component owner: NotesInput should hide its editor's opaque scroll background within grouped forms; SecretInput should hide the native field label/prompt to avoid repeating the visible LabeledContent title on narrow sheets. Offscreen rendering requires an opaque host backdrop; otherwise non-Form regions are transparent in PNG output.
 

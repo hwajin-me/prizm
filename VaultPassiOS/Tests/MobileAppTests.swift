@@ -1,0 +1,162 @@
+import XCTest
+@testable import VaultPass
+
+/// The auto-lock rule applied when the app returns and while it is open.
+final class MobileLifetimeTests: XCTestCase {
+    private let left = Date(timeIntervalSince1970: 1_000_000)
+
+    private func mustLock(_ timeout: Double, after seconds: Double) -> Bool {
+        MobileLifetime.mustLock(timeout: timeout, lastActivity: left, now: left.addingTimeInterval(seconds))
+    }
+
+    func testLocksOnceTheTimeoutHasPassed() {
+        XCTAssertFalse(mustLock(60, after: 59))
+        XCTAssertTrue(mustLock(60, after: 60))
+        XCTAssertTrue(mustLock(60, after: 100_000))
+    }
+
+    func testSuspensionLocksOnlyWhenDeviceLockLocks() {
+        XCTAssertTrue(MobileLifetime.locksWhenSuspended(LockTriggers()))
+        XCTAssertFalse(MobileLifetime.locksWhenSuspended(LockTriggers(screenLock: false)))
+    }
+
+    func testNeverIsNeverByTimeAlone() {
+        XCTAssertFalse(mustLock(0, after: 1_000_000))
+    }
+
+    func testAClockSetBackLocksInsteadOfExtendingTheSession() {
+        XCTAssertTrue(mustLock(3600, after: -3600))
+        // Small corrections (NTP) are not an attack and must not lock.
+        XCTAssertFalse(mustLock(3600, after: -5))
+    }
+}
+
+/// iOS keeps keychain items when an app is deleted.
+@MainActor
+final class FreshInstallCleanupTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private let suite = "FreshInstallCleanupTests"
+
+    override func setUp() async throws {
+        defaults = UserDefaults(suiteName: suite)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testAFreshInstallRemovesOldCredentialsOnce() {
+        var removals = 0
+        for _ in 0..<2 { FreshInstallCleanup.run(defaults: defaults) { removals += 1; return true } }
+        XCTAssertEqual(removals, 1)
+    }
+
+    func testAFailedRemovalIsRetriedAtOnceButNeverOnALaterLaunch() {
+        var removals = 0
+        XCTAssertFalse(FreshInstallCleanup.run(defaults: defaults) { removals += 1; return false })
+        XCTAssertEqual(removals, FreshInstallCleanup.attempts)
+        // A later launch must not delete the session signed in to since.
+        XCTAssertTrue(FreshInstallCleanup.run(defaults: defaults) { removals += 1; return true })
+        XCTAssertEqual(removals, FreshInstallCleanup.attempts)
+    }
+
+    // Fix: a fixture run keeps its marker in memory, so every UI-test launch looked like a
+    // fresh install and deleted the simulator's real saved sessions.
+    func testAFixtureRunNeverRemovesCredentials() {
+        var removals = 0
+        XCTAssertTrue(FreshInstallCleanup.run(defaults: defaults, isolated: true) { removals += 1; return true })
+        XCTAssertEqual(removals, 0)
+    }
+}
+
+/// A UI-test launch (`FixtureIsolation`) must never reach the user's keychain, files or server.
+@MainActor
+final class MobileFixtureStoresTests: XCTestCase {
+    // Fix: the iOS container always wired `KeychainServiceImpl`, so `--ui-test-vault` tripped
+    // `FixtureIsolation.assertRealKeychainAllowed()` while loading the launch account.
+    func testIsolatedStoresAreInMemory() {
+        let stores = AppContainer.makeStores(isolated: true)
+        XCTAssertTrue(stores.keychain is EphemeralKeychain)
+        XCTAssertFalse(stores.biometricKeychain is BiometricKeychainServiceImpl)
+        XCTAssertNotNil(stores.network, "fixture runs use the refusing session")
+        XCTAssertNotNil(stores.directory)
+    }
+
+    func testRealStoresUseTheSystemKeychain() {
+        let stores = AppContainer.makeStores(isolated: false)
+        XCTAssertTrue(stores.keychain is KeychainServiceImpl)
+        XCTAssertNil(stores.network)
+    }
+}
+
+/// Queries for the legacy macOS keychain must never reach the one keychain iOS has: the
+/// migration would delete the live session it believes it has just copied.
+final class KeychainPlatformTests: XCTestCase {
+    private let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: "com.vaultpass.tests", kSecAttrAccount: "legacy-guard",
+    ]
+
+    func testLegacyKeychainQueriesFindAndDeleteNothing() throws {
+        let client = SystemSecItemClient()
+        var item = query
+        item[kSecValueData] = Data("secret".utf8)
+        item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        defer { _ = client.delete(query) }
+        _ = client.delete(query)
+        let added = client.add(item)
+        try XCTSkipIf(added == errSecMissingEntitlement, "Unsigned test host has no keychain access")
+        XCTAssertEqual(added, errSecSuccess)
+
+        var legacy = query
+        legacy[kSecUseDataProtectionKeychain] = false
+        XCTAssertEqual(client.copyMatching(legacy).0, errSecItemNotFound)
+        XCTAssertEqual(client.delete(legacy), errSecItemNotFound)
+        XCTAssertEqual(client.copyMatching(query).0, errSecSuccess, "The live item must survive a legacy delete")
+    }
+}
+
+/// The item actions iOS adds on top of the shared view model.
+@MainActor
+final class VaultCoordinatorTests: XCTestCase {
+    private func makeCoordinator() -> VaultCoordinator {
+        let container = AppContainer()
+        return VaultCoordinator(container: container, vault: container.makeVaultBrowserViewModel())
+    }
+
+    func testVerificationEndsAfterTheAppWasAwayLongerThanTheRevealTimeout() {
+        let coordinator = makeCoordinator(), start = Date()
+        for (away, stays) in [(29.0, true), (30.0, false), (-5.0, false)] {
+            coordinator.vault.verifiedItemID = "item"
+            coordinator.left(now: start)
+            coordinator.returned(now: start.addingTimeInterval(away), timeout: 30)
+            XCTAssertEqual(coordinator.vault.verifiedItemID != nil, stays, "away \(away)s")
+        }
+    }
+
+    func testClosingTheVaultDropsEverySheetAndPath() {
+        let coordinator = makeCoordinator()
+        coordinator.push(.item("1"))
+        coordinator.trashPending = ["1"]
+        coordinator.deletionPending = .everything
+        coordinator.editRequest = "1"
+        coordinator.vault.verifiedItemID = "1"
+        coordinator.vaultClosed()
+        XCTAssertTrue(coordinator.paths.isEmpty)
+        XCTAssertTrue(coordinator.trashPending.isEmpty)
+        XCTAssertNil(coordinator.deletionPending)
+        XCTAssertNil(coordinator.editRequest)
+        XCTAssertNil(coordinator.vault.verifiedItemID)
+    }
+
+    func testActingOnAVanishedItemSaysSo() {
+        let coordinator = makeCoordinator()
+        let item = UITestFixtures.items[0]
+        coordinator.perform(.trash, on: item)
+        XCTAssertNotNil(coordinator.vault.actionError)
+        XCTAssertTrue(coordinator.trashPending.isEmpty)
+    }
+}
+
+final class BundledResourceTests: XCTestCase {
+    func testWordlistAndPublicSuffixListAreInTheApp() {
+        XCTAssertNotNil(Bundle.main.url(forResource: "public_suffix_list", withExtension: "dat"))
+        XCTAssertNotNil(Bundle.main.url(forResource: "eff-large-wordlist", withExtension: "txt"))
+    }
+}

@@ -8,84 +8,84 @@ Foundation lands first; each following group owns only the paths below. Differen
 
 ## Auth+Unlock
 
-- [ ] `Prizm/Presentation/About/AboutView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/About/AboutViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Login/LoginView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Login/LoginViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Login/TOTPPromptView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Sync/SyncProgressView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Unlock/BiometricEnrollmentPromptView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Unlock/EnrollmentReason.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Unlock/UnlockView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Unlock/UnlockViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/About/AboutView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/About/AboutViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Login/LoginView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Login/LoginViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Login/TOTPPromptView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Sync/SyncProgressView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Unlock/BiometricEnrollmentPromptView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Unlock/EnrollmentReason.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Unlock/UnlockView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Unlock/UnlockViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
 - [ ] Check keyboard, VoiceOver, display accessibility, light/dark and failure states for this group.
 
 ## Sidebar+List
 
-- [ ] `Prizm/Presentation/Vault/ItemList/ItemListView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/ItemList/ItemRowView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Sidebar/SidebarView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Sidebar/SyncStatusView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/SyncLabelFormatter.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/Trash/TrashView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/VaultBrowserView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/VaultBrowserViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/VerificationCodes/AppVisibility.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/VerificationCodes/TOTPCodeRowView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/VerificationCodes/TOTPCodesViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/VerificationCodes/VerificationCodeCard.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/VerificationCodes/VerificationCodesListView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/ItemList/ItemListView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/ItemList/ItemRowView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Sidebar/SidebarView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Sidebar/SyncStatusView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/SyncLabelFormatter.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/Trash/TrashView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/VaultBrowserView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/VaultBrowserViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/VerificationCodes/AppVisibility.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/VerificationCodes/TOTPCodeRowView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/VerificationCodes/TOTPCodesViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/VerificationCodes/VerificationCodeCard.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/VerificationCodes/VerificationCodesListView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
 - [ ] Check keyboard, VoiceOver, display accessibility, light/dark and failure states for this group.
 
 ## Detail
 
-- [ ] `Prizm/Presentation/Vault/Detail/AttachmentRowView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/AttachmentsSectionView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/CardDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/CustomFieldsSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/IdentityDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/ItemDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/ItemMetadataIcon.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/LoginDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/SSHKeyDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/SecureNoteDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Detail/TemplateDetailSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/AttachmentRowView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/AttachmentsSectionView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/CardDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/CustomFieldsSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/IdentityDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/ItemDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/ItemMetadataIcon.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/LoginDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/SSHKeyDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/SecureNoteDetailView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Detail/TemplateDetailSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
 - [ ] Check keyboard, VoiceOver, display accessibility, light/dark and failure states for this group.
 
 ## Edit+Templates+Attachments
 
-- [ ] `Prizm/Presentation/Vault/Attachments/AttachmentAddViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/Attachments/AttachmentBatchSheet.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Attachments/AttachmentBatchViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/Attachments/AttachmentConfirmSheet.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Attachments/AttachmentRowViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/Edit/CardEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/CustomFieldsEditSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/EditFieldRow.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/IdentityEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/ItemEditView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/ItemEditViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/Edit/ItemMetadataEditSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/LoginEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/SSHKeyEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/SecureNoteEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/TemplateEditSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Attachments/AttachmentAddViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/Attachments/AttachmentBatchSheet.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Attachments/AttachmentBatchViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/Attachments/AttachmentConfirmSheet.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Attachments/AttachmentRowViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/Edit/CardEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/CustomFieldsEditSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/EditFieldRow.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/IdentityEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/ItemEditView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/ItemEditViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/Edit/ItemMetadataEditSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/LoginEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/SSHKeyEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/SecureNoteEditForm.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/TemplateEditSection.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
 - [ ] Check keyboard, VoiceOver, display accessibility, light/dark and failure states for this group.
 
 ## Settings
 
-- [ ] `Prizm/Presentation/Settings/BiometricUnlockToggle.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Settings/BiometricUnlockToggleViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Settings/SettingsSyncViewModel.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Settings/SettingsView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Settings/BiometricUnlockToggle.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Settings/BiometricUnlockToggleViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Settings/SettingsSyncViewModel.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Settings/SettingsView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
 - [ ] Check keyboard, VoiceOver, display accessibility, light/dark and failure states for this group.
 
 ## Send/Sharing/Generator/Credential Exchange
 
-- [ ] `Prizm/Presentation/Vault/CredentialExchangeView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/PasswordGeneratorView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
-- [ ] `Prizm/Presentation/Vault/Edit/PasswordGeneratorViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
-- [ ] `Prizm/Presentation/Vault/SharingSheets.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/CredentialExchangeView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/PasswordGeneratorView.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
+- [ ] `VaultPass/Presentation/Vault/Edit/PasswordGeneratorViewModel.swift`: Retain state/service behavior; verify integration with migrated views.
+- [ ] `VaultPass/Presentation/Vault/SharingSheets.swift`: Migrate visible controls using proposal audit; preserve bindings and IDs.
 - [ ] Check keyboard, VoiceOver, display accessibility, light/dark and failure states for this group.
 
 ## Integration

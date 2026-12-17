@@ -2,21 +2,21 @@
 
 ### Requirement: README exists and is release-quality
 The repository SHALL contain a `README.md` at the root that serves as the primary
-landing page for users discovering Prizm on GitHub. It SHALL follow this structure:
-app icon → centered headline → badges → one-liner → tagline → screenshot → Why Prizm →
+landing page for users discovering VaultPass on GitHub. It SHALL follow this structure:
+app icon → centered headline → badges → one-liner → tagline → screenshot → Why VaultPass →
 Privacy → Security → Features → Requirements → Install → Roadmap →
 Known Limitations → Contributing → Mission & Principles.
 
 #### Scenario: User lands on the GitHub repo
 - **WHEN** a user visits the GitHub repository
-- **THEN** they see the Prizm app icon centered above the headline, followed by a centered `# Prizm` headline, badges (build status, Swift version, macOS version, license), a one-sentence description ("Native macOS client for Vaultwarden and self-hosted Bitwarden, built in Swift."), and the tagline "Your secrets. Your server. Our user interface."
+- **THEN** they see the VaultPass app icon centered above the headline, followed by a centered `# VaultPass` headline, badges (build status, Swift version, macOS version, license), a one-sentence description ("Native macOS client for Vaultwarden and self-hosted Bitwarden, built in Swift."), and the tagline "Your secrets. Your server. Our user interface."
 
 #### Scenario: User scans badges
 - **WHEN** a user glances at the badge row
 - **THEN** they can immediately confirm: CI build status, Swift 6.2, macOS 26+, and the license
 
-#### Scenario: User reads Why Prizm
-- **WHEN** a user reads the Why Prizm section
+#### Scenario: User reads Why VaultPass
+- **WHEN** a user reads the Why VaultPass section
 - **THEN** they find a direct honest comparison to the official Bitwarden macOS client explaining the Mac Gap (native vs. Electron, macOS conventions, first-class UI)
 
 #### Scenario: User reads the Privacy section
@@ -91,10 +91,10 @@ The repository SHALL contain a `SECURITY.md` at the root satisfying CONSTITUTION
 The app SHALL show a custom SwiftUI About window (replacing the default macOS About panel)
 containing: app name, version, tagline, clickable GitHub repository link, "Built with"
 section (Swift 6.2, open source, auditable), and acknowledgements (Vaultwarden/Bitwarden
-API, Argon2Swift). No copyright line. Accessible via Prizm → About Prizm menu item.
+API, Argon2Swift). No copyright line. Accessible via VaultPass → About VaultPass menu item.
 
-#### Scenario: User opens About Prizm
-- **WHEN** a user selects Prizm → About Prizm from the menu bar
+#### Scenario: User opens About VaultPass
+- **WHEN** a user selects VaultPass → About VaultPass from the menu bar
 - **THEN** a window appears showing the app name, current version, tagline ("Your secrets. Your server. Our user interface."), a clickable link to the GitHub repository, the "Built with" section, and acknowledgements
 
 #### Scenario: User clicks the GitHub link
@@ -105,18 +105,18 @@ API, Argon2Swift). No copyright line. Accessible via Prizm → About Prizm menu 
 - **WHEN** the About window is shown
 - **THEN** the version number matches the value in `Info.plist` (CFBundleShortVersionString + CFBundleVersion)
 
-### Requirement: GitHub repository About section reflects Prizm
+### Requirement: GitHub repository About section reflects VaultPass
 The GitHub repository About section (description, website, topics) SHALL be updated
-to reflect the Prizm identity. Description: "Native macOS client for Vaultwarden and
+to reflect the VaultPass identity. Description: "Native macOS client for Vaultwarden and
 self-hosted Bitwarden." Topics: `macos`, `swift`, `swiftui`, `bitwarden`, `vaultwarden`,
 `password-manager`, `open-source`.
 
 #### Scenario: User lands on the GitHub repo page
 - **WHEN** a user visits the repository on GitHub
-- **THEN** the About section shows the Prizm description and relevant topics, not the old Prizm text
+- **THEN** the About section shows the VaultPass description and relevant topics, not the old VaultPass text
 
 ### Requirement: GitHub repository is renamed to match the app name
-The GitHub repository SHALL be renamed from `prizm` to `prizm` and the local git
+The GitHub repository SHALL be renamed from `vaultpass` to `vaultpass` and the local git
 remote URL SHALL be updated to match. All existing GitHub links (issues, PRs, stars)
 are automatically forwarded by GitHub after a rename.
 
@@ -152,7 +152,7 @@ social media or messaging apps.
 
 #### Scenario: Repo link is shared
 - **WHEN** a user shares the GitHub URL in Slack, Twitter, or iMessage
-- **THEN** the preview card shows the Prizm icon, name, and tagline — not a blank or generic GitHub card
+- **THEN** the preview card shows the VaultPass icon, name, and tagline — not a blank or generic GitHub card
 
 ### Requirement: Branch protection on main
 The `main` branch SHALL be protected: direct pushes are disallowed, CI must pass before
@@ -164,21 +164,21 @@ merge, and at least one review is required. Configured in GitHub Settings → Br
 
 ### Requirement: README feature image is built from real app captures (macOS only)
 The feature image in `README.md` SHALL be composed from actual captures of the running
-Prizm app, not placeholders or mock-ups. Windows are captured with `screencapture` on macOS
+VaultPass app, not placeholders or mock-ups. Windows are captured with `screencapture` on macOS
 from a demo vault that contains example data only, and the composed image is committed to
 `assets/collage.png`. The app icon PNG for the README header is stored at `assets/icon.png`.
 Capturing MUST be run on a macOS host — it cannot be automated on Linux.
 
 #### Scenario: User sees the feature image in the README
 - **WHEN** a user visits the GitHub repository
-- **THEN** the image shows the real Prizm UI (vault list + detail pane, and the main features), not a placeholder image
+- **THEN** the image shows the real VaultPass UI (vault list + detail pane, and the main features), not a placeholder image
 
 #### Scenario: Windows are captured automatically
 - **WHEN** the capture is executed on macOS
-- **THEN** Prizm is brought to the front, the window ID is looked up, `screencapture -l` captures the window losslessly, and the captures are composed into `assets/collage.png`
+- **THEN** VaultPass is brought to the front, the window ID is looked up, `screencapture -l` captures the window losslessly, and the captures are composed into `assets/collage.png`
 
 ### Requirement: LocalConfig.xcconfig.template exists
-The repository SHALL contain `Prizm/LocalConfig.xcconfig.template` so contributors
+The repository SHALL contain `VaultPass/LocalConfig.xcconfig.template` so contributors
 can onboard without reading CLAUDE.md to discover the required file.
 
 #### Scenario: Contributor clones the repo and tries to build
