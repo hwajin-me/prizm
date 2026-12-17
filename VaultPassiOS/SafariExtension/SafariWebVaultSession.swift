@@ -75,11 +75,11 @@ nonisolated struct WebVaultRequest {
             guard now().timeIntervalSince(lastUse) < 60, !items.isEmpty else {
                 await lock(); return ["status": "locked"]
             }
-            // credential() rechecks account, app revocation and absolute expiry before/after decrypt.
-            guard let probe = items.first(where: { if case .login = $0.content { true } else { false } }) else {
+            // Account, app revocation and absolute expiry; fill and code recheck them around decryption.
+            guard items.contains(where: { if case .login = $0.content { true } else { false } }) else {
                 return ["status": "empty"]
             }
-            _ = try await vault.credential(record: probe.id)
+            try await vault.validate()
             touch()
             if r.action == "list" || r.action == "unlock" {
                 let ranked = LoginMatchRanking.rank(items, services: [r.url], priorityFieldNames: SharedPreferences.fieldIntegrations().readNames(.priority))

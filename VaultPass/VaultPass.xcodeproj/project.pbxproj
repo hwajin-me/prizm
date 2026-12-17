@@ -626,6 +626,7 @@
 		0F64719EEFB8BB86871DC019 /* SafariDisplayPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 756B0D4FACA7ACEB5290AEBC /* SafariDisplayPreferences.swift */; };
 		0FF2E5440756F9B251A9631C /* ItemAutomaticIconTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */; };
 		8B75EAC11F670F3A20E9E5BC /* SSOTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE988B2AE84823148E1BE84A /* SSOTests.swift */; };
+		F1C1EFE1DC1B80BA6C3E47B3 /* SSODiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A175591E308B3D32941AA1D /* SSODiscoveryTests.swift */; };
 		1E4FB6F5F98F2060191DDFE6 /* MergeOperationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70D75BCD2AA1EAFB9C6397B4 /* MergeOperationTests.swift */; };
 		240A2DC8CD238E518FF57D60 /* ItemMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C79D9BFD2169329831AD19AE /* ItemMergeTests.swift */; };
 		1006E370AC2384448F3FE0A1 /* PermanentDeleteVaultItemUseCaseImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6B1A5D4E2F70B9D3C8A5EB /* PermanentDeleteVaultItemUseCaseImpl.swift */; };
@@ -1833,6 +1834,7 @@
 		61E03343E8DBD3EFEABB6026 /* TokenRefreshRetryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenRefreshRetryTests.swift; sourceTree = "<group>"; };
 		62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemAutomaticIconTests.swift; sourceTree = "<group>"; };
 		EE988B2AE84823148E1BE84A /* SSOTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../SSO/SSOTests.swift; sourceTree = "<group>"; };
+		3A175591E308B3D32941AA1D /* SSODiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../SSO/SSODiscoveryTests.swift; sourceTree = "<group>"; };
 		70D75BCD2AA1EAFB9C6397B4 /* MergeOperationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Merge/MergeOperationTests.swift; sourceTree = "<group>"; };
 		C79D9BFD2169329831AD19AE /* ItemMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Merge/ItemMergeTests.swift; sourceTree = "<group>"; };
 		640215261D52F2BD00867A71 /* ItemHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemHistoryTests.swift; sourceTree = "<group>"; };
@@ -2829,6 +2831,7 @@
 				2C5EEA141F6A6DB74166111C /* SidebarSelectionTests.swift */,
 				62234FE74D22F82B18DA81DA /* ItemAutomaticIconTests.swift */,
 				EE988B2AE84823148E1BE84A /* SSOTests.swift */,
+				3A175591E308B3D32941AA1D /* SSODiscoveryTests.swift */,
 				70D75BCD2AA1EAFB9C6397B4 /* MergeOperationTests.swift */,
 				C79D9BFD2169329831AD19AE /* ItemMergeTests.swift */,
 				FCE44F37C689159509671582 /* PasskeyAliasTests.swift */,
@@ -4607,6 +4610,7 @@
 				C59B0D812D6D4269B670EC2A /* SidebarSelectionTests.swift in Sources */,
 				0FF2E5440756F9B251A9631C /* ItemAutomaticIconTests.swift in Sources */,
 				8B75EAC11F670F3A20E9E5BC /* SSOTests.swift in Sources */,
+				F1C1EFE1DC1B80BA6C3E47B3 /* SSODiscoveryTests.swift in Sources */,
 				1E4FB6F5F98F2060191DDFE6 /* MergeOperationTests.swift in Sources */,
 				240A2DC8CD238E518FF57D60 /* ItemMergeTests.swift in Sources */,
 				54FE7C3C80D687874757AD3C /* PasskeyAliasTests.swift in Sources */,
@@ -4806,7 +4810,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0.0;
@@ -4823,7 +4827,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -4845,7 +4849,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -4897,7 +4901,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -4963,7 +4967,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -4995,7 +4999,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = VaultPass/VaultPass.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -5054,7 +5058,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = VaultPass/VaultPass.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -5108,7 +5112,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0.0;

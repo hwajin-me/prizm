@@ -267,9 +267,9 @@ nonisolated struct DraftVaultItem: Equatable {
     let creationDate: Date
     let revisionDate: Date
     var content: DraftItemContent
-    /// Re-prompt setting from `VaultItem.reprompt` — carried through unchanged so PUT
-    /// round-trips it correctly. Not user-editable in v1.
-    let reprompt: Int
+    /// Re-prompt setting from `VaultItem.reprompt` — carried through so PUT round-trips it.
+    /// Not user-editable in v1; only a merge raises it, to keep a protected source protected.
+    var reprompt: Int
     /// Non-nil when this draft is being created/edited within a Bitwarden organization.
     var organizationId: String?
     /// The collections this item is assigned to within its organization.

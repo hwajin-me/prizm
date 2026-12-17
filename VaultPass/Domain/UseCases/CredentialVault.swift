@@ -29,6 +29,9 @@ protocol CredentialVault {
     /// The local account ID of the unlocked vault, for vault-context ranking; nil when locked.
     var unlockedAccountID: String? { get }
     func credential(record: String) async throws -> LoginContent
+    /// Rechecks the unlocked session (account, revocation, expiry) without decrypting
+    /// any item, so one damaged record cannot lock out every other one. Locks on failure.
+    func validate() async throws
     func lock() async
 }
 

@@ -101,6 +101,8 @@ nonisolated enum ItemMerge {
             }
             result.metadataFields = fields
         }
+        // A protected source's secrets now live in the kept item, so it stays protected.
+        result.reprompt = items.map(\.reprompt).max() ?? keeper.reprompt
         let tags = items.flatMap { ItemTags.tags(of: $0) }
         result.metadataFields = ItemTags.setting(tags, in: result.metadataFields.map(\.customField)).map(DraftCustomField.init)
         return result

@@ -48,7 +48,7 @@ private enum TestFailure: Error { case failed }
         XCTAssertTrue(result)
         XCTAssertEqual(deletion.calls, ["b", "c"])
         XCTAssertEqual(vault.lastDeletedId, "c")
-        XCTAssertTrue(sut.actionError?.contains("1 other items") == true)
+        XCTAssertTrue(sut.actionError?.contains("1 other item could not") == true)
         sut.clear()
     }
 }

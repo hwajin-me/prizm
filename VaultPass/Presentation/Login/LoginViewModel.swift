@@ -59,9 +59,14 @@ final class LoginViewModel: ObservableObject {
             ssoDirect = true
             ssoAvailable = true
         } catch is CancellationError { return }
-        catch {
-            // The server answered without SSO: offering it would only lead to an error page.
-            // Self-hosted Bitwarden with enterprise SSO is reached through the official hosts' path.
+        catch SSOError.unavailable {
+            // The server answered but refused the probe identifier. Self-hosted Bitwarden with
+            // enterprise SSO does this, so the identifier entry is offered, collapsed. A server
+            // without SSO refuses again on sign-in before any browser opens.
+            guard server == serverURL, !Task.isCancelled else { return }
+            ssoAvailable = true
+        } catch {
+            // Unreachable host or a network failure: nothing is known about SSO, so nothing is shown.
             return
         }
     }

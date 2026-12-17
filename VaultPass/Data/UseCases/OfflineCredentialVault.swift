@@ -115,6 +115,10 @@ final class OfflineCredentialVault: CredentialVault {
         }
     }
 
+    func validate() async throws {
+        do { try await validateSession() } catch { await lock(); throw error }
+    }
+
     func credential(record: String) async throws -> LoginContent {
         do {
             let nonce = attempt

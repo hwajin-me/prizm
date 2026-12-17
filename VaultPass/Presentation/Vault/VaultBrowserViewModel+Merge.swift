@@ -54,7 +54,9 @@ extension VaultBrowserViewModel {
             refreshCounts()
             refreshItemSelection()
             if failures > 0 {
-                actionError = "Merged item saved. \(failures) other items could not be moved to Trash; they remain in your vault."
+                actionError = failures == 1
+                    ? "Merged item saved. 1 other item could not be moved to Trash; it remains in your vault."
+                    : "Merged item saved. \(failures) other items could not be moved to Trash; they remain in your vault."
             }
             return true
         } catch {

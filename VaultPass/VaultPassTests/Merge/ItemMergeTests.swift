@@ -93,6 +93,26 @@ final class ItemMergeTests: XCTestCase {
         XCTAssertNoThrow(try ItemMerge.merge([org("a", ["c1", "c2"]), org("b", ["c2", "c1"])], keeping: "a", canModify: { _ in true }))
     }
 
+    func testRefusesSourcesWhoseAttachmentsOrPasskeysWouldBeLost() {
+        let file = Attachment(id: "f", fileName: "f.txt", encryptedKey: "k", size: 1, sizeName: "1 B", url: nil, isUploadIncomplete: false)
+        let withFile = VaultItem(id: "b", name: "b", isFavorite: false, isDeleted: false, creationDate: .distantPast,
+                                 revisionDate: .distantPast, content: item("b").content, attachments: [file])
+        XCTAssertThrowsError(try ItemMerge.merge([item("a"), withFile], keeping: "a", canModify: { _ in true }))
+        // The kept item may carry them: nothing is moved.
+        XCTAssertNoThrow(try ItemMerge.merge([withFile, item("a")], keeping: "b", canModify: { _ in true }))
+
+        let passkey = PasskeySummary(rpId: "example.com", userName: "me", creationDate: nil)
+        let withPasskey = withContent("b", .login(LoginContent(username: nil, password: nil, uris: [], totp: nil,
+                                                               notes: nil, customFields: [], passkeys: [passkey])))
+        XCTAssertThrowsError(try ItemMerge.merge([item("a"), withPasskey], keeping: "a", canModify: { _ in true }))
+    }
+
+    func testProtectedSourceKeepsTheMergedItemProtected() throws {
+        let protected = VaultItem(id: "b", name: "b", isFavorite: false, isDeleted: false, creationDate: .distantPast,
+                                  revisionDate: .distantPast, content: item("b").content, reprompt: 1)
+        XCTAssertEqual(try ItemMerge.merge([item("a"), protected], keeping: "a", canModify: { _ in true }).reprompt, 1)
+    }
+
     func testRefusesMixedTypesReadOnlyAndOrganizations() {
         let a = item("a")
         let note = withContent("b", .secureNote(SecureNoteContent(notes: nil, customFields: [])))

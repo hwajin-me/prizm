@@ -44,6 +44,7 @@ final class SafariWebExtensionTests: XCTestCase {
         if revoked { throw OfflineCredentialError.unavailable }
         return login
     }
+    func validate() async throws { if revoked { throw OfflineCredentialError.unavailable } }
     func lock() async { locks += 1 }
 }
 
