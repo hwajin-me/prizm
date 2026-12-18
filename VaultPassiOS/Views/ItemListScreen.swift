@@ -49,7 +49,7 @@ struct ItemListScreen: View {
                 ? (vault.list.items.isEmpty ? AccessibilityID.Passkeys.emptyState : AccessibilityID.Passkeys.list)
                 : "itemList.list")
             .sheet(isPresented: $mergePresented) {
-                MergeItemsSheet(model: vault, items: vault.list.items.filter { selected.contains($0.id) })
+                MergeItemsSheet(model: vault, items: vault.list.visibleSelection(selected))
             }
             .navigationTitle(title)
             .toolbar { toolbar }
@@ -57,7 +57,7 @@ struct ItemListScreen: View {
             .onAppear(perform: activate)
             .onChange(of: selection) { stopSelecting(); activate() }
             .onReceive(vault.$list) { snapshot in
-                if !snapshot.isPartial && !selected.isEmpty { selected = selected.filter { snapshot.indexByID[$0] != nil } }
+                if !snapshot.isPartial && !selected.isEmpty { selected = selected.filter { snapshot.rowsByID[$0] != nil } }
             }
     }
 
@@ -148,7 +148,7 @@ struct ItemListScreen: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Sort and Filter", systemImage: "ellipsis") {
                         Button("Select Items", systemImage: "checkmark.circle") { withAnimation { editMode = .active } }
-                            .disabled(vault.isReadOnly || vault.list.items.isEmpty)
+                            .disabled(vault.isReadOnly || vault.list.rowsByID.isEmpty || vault.list.pane != selection || vault.isGlobalSearch)
                         ListOptionsMenu()
                     }
                 }
@@ -157,8 +157,9 @@ struct ItemListScreen: View {
     }
 
     @ViewBuilder private var bulkActions: some View {
-        let ids = Array(selected)
-        let items = vault.list.items.filter { selected.contains($0.id) }
+        let items = vault.list.visibleSelection(selected)
+        let ids = items.map(\.id)
+        let movable = items.filter { $0.organizationId == nil }.map(\.id)
         Group {
             if isTrash {
                 Button("Restore") { Task { await vault.restore(ids: ids) }; stopSelecting() }
@@ -179,17 +180,17 @@ struct ItemListScreen: View {
                 Spacer()
                 Menu("Move to Folder", systemImage: "folder") {
                     // Organization items live in collections, not in personal folders.
-                    let movable = items.filter { $0.organizationId == nil }.map(\.id)
                     Button("No Folder") { vault.moveItemsToFolder(itemIds: movable, folderId: nil); stopSelecting() }
                     ForEach(vault.folders) { folder in
                         Button(folder.name) { vault.moveItemsToFolder(itemIds: movable, folderId: folder.id); stopSelecting() }
                     }
                 }
+                .disabled(movable.isEmpty)
                 Spacer()
                 Button("Move to Trash", systemImage: "trash", role: .destructive) { coordinator.trashPending = ids; stopSelecting() }
             }
         }
-        .disabled(selected.isEmpty || vault.isReadOnly)
+        .disabled(ids.isEmpty || vault.isReadOnly || vault.list.pane != selection || vault.isGlobalSearch || vault.list.isPartial)
     }
 
     private func stopSelecting() {

@@ -193,3 +193,15 @@ test('refining a large search reuses normalized names until lock', async () => {
     ui.search.input();
     assert.equal(ui.items.children[0].children[0].textContent, 'Renamed');
 });
+
+test('a busy reply keeps the current page and action buttons mounted', async () => {
+    const items = Array.from({length: 75}, (_, id) => ({id: String(id), name: 'Row ' + id, matched: true}));
+    const ui = await popup([], null, {runtime: {sendNativeMessage: async (_, {action}) =>
+        action === 'list' ? {items} : {status: 'busy'}}});
+    ui.more.click();
+    const row = ui.items.children[50];
+    await row.children.at(-1).children[0].click();
+    assert.equal(ui.status.textContent, 'busy');
+    assert.equal(ui.items.children.length, 75);
+    assert.equal(ui.items.children[50], row);
+});

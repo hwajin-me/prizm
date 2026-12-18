@@ -413,6 +413,16 @@ nonisolated struct ItemListSnapshot: Sendable {
 
     func item(id: String) -> VaultItem? { indexByID[id].map { items[$0] } }
 
+    /// Resolve only displayed rows, in source order so merge previews stay stable.
+    func visibleSelection(_ ids: Set<String>) -> [VaultItem] {
+        guard !ids.isEmpty else { return [] }
+        if ids.count > items.count / 4 {
+            return items.filter { ids.contains($0.id) && rowsByID[$0.id] != nil }
+        }
+        return ids.compactMap { rowsByID[$0] == nil ? nil : indexByID[$0] }
+            .sorted().map { items[$0] }
+    }
+
     /// Builds off the main actor. Nil when a newer build replaced this one.
     @concurrent static func build(_ input: ItemListInput, cache: ItemListRowCache.Session) async -> ItemListSnapshot? {
         guard !Task.isCancelled else { return nil }

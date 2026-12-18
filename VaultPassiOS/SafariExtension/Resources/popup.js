@@ -105,7 +105,8 @@ function show(reply) {
     if (reply.items) { searchIndex = new WeakMap(); rows = reply.items; document.body.dataset.state = 'unlocked'; }
     else if (['locked', 'openApp'].includes(reply.status) || document.body.dataset.state === 'loading') { rows = []; document.body.dataset.state = 'locked'; }
     status(reply.reason?.replaceAll('-', '_') || (reply.status === 'locked' ? '' : reply.status));
-    render();
+    // A status-only reply must not discard keyboard focus or rebuild paginated rows.
+    if (reply.items || document.body.dataset.state === 'locked') render();
 }
 async function run(action, item) {
     if (pendingLocks && ['unlock', 'list'].includes(action)) { status('busy'); return; }

@@ -44,11 +44,12 @@ struct MergeItemsSheet: View {
                         Text("Websites, fields, tags and notes are combined. Conflicting credentials become custom fields.")
                     }
                 }
-                Section("Merged preview") {
-                    preview
+                if reason == nil {
+                    Section("Merged preview") { preview }
                 }
                 Section {
-                    ForEach(items.filter { $0.id != keptID }) { item in Text(item.name) }
+                    let kept = keptID
+                    ForEach(items.filter { $0.id != kept }) { item in Text(item.name) }
                 } header: {
                     Label("Move to Trash after saving", systemImage: "trash")
                 } footer: {

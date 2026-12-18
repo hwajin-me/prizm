@@ -133,6 +133,16 @@ final class VaultCoordinatorTests: XCTestCase {
         }
     }
 
+    func testBulkActionsIgnoreFilteredAndRemovedItemsAndPreserveOrder() {
+        let snapshot = ItemListSnapshot(ItemListInput(
+            source: .init(items: UITestFixtures.items, pane: .allItems),
+            options: .init(filter: .oneTimeCode)))
+        XCTAssertNotNil(snapshot.indexByID["gamma"])
+        XCTAssertTrue(snapshot.visibleSelection(["gamma"]).isEmpty)
+        XCTAssertEqual(snapshot.visibleSelection(["alpha"]).map(\.id), ["alpha"])
+        XCTAssertEqual(snapshot.visibleSelection(["beta", "gamma", "missing", "alpha"]).map(\.id), ["alpha", "beta"])
+    }
+
     func testEmptyMobileSearchSkipsFullVaultAndRestartsOnExit() {
         let coordinator = makeCoordinator()
         let model = coordinator.vault

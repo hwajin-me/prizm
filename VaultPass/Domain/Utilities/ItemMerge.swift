@@ -8,11 +8,19 @@ nonisolated enum ItemMerge {
     }
 
     static func defaultKeeper(_ items: [VaultItem]) -> String? {
-        items.sorted { $0.revisionDate == $1.revisionDate ? $0.id < $1.id : $0.revisionDate > $1.revisionDate }.first?.id
+        // Only the keeper can retain attachments or passkeys. If several require
+        // this, validation rejects the merge regardless of which one is chosen.
+        if let required = items.first(where: { item in
+            if !item.attachments.isEmpty { return true }
+            if case .login(let login) = item.content { return !login.passkeys.isEmpty }
+            return false
+        }) { return required.id }
+        return items.min { $0.revisionDate == $1.revisionDate ? $0.id < $1.id : $0.revisionDate > $1.revisionDate }?.id
     }
 
-    static func merge(_ items: [VaultItem], keeping id: String,
-                      canModify: (VaultItem) -> Bool = { $0.canEdit(in: [OrgCollection]()) && $0.canDelete(in: [OrgCollection]()) }) throws -> DraftVaultItem {
+    /// Toolbar eligibility must not construct a merged draft for every possible keeper.
+    static func validate(_ items: [VaultItem], keeping id: String,
+                         canModify: (VaultItem) -> Bool) throws -> VaultItem {
         func refuse(_ reason: String) throws -> Never { throw Refusal(reason: reason) }
         guard items.count >= 2, Set(items.map(\.id)).count == items.count else { try refuse("Select at least two distinct items.") }
         guard let keeper = items.first(where: { $0.id == id }) else { try refuse("Choose an item to keep.") }
@@ -34,6 +42,12 @@ nonisolated enum ItemMerge {
                 if case .login(let login) = item.content, !login.passkeys.isEmpty { try refuse("Move passkeys to the kept item first.") }
             }
         }
+        return keeper
+    }
+
+    static func merge(_ items: [VaultItem], keeping id: String,
+                      canModify: (VaultItem) -> Bool = { $0.canEdit(in: [OrgCollection]()) && $0.canDelete(in: [OrgCollection]()) }) throws -> DraftVaultItem {
+        let keeper = try validate(items, keeping: id, canModify: canModify)
         var result = DraftVaultItem(keeper)
         for item in items where item.id != id {
             let source = DraftVaultItem(item)

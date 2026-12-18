@@ -98,12 +98,15 @@ final class ItemMergeTests: XCTestCase {
         let withFile = VaultItem(id: "b", name: "b", isFavorite: false, isDeleted: false, creationDate: .distantPast,
                                  revisionDate: .distantPast, content: item("b").content, attachments: [file])
         XCTAssertThrowsError(try ItemMerge.merge([item("a"), withFile], keeping: "a", canModify: { _ in true }))
+        XCTAssertEqual(ItemMerge.defaultKeeper([item("a"), withFile]), "b")
+        XCTAssertEqual(ItemMerge.defaultKeeper([item("b"), item("a")]), "a")
         // The kept item may carry them: nothing is moved.
         XCTAssertNoThrow(try ItemMerge.merge([withFile, item("a")], keeping: "b", canModify: { _ in true }))
 
         let passkey = PasskeySummary(rpId: "example.com", userName: "me", creationDate: nil)
         let withPasskey = withContent("b", .login(LoginContent(username: nil, password: nil, uris: [], totp: nil,
                                                                notes: nil, customFields: [], passkeys: [passkey])))
+        XCTAssertEqual(ItemMerge.defaultKeeper([item("a"), withPasskey]), "b")
         XCTAssertThrowsError(try ItemMerge.merge([item("a"), withPasskey], keeping: "a", canModify: { _ in true }))
     }
 

@@ -4,9 +4,8 @@ import os.log
 extension VaultBrowserViewModel {
     func mergeReason(_ items: [VaultItem], keeping id: String? = nil) -> String? {
         if isReadOnly { return VaultAccessError.readOnly.localizedDescription }
-        if id == nil, items.contains(where: { mergeReason(items, keeping: $0.id) == nil }) { return nil }
         do {
-            _ = try ItemMerge.merge(items, keeping: id ?? ItemMerge.defaultKeeper(items) ?? "") {
+            _ = try ItemMerge.validate(items, keeping: id ?? ItemMerge.defaultKeeper(items) ?? "") {
                 let access = self.permissions(for: $0)
                 return access.edit && access.delete && access.viewSecrets
             }
