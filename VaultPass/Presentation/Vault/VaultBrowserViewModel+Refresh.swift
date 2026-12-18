@@ -81,6 +81,7 @@ extension VaultBrowserViewModel {
         searchTask?.cancel()
         searchGeneration += 1
         let generation = searchGeneration
+        if searchFailed { searchFailed = false }
         let query = searchQuery
         let includeConcealed = includeConcealedInSearch
         let scope: SidebarSelection = isGlobalSearch ? {
@@ -179,7 +180,8 @@ extension VaultBrowserViewModel {
                 if generation == searchGeneration { finishedSearchGeneration = generation }
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
-                logger.error("Failed to load vault items: \(error.localizedDescription, privacy: .public)")
+                logger.error("Failed to load vault items: \(String(describing: type(of: error)), privacy: .public)")
+                if isGlobalSearch { searchFailed = true }
                 finishedSearchGeneration = generation
                 listSourceRevision = contentRevision
                 listSource = ItemListInput.Source(isRanked: isRanked, pane: pane)

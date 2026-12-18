@@ -439,10 +439,12 @@ final class VaultFileTransferTests: XCTestCase {
 
     func testCancelledExportWritesNothing() async throws {
         let destination = directory.appendingPathComponent("cancelled.json")
-        let exporter = VaultFileExportUseCaseImpl(vault: populatedVault(), crypto: VaultPassCryptoServiceImpl(), kdf: fastKdf)
+        let vault = populatedVault()
+        // Cancel during the read, before the exporter can commit the destination.
+        // Yielding to a tiny export can let the whole operation finish first.
+        vault.duringFolders = { withUnsafeCurrentTask { $0?.cancel() } }
+        let exporter = VaultFileExportUseCaseImpl(vault: vault, crypto: VaultPassCryptoServiceImpl(), kdf: fastKdf)
         let export = Task { try await exporter.execute(to: destination, format: .plainJSON, password: nil) }
-        await Task.yield()
-        export.cancel()
         do {
             _ = try await export.value
             XCTFail("A cancelled export must not finish")

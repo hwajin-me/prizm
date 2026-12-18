@@ -171,3 +171,25 @@ test('unlock after locking does not wait for a superseded fill', async () => {
     assert.deepEqual(calls, ['list', 'fill', 'lock', 'unlock']);
     assert.equal(ui.items.children[0].children[0].textContent, 'unlock');
 });
+
+test('refining a large search reuses normalized names until lock', async () => {
+    let reads = 0;
+    const items = Array.from({length: 10000}, (_, i) => ({
+        name: 'Example ' + i, matched: true,
+        get username() { reads++; return 'fixture'; }
+    }));
+    const ui = await popup(items);
+    ui.search.value = 'example';
+    ui.search.input();
+    reads = 0;
+    ui.search.value = 'example 9876';
+    ui.search.input();
+    assert.equal(ui.items.children.length, 1);
+    assert.equal(reads, 1);
+    await ui.lock.click();
+    items[9876].name = 'Renamed';
+    await ui.unlock.click();
+    ui.search.value = 'renamed';
+    ui.search.input();
+    assert.equal(ui.items.children[0].children[0].textContent, 'Renamed');
+});

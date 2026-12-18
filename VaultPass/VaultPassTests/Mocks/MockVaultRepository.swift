@@ -85,7 +85,11 @@ final class MockVaultRepository: VaultRepository {
         VaultItemsSnapshot(items: populatedItems, revision: revisionCounter)
     }
 
-    func folders() async throws -> [Folder] { populatedFolders }
+    var duringFolders: (() -> Void)?
+    func folders() async throws -> [Folder] {
+        duringFolders?()
+        return populatedFolders
+    }
 
     func organizations() async throws -> [Organization] { populatedOrganizations }
 
@@ -141,7 +145,9 @@ final class MockVaultRepository: VaultRepository {
         }
     }
 
+    var searchError: Error?
     func searchItems(query: String, in selection: SidebarSelection) async throws -> [VaultItem] {
+        if let searchError { throw searchError }
         let base = try await items(for: selection)
         guard !query.isEmpty else { return base }
         return base.filter { $0.name.localizedCaseInsensitiveContains(query) }

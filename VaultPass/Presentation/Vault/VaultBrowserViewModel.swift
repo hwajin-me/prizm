@@ -708,6 +708,7 @@ final class VaultBrowserViewModel: ObservableObject {
     /// The newest search that has ended. Behind `searchGeneration` while one is running.
     // Equal result sets skip list publication. Views still need to know the new query finished.
     @Published var finishedSearchGeneration = 0
+    @Published var searchFailed = false
     var lockGeneration = 0
 
     // VaultBrowserViewModel+Sync.swift

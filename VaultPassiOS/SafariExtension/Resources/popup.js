@@ -3,6 +3,16 @@ const $ = id => document.getElementById(id);
 const text = key => browser.i18n.getMessage(key) || key;
 let rows = [];
 let matches = [];
+// Cache only queried rows. Replacing the native listing or locking drops the index.
+let searchIndex = new WeakMap();
+function searchableText(row) {
+    let text = searchIndex.get(row);
+    if (text === undefined) {
+        text = `${row.name ?? ''} ${row.username ?? ''}`.toLocaleLowerCase();
+        searchIndex.set(row, text);
+    }
+    return text;
+}
 const pageSize = 50;
 let limit = pageSize;
 let working = false;
@@ -54,6 +64,7 @@ const element = (tag, className, value) => {
 /** Logins for this site first; the rest appear only while searching and cannot be filled here. */
 function render(appendPage = false) {
     if (document.body.dataset.state === 'locked') {
+        searchIndex = new WeakMap();
         $('search').value = '';
         limit = pageSize;
     }
@@ -62,7 +73,7 @@ function render(appendPage = false) {
     // Only the More button may reuse results. Input, lock and native replies replace them.
     if (!appendPage) {
         matches = rows.filter(row => query
-            ? `${row.name} ${row.username ?? ''}`.toLocaleLowerCase().includes(query) : row.matched);
+            ? searchableText(row).includes(query) : row.matched);
         list.replaceChildren();
     }
     $('more').hidden = matches.length <= limit;
@@ -91,7 +102,7 @@ function render(appendPage = false) {
 }
 /** Filling keeps the list on screen; only a listing or a lost session changes what is shown. */
 function show(reply) {
-    if (reply.items) { rows = reply.items; document.body.dataset.state = 'unlocked'; }
+    if (reply.items) { searchIndex = new WeakMap(); rows = reply.items; document.body.dataset.state = 'unlocked'; }
     else if (['locked', 'openApp'].includes(reply.status) || document.body.dataset.state === 'loading') { rows = []; document.body.dataset.state = 'locked'; }
     status(reply.reason?.replaceAll('-', '_') || (reply.status === 'locked' ? '' : reply.status));
     render();

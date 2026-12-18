@@ -55,7 +55,11 @@ struct SearchScreen: View {
             } else if isLoaded {
                 if vault.list.sections.isEmpty && !vault.list.isPartial {
                     Section {
-                        if vault.list.items.isEmpty {
+                        if vault.searchFailed {
+                            Label("Search Failed", systemImage: "exclamationmark.triangle")
+                                .font(.headline)
+                            Button("Try Again", systemImage: "arrow.clockwise") { vault.refreshItems() }
+                        } else if vault.list.items.isEmpty {
                             Label("No Results", systemImage: "magnifyingglass")
                                 .font(.headline)
                             Text("Try a different name, username, or website.")

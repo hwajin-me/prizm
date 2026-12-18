@@ -700,7 +700,9 @@ final class SafariPopoverModelTests: XCTestCase {
         await model.searchSettled()
         XCTAssertEqual(model.search, "bob")
         XCTAssertEqual(model.visibleRows.map(\.id), ["b"])
+        XCTAssertNotNil(model.notice)
         model.search = ""
+        XCTAssertNil(model.notice)
         XCTAssertEqual(model.visibleRows.map(\.id), ["a", "b"])
         // Nothing typed there reaches VaultPass, and an unknown name hides nothing.
         XCTAssertEqual(Set(app.actions), ["summaries"])

@@ -130,6 +130,21 @@ final class VaultBrowserViewModelGlobalSearchTests: XCTestCase {
 
     // MARK: - 1.3 search passes .allItems when isGlobalSearch is true
 
+    func testFailedSearchCanRetryTheSameQuery() async {
+        sut.activateGlobalSearch()
+        vault.searchError = URLError(.timedOut)
+        sut.searchQuery = "GitHub"
+        sut.refreshItems()
+        await sut.searchTask?.value
+        XCTAssertTrue(sut.searchFailed)
+        vault.searchError = nil
+        sut.refreshItems()
+        await sut.searchTask?.value
+        await sut.listTask?.value
+        XCTAssertFalse(sut.searchFailed)
+        XCTAssertEqual(sut.list.items.map(\.id), ["1"])
+    }
+
     func testGlobalSearch_searchesAllItems() async throws {
         sut.sidebarSelection = .type(.login)
         sut.activateGlobalSearch()

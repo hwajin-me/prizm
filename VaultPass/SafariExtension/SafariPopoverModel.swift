@@ -148,8 +148,13 @@ final class SafariPopoverModel {
     private(set) var origin: String?
     private(set) var isPrivate = false
     var kind: SafariFillKind = .login
+    private static let narrowingNotice = Notice(text: "Narrowed to the user name typed on the page. Clear the search to see every login.", isError: false)
     var search = "" {
-        didSet { if search != oldValue { filterRows() } }
+        didSet {
+            guard search != oldValue else { return }
+            if notice == Self.narrowingNotice { notice = nil }
+            filterRows()
+        }
     }
     private(set) var rows: [Row] = [] {
         didSet { refreshHaystacks(); filterRows() }
@@ -501,7 +506,7 @@ final class SafariPopoverModel {
               typed.count <= SafariSavePolicy.maxUsername,
               rows.contains(where: { $0.subtitle?.localizedCaseInsensitiveContains(typed) == true }) else { return }
         search = typed
-        if notice == nil { notice = Notice(text: "Narrowed to the user name typed on the page. Clear the search to see every login.", isError: false) }
+        if notice == nil { notice = Self.narrowingNotice }
     }
 
     // MARK: - Search
