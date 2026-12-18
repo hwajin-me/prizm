@@ -9,7 +9,7 @@ import Foundation
 ///
 /// A "/" nests a tag under another ("Work/Clients"), as in 1Password.
 nonisolated enum ItemTags {
-    static let fieldName = "Tags"
+    static let fieldName = CustomField.itemTagStorageName
     static let separator: Character = ","
     static let pathSeparator: Character = "/"
 
@@ -54,7 +54,7 @@ nonisolated enum ItemTags {
     }
 
     static func isTagField(_ field: CustomField) -> Bool {
-        field.type == .text && field.name.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(fieldName) == .orderedSame
+        field.isItemTagStorage
     }
 
     /// "Work / Clients " becomes "Work/Clients"; "a,,b" and "/" parts are dropped.

@@ -49,6 +49,75 @@ final class VaultJourneyTests: XCTestCase {
         expect(edit, "Detail after the editor closed")
         app.swipeUp()
         shoot("detail-lower")
+        let history = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Change History")).firstMatch
+        expect(history, "Change History row")
+        XCTAssertGreaterThan(history.frame.width, app.frame.width * 0.65)
+        history.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.7)).tap()
+        let done = app.navigationBars.buttons["Done"].firstMatch
+        expect(done, "History dismissal")
+        XCTAssertLessThanOrEqual(done.frame.maxX, app.frame.maxX)
+        shoot("history-sheet")
+        done.tap()
+        expect(edit, "Returned to detail")
+        app.navigationBars.buttons.firstMatch.tap()
+        expect(row, "Returned to list")
+        XCTAssertFalse(row.firstMatch.isSelected)
+        row.firstMatch.swipeLeft()
+        shoot("list-swipe")
+    }
+
+    func testWebsiteMatchMenuUsesFullRow() {
+        launch("--ui-test-vault")
+        let items = app.tabBars.buttons["Items"]
+        expect(items, "Items tab")
+        items.tap()
+        let row = app.staticTexts["Alpha Bank"].firstMatch
+        expect(row, "Alpha Bank row")
+        row.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        expect(edit, "Editor")
+        edit.tap()
+        let add = app.buttons["Add Website or App"].firstMatch
+        expect(add, "Add Website")
+        add.tap()
+        let match = app.buttons["website.matchType"].firstMatch
+        expect(match, "Match Type menu")
+        XCTAssertGreaterThan(match.frame.width, app.frame.width * 0.65)
+        // Bring the whole menu above the URL keyboard without flinging past it.
+        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        for _ in 0..<3 {
+            let distance = match.frame.midY - center.screenPoint.y
+            if abs(distance) < 105 { break }
+            let drag = max(-210, min(210, distance))
+            center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -drag)),
+                         withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(match.isHittable)
+        shoot("website-default")
+        match.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
+        let exact = app.buttons["Exact"].firstMatch
+        expect(exact, "Exact option")
+        exact.tap()
+        XCTAssertEqual(match.value as? String, "Exact")
+    }
+
+    func testCardLabelTapFocusesItsInput() {
+        launch("--ui-test-vault")
+        let newItem = app.buttons["create.button.newItem"].firstMatch
+        expect(newItem, "New Item")
+        newItem.tap()
+        let card = app.buttons["Card"].firstMatch
+        expect(card, "Card choice")
+        shoot("new-item-types")
+        card.tap()
+        let field = app.textFields["Cardholder Name"].firstMatch
+        expect(field, "Cardholder field")
+        let label = app.staticTexts["Cardholder Name"].firstMatch
+        expect(label, "Cardholder label")
+        label.tap()
+        field.typeText("Taylor")
+        XCTAssertEqual(field.value as? String, "Taylor")
+        shoot("card-label-focus")
     }
 
     func testCodesTrashAndFolders() {
@@ -81,6 +150,10 @@ final class VaultJourneyTests: XCTestCase {
         field.typeText("beta")
         expect(app.staticTexts["Beta Mail"], "Search result")
         XCTAssertFalse(app.staticTexts["Alpha Bank"].exists)
+        field.typeText(" m")
+        expect(app.staticTexts["Beta Mail"], "Same match after refining query")
+        field.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue)
+        expect(app.staticTexts["Beta Mail"], "Same match after shortening query")
         shoot("search")
         app.staticTexts["Beta Mail"].firstMatch.tap()
         expect(app.buttons["Edit"].firstMatch, "Search result detail")

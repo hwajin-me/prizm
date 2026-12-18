@@ -61,10 +61,11 @@ struct MaskedFieldView: View {
                 // Selectable text keeps its first accessibility value, so VoiceOver still read
                 // the dots after Reveal. A new identity makes it read what is on screen.
                 .id(effectiveDisplayValue == MaskedFieldState.maskedPlaceholder)
-                .onTapGesture { onCopy?() }
                 .accessibilityIdentifier(AccessibilityID.Masked.value(label))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, Spacing.headerGap)
+                .contentShape(Rectangle())
+                .onTapGesture { onCopy?() }
             RowActionButton(symbol: state.isRevealed ? "eye.slash" : "eye",
                             label: state.isRevealed ? "Hide \(label)" : "Reveal \(label)",
                             help: state.isRevealed ? "Hide" : "Reveal",

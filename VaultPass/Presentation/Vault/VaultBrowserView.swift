@@ -100,10 +100,11 @@ struct VaultBrowserView: View {
                 ProgressView()
                     .onAppear { securityCheckModel = SecurityCheckViewModel(dependencies: securityCheck) }
             }
-        } else if viewModel.list.pane == nil {
+        } else if viewModel.list.pane == nil || (viewModel.isListLoadingDelayed &&
+            viewModel.list.pane != (viewModel.isGlobalSearch ? .allItems : viewModel.sidebarSelection)) {
             // Nothing loaded yet; "No Items" would be wrong, and a blank pane looks broken.
             Group {
-                if viewModel.isListLoadingDelayed { VaultListSkeleton(showsCodes: viewModel.sidebarSelection == .verificationCodes) }
+                if viewModel.isListLoadingDelayed { VaultListSkeleton(showsCodes: !viewModel.isGlobalSearch && viewModel.sidebarSelection == .verificationCodes) }
                 else { Color.clear }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

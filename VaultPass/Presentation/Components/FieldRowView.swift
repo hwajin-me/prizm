@@ -60,6 +60,11 @@ struct FieldRowView: View {
                 Text(label)
                     .font(Typography.fieldLabel)
                     .secondaryText()
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { activateField() }
+                    #endif
             }
             // Actions sit close together in the trailing column; the value keeps its distance.
             HStack(alignment: isMultiLine ? .firstTextBaseline : .center, spacing: Spacing.compactControlGap) {
@@ -80,7 +85,12 @@ struct FieldRowView: View {
                         .help(isMultiLine ? "" : value ?? "")
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, Spacing.headerGap)
+                        #if os(iOS)
+                        .contentShape(Rectangle())
+                        .onTapGesture { activateField() }
+                        #else
                         .onTapGesture { if !isMultiLine { copyValue() } }
+                        #endif
                     hoverActions
                     browserLink
                 }
@@ -125,6 +135,10 @@ struct FieldRowView: View {
                 .font(Typography.fieldValue.monospaced())
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("\(label) hidden")
+            #if os(iOS)
+            .detailActionTarget()
+            .onTapGesture { activateField() }
+            #endif
             Image(systemName: "eye.slash")
                 .foregroundStyle(.secondary)
                 .help(reason)
@@ -156,6 +170,13 @@ struct FieldRowView: View {
         .help("Verify your master password to show \(label)")
         .accessibilityLabel("Show \(label)")
         .accessibilityHint("Asks for your master password first")
+    }
+
+    private func activateField() {
+        guard !isHidden else { return }
+        if isLocked { gate.unlock?({}) }
+        else if onCopy != nil { copyValue() }
+        else if let url { openURL(url) }
     }
 
     private func copyValue() {

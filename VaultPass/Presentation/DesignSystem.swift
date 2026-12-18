@@ -850,6 +850,16 @@ extension View {
             .overlay { shape.strokeBorder(.separator, lineWidth: ControlMetrics.cardBorderWidth) }
     }
 
+    /// Keep empty space inside the button label's hit target.
+    func detailActionTarget() -> some View {
+        #if os(iOS)
+        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        #else
+        self
+        #endif
+    }
+
     /// A text-only button in the theme's accent. `.link` always draws the system link blue.
     func accentLinkButton() -> some View {
         buttonStyle(.borderless).tint(AccentStyle.text).foregroundStyle(AccentStyle.text)

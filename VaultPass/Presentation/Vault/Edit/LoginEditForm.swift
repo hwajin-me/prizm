@@ -87,6 +87,7 @@ struct LoginEditForm: View {
                     }
                     Button(action: addWebsite) {
                         Label("Add Website or App", systemImage: "plus")
+                            .detailActionTarget()
                             .font(Typography.fieldValue)
                             .foregroundStyle(AccentStyle.text)
                     }
@@ -194,16 +195,55 @@ private struct URIEditRow: View {
                     .accessibilityHint(isInvalid
                         ? "Invalid link. Enter a supported website or app link." : "Enter a website or app link.")
 
+                #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .frame(maxWidth: .infinity, minHeight: MobileMetrics.touchTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { focus.wrappedValue = uri.id }
+                #endif
+                #if os(macOS)
                 matchTypeMenu
+                #endif
 
                 RowActionButton(symbol: "minus.circle", label: "Remove website", emphasized: isHovered,
                                 action: onRemove)
                     .foregroundStyle(.red)
             }
+            #if os(iOS)
+            Menu {
+                Picker("Match Type", selection: $uri.matchType) {
+                    Text("Default").tag(URIMatchType?.none)
+                    ForEach(URIMatchType.allCases, id: \.self) { type in
+                        Text(type.displayName).tag(URIMatchType?.some(type))
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack {
+                    Text("Match Type").foregroundStyle(.primary)
+                    Spacer(minLength: Spacing.headerGap)
+                    Text(uri.matchType?.displayName ?? "Default").multilineTextAlignment(.trailing)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .detailActionTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Match Type")
+            .accessibilityValue(uri.matchType?.displayName ?? "Default")
+            .accessibilityIdentifier("website.matchType")
+            .accessibilityHint("How this address is matched when filling")
+            #endif
             if isInvalid {
                 InlineNotice(message: "Enter a valid website or app link with a supported scheme.", isError: true)
             }
         }
+        #if os(iOS)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+        #endif
         .onHover { isHovered = $0 }
         .onChange(of: focus.wrappedValue == uri.id) { _, focused in
             if focused && LoginURIPrefill.isUntouched(uri.uri) {

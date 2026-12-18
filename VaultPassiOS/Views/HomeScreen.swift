@@ -393,6 +393,11 @@ struct NewItemPicker: View {
     }
 
     private func row(_ title: String, _ symbol: String, _ tint: Color? = nil, action: @escaping @MainActor () -> Void) -> some View {
-        Button { choice = action; dismiss() } label: { CategoryLabel(title: title, symbol: symbol, tint: tint ?? AccentStyle.text) }
+        Button { choice = action; dismiss() } label: {
+            CategoryLabel(title: title, symbol: symbol, tint: tint ?? AccentStyle.text)
+                .frame(maxWidth: .infinity, minHeight: MobileMetrics.touchTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

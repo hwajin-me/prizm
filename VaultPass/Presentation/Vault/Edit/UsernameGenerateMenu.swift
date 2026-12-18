@@ -130,6 +130,7 @@ final class UsernameGeneratorModel {
 /// service named. Plain borderless button inside the field row, like the field's other
 /// actions; a forwarded alias shows progress while the service answers, and its error inline.
 struct UsernameEditFieldRow: View {
+    @FocusState private var inputFocused: Bool
     @Binding var value: String?
     /// The login's website, recorded with forwarded aliases.
     var website: String?
@@ -148,12 +149,17 @@ struct UsernameEditFieldRow: View {
                               prompt: Text(verbatim: "name@example.com")) { Text("Username") }
                         .labelsHidden()
                         .accessibilityLabel("Username")
+                        .focused($inputFocused)
                     if model?.isWorking == true {
                         ProgressView().controlSize(.small).accessibilityLabel("Creating alias")
                     }
                     generateMenu
                 }
             }
+            #if os(iOS)
+            .labeledContentStyle(.vertical)
+            .editorFocusArea($inputFocused)
+            #endif
             if let problem {
                 InlineNotice(message: problem, isError: true)
             }

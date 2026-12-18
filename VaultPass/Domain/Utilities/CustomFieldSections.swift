@@ -348,9 +348,19 @@ nonisolated struct CustomFieldSectionDraft: Equatable, Sendable {
         sectionsEdited = true
     }
 
-    /// Deletes the section; its fields stay, ungrouped.
-    mutating func deleteSection(_ index: Int) {
+    /// Deletes the section and its user fields; feature-owned fields remain ungrouped.
+    mutating func deleteSection(_ index: Int, configuration: FieldIntegrationSettings = FieldIntegrations.current) {
         guard sections.indices.contains(index) else { return }
+        let fields = entries.map(\.field)
+        let reserved = ItemMetadata.reservedIndices(in: fields, configuration: configuration)
+        let template = ItemTemplate.parse(fields.map(\.customField), configuration: configuration)
+        entries = entries.enumerated().compactMap { position, entry in
+            guard entry.section == index else { return entry }
+            let protected = entry.isStorage || reserved.contains(position)
+                || entry.field.customField.isItemTagStorage
+                || (template?.hides(entry.field.name, configuration: configuration) ?? false)
+            return protected ? entry : nil
+        }
         sections.remove(at: index)
         for position in entries.indices {
             guard let section = entries[position].section else { continue }
@@ -417,4 +427,14 @@ nonisolated extension DraftCustomField {
     }
 
     var customField: CustomField { CustomField(name: name, value: value, type: type, linkedId: linkedId) }
+}
+
+// Shared with extension targets that do not include the tag browser.
+extension CustomField {
+    nonisolated static let itemTagStorageName = "Tags"
+
+    nonisolated var isItemTagStorage: Bool {
+        type == .text && name.trimmingCharacters(in: .whitespaces)
+            .caseInsensitiveCompare(Self.itemTagStorageName) == .orderedSame
+    }
 }

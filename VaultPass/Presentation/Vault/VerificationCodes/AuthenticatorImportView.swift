@@ -344,8 +344,10 @@ struct AuthenticatorImportSheet: View {
                 }
             }
         }
+        #if os(macOS)
         .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
                minHeight: ControlMetrics.editorMinHeight)
+        #endif
         .onAppear { model.items = items; model.canEdit = canEdit }
         .onChange(of: itemsRevision) { _, _ in model.items = items }
         .onDisappear { model.clear(); pastedLink = "" }

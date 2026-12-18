@@ -162,7 +162,7 @@ private struct SecuritySettings: View {
                 }
                 Toggle("Lock when the device locks", isOn: settings.binding(\.lockOnScreenLock))
             } header: { Text("Auto-Lock") } footer: {
-                Text("Time without using VaultPass, also while other apps are open. With “Lock when the device locks” on, VaultPass also locks when iOS suspends it in the background, usually within a minute.")
+                Text("Time without using VaultPass, also while other apps are open. Device locking is controlled separately by “Lock when the device locks”.")
             }
             Section {
                 Picker("Passwords and secrets", selection: settings.binding(\.revealSecretsByDefault)) {

@@ -112,7 +112,7 @@ final class CustomFieldSectionsTests: XCTestCase {
         draft.deleteSection(0)
         draft.deleteSection(0)
         XCTAssertFalse(draft.fields().contains { $0.name == CustomFieldSections.fieldName })
-        XCTAssertEqual(draft.fields().map(\.name), ["PIN", "Account", "PIN", "Note"])
+        XCTAssertEqual(draft.fields().map(\.name), ["PIN"])
     }
 
     func testRenamingFieldsKeepsMembershipAcrossDuplicateNames() {
@@ -142,10 +142,36 @@ final class CustomFieldSectionsTests: XCTestCase {
         XCTAssertEqual(membership(draft.fields()), ["PIN=-", "Account=Bank", "PIN=Bank", "Note=Office"])
         draft.deleteSection(0)
         XCTAssertEqual(draft.sections, ["Bank"])
-        XCTAssertEqual(membership(draft.fields()), ["PIN=-", "Account=Bank", "PIN=Bank", "Note=-"])
+        XCTAssertEqual(membership(draft.fields()), ["PIN=-", "Account=Bank", "PIN=Bank"])
         XCTAssertEqual(draft.nextSectionName(), "Section")
         draft.addSection()
         XCTAssertEqual(draft.nextSectionName(), "Section 2")
+    }
+
+    func testDeletingSectionRemovesValuesAndRemapsSurvivingDuplicates() {
+        var draft = CustomFieldSectionDraft(grouped())
+        draft.deleteSection(0)
+        XCTAssertEqual(draft.sections, ["Work"])
+        XCTAssertEqual(draft.fields().filter { $0.name != CustomFieldSections.fieldName }.map(\.customField),
+                       [field("PIN"), field("Note")])
+        XCTAssertEqual(membership(CustomFieldSectionDraft(draft.fields()).fields()), ["PIN=-", "Note=Work"])
+        let unchanged = draft
+        draft.deleteSection(-1)
+        draft.deleteSection(1)
+        XCTAssertEqual(draft, unchanged)
+    }
+
+    func testDeletingSectionPreservesTagsMetadataAndTemplateFields() {
+        let configuration = FieldIntegrationSettings()
+        let protected = [field("Tags", "keep")]
+            + ItemTemplate.bankAccount.serialize(["accountNumber": "1234"], configuration: configuration)
+        let source = [field("User", "secret")] + protected
+        let metadata = CustomFieldSections(sections: [
+            .init(name: "Delete", fields: source.map { .init(name: $0.name, occurrence: 0) }),
+        ])
+        var draft = CustomFieldSectionDraft(drafts(source + [storage(metadata.encoded())]))
+        draft.deleteSection(0, configuration: configuration)
+        XCTAssertEqual(draft.fields().map(\.customField), protected)
     }
 
     func testNewFieldsJoinTheirSectionAndUngroupedEditsChangeNothing() {

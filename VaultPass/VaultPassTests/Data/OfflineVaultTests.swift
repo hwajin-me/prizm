@@ -49,6 +49,9 @@ final class OfflineVaultTests: XCTestCase {
     func testConcurrentRefreshSharesOneRequest() async throws {
         let fixture = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        // The mock otherwise replies synchronously and can finish before the second
+        // child is scheduled. Exercise overlapping requests, not sequential refreshes.
+        fixture.api.refreshHook = { try? await Task.sleep(for: .milliseconds(100)) }
         async let first: Void = fixture.auth.refreshSessionToken()
         async let second: Void = fixture.auth.refreshSessionToken()
         _ = try await (first, second)

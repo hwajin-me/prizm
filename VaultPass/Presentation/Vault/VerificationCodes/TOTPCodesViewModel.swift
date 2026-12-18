@@ -12,7 +12,7 @@ enum TOTPCodeState: Equatable {
 
 // MARK: - TOTPCodesViewModel
 
-/// Keeps the current TOTP code of every tracked item up to date, once per second.
+/// Keeps the current TOTP code of every tracked item up to date at period boundaries.
 ///
 /// One tracker serves both the detail-pane card (one item) and the Verification Codes list
 /// (many items), so there is a single refresh loop to start, stop, and test.
@@ -78,7 +78,7 @@ final class TOTPCodesViewModel: ObservableObject {
 
     // MARK: - Control
 
-    /// Starts (or restarts) the once-per-second refresh for `items`.
+    /// Starts (or restarts) the period-based refresh for `items`.
     func start(items: [VaultItem]) {
         loop?.cancel()
         generation += 1
@@ -88,7 +88,9 @@ final class TOTPCodesViewModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshNow(items: items)
-                try? await Task.sleep(for: self.delayUntilNextCode())
+                guard !Task.isCancelled, !items.isEmpty else { return }
+                let delay = self.delayUntilNextCode()
+                try? await Task.sleep(for: delay)
             }
         }
     }
@@ -110,8 +112,8 @@ final class TOTPCodesViewModel: ObservableObject {
     }
 
     /// The clipboard value (digits only) valid at this moment, or nil when the item has no
-    /// usable code. `states` may still hold the code of the last period (the refresh runs once
-    /// per second, and not while the Mac sleeps), so the clock is read again here and a new code
+    /// usable code. `states` may still hold the code of the last period (the refresh runs at
+    /// period boundaries, and not while the Mac sleeps), so the clock is read again here and a new code
     /// is generated, and shown, when the period has moved on.
     func currentCopyValue(for itemId: String) async -> String? {
         guard var entry = cached[itemId] else { return nil }
@@ -160,6 +162,10 @@ final class TOTPCodesViewModel: ObservableObject {
     /// Recomputes the code for every item that has a seed, reading the clock once.
     /// Exposed (not private) so tests can drive passes without waiting for the loop.
     func refreshNow(items: [VaultItem]) async {
+        await refreshPass(items: items, retryIfExpired: true)
+    }
+
+    private func refreshPass(items: [VaultItem], retryIfExpired: Bool) async {
         guard !isStopped else { return }
         let currentGeneration = generation
         let moment = now()
@@ -169,6 +175,7 @@ final class TOTPCodesViewModel: ObservableObject {
         var unavailable = 0
 
         for item in items {
+            guard !Task.isCancelled, !isStopped, generation == currentGeneration else { return }
             guard case .login(let login) = item.content,
                   let seed = login.totp,
                   !seed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -195,6 +202,18 @@ final class TOTPCodesViewModel: ObservableObject {
 
         // The task may have been cancelled or stopped while we awaited the use case.
         guard !isStopped, !Task.isCancelled, generation == currentGeneration else { return }
+        // Generation can span a period boundary. Never overwrite a newer copy with expired digits.
+        let finished = Self.seconds(at: now())
+        if finished != seconds, nextCache.values.contains(where: { finished / Int64($0.code.period) != $0.step }) {
+            // Menu copy also uses a single refresh without a background loop.
+            if retryIfExpired {
+                await refreshPass(items: items, retryIfExpired: false)
+            } else {
+                needsImmediateRefresh = true
+            }
+            return
+        }
+        needsImmediateRefresh = false
         cached = nextCache
         let changed = next.keys != states.keys || next.contains { id, value in
             switch (states[id], value) {
@@ -226,13 +245,21 @@ final class TOTPCodesViewModel: ObservableObject {
 
     // MARK: - Timing
 
-    /// Sleeps to the next whole second so countdowns tick in step with the clock (SC-004).
+    private var needsImmediateRefresh = false
+
     /// Codes change only with their period, so the loop sleeps until the first one ends. The
     /// views count down by themselves; copying reads the clock again (`currentCopyValue`).
     private func delayUntilNextCode() -> Duration {
-        let seconds = now().timeIntervalSince1970
-        let periods = Set(cached.values.map { Double(max($0.code.period, 1)) }).union([30])
-        let wait = periods.map { $0 - seconds.truncatingRemainder(dividingBy: $0) }.min() ?? 1
+        if needsImmediateRefresh { return .zero }
+        let moment = now()
+        let seconds = Self.seconds(at: moment)
+        var wait = states.count > cached.count ? 30.0 : Double.infinity
+        for entry in cached.values {
+            let period = entry.code.period
+            guard seconds / Int64(period) == entry.step else { return .zero }
+            wait = min(wait, Double(period) - moment.timeIntervalSince1970.truncatingRemainder(dividingBy: Double(period)))
+        }
+        guard wait.isFinite else { return .seconds(30) }
         return .milliseconds(Int((max(wait, 0) * 1000).rounded(.up)) + 5)
     }
 }

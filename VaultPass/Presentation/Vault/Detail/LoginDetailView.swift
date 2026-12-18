@@ -211,6 +211,7 @@ struct LoginDetailView: View {
             if let url = URL(string: "x-apple.systempreferences:com.apple.Passwords-Settings.extension") { openURL(url) }
         } label: {
             Label("Set Up Passkey…", systemImage: "person.badge.key")
+                .detailActionTarget()
         }
         // A row action inside a content card: an accent row, like Settings, not a glass
         // control (glass is for the layer floating above content, and grey glass read as disabled).

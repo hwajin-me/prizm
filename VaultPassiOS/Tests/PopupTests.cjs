@@ -8,7 +8,7 @@ const resources = path.join(__dirname, '../SafariExtension/Resources');
 const html = fs.readFileSync(path.join(resources, 'popup.html'), 'utf8');
 const script = fs.readFileSync(path.join(resources, 'popup.js'), 'utf8');
 
-async function popup(fixtures) {
+async function popup(fixtures, listing, overrides = {}) {
     const node = () => ({
         value: '', dataset: {}, children: [], setAttribute() {}, focus() { this.focused = true; },
         append(child) { this.children.push(child); },
@@ -18,11 +18,13 @@ async function popup(fixtures) {
     const ui = Object.fromEntries([...html.matchAll(/id="(.*?)"/g)].map(m => [m[1], node()]));
     const items = fixtures ?? Array.from({length: 51}, (_, i) => ({name: 'Example ' + i, matched: true}));
     const document = {body: node(), getElementById: id => ui[id], querySelectorAll: () => [], createElement: node};
+    document.body.dataset.state = 'loading';
     const browser = {
         i18n: {getMessage: key => key},
         tabs: {query: async () => [{id: 1, url: 'https://example.org'}]},
-        runtime: {sendNativeMessage: async (_, msg) => msg.action === 'lock' ? {status: 'locked'} : {items}}
+        runtime: {sendNativeMessage: async (_, msg) => msg.action === 'lock' ? {status: 'locked'} : listing ? await listing : {items}}
     };
+    Object.assign(browser, overrides);
     vm.runInNewContext(script, {document, browser, URL, setTimeout, clearTimeout, console});
     await new Promise(resolve => setImmediate(resolve));
     return ui;
@@ -86,9 +88,86 @@ test('paging a 10,000-login search only visits the next page', async () => {
     assert.equal(ui.items.children[99].children[1].textContent, 'fixture');
 });
 
+test('a search entered before the initial listing arrives is preserved', async () => {
+    let resolveListing;
+    const listing = new Promise(resolve => { resolveListing = resolve; });
+    const ui = await popup(undefined, listing);
+    ui.search.value = 'Example 50';
+    ui.search.input();
+    assert.equal(ui.search.value, 'Example 50');
+    resolveListing({items: Array.from({length: 51}, (_, i) => ({name: 'Example ' + i, matched: true}))});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.search.value, 'Example 50');
+    assert.equal(ui.items.children.length, 1);
+    assert.equal(ui.items.children[0].children[0].textContent, 'Example 50');
+});
+
+test('a locked response clears a query entered during loading', async () => {
+    let resolveListing;
+    const ui = await popup(undefined, new Promise(resolve => { resolveListing = resolve; }));
+    ui.search.value = 'pending query';
+    ui.search.input();
+    resolveListing({status: 'locked'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.search.value, '');
+    assert.equal(ui.items.children.length, 0);
+    assert.equal(ui.more.hidden, true);
+});
+
 test('searching for undefined does not match an absent username', async () => {
     const ui = await popup([{name: 'Example', matched: true}]);
     ui.search.value = 'undefined';
     ui.search.input();
     assert.equal(ui.items.children.length, 0);
+});
+
+test('cold native disconnect retries the listing once and never repeats unlock', async () => {
+    const calls = [];
+    const ui = await popup([], null, {runtime: {sendNativeMessage: async (_, {action}) => {
+        calls.push(action);
+        if (calls.length === 2) return {status: 'locked'};
+        throw Error('disconnected');
+    }}});
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.deepEqual(calls, ['list', 'list']);
+    await ui.unlock.click();
+    assert.deepEqual(calls, ['list', 'list', 'unlock']);
+    assert.equal(ui.status.textContent, 'nativeConnection');
+});
+
+test('a lock cancels the delayed listing retry', async () => {
+    const calls = [];
+    const ui = await popup([], null, {runtime: {sendNativeMessage: async (_, {action}) => {
+        calls.push(action);
+        return action === 'lock' ? {status: 'locked'} : undefined;
+    }}});
+    await ui.lock.click();
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.deepEqual(calls, ['list', 'lock']);
+});
+
+test('unavailable tab is not reported as native failure', async () => {
+    const ui = await popup([], null, {tabs: {query: async () => { throw Error('no access'); }}});
+    assert.equal(ui.status.textContent, 'invalid');
+    assert.equal(ui.unlock.disabled, true);
+});
+
+test('unlock after locking does not wait for a superseded fill', async () => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const calls = [];
+    const ui = await popup([], null, {runtime: {sendNativeMessage: async (_, {action}) => {
+        calls.push(action);
+        if (action === 'fill') return pending;
+        if (action === 'lock') return {status: 'locked'};
+        return {items: [{id: '1', name: action, matched: true}]};
+    }}});
+    const fill = ui.items.children[0].children.at(-1).children[0].click();
+    await new Promise(resolve => setImmediate(resolve));
+    await ui.lock.click();
+    await ui.unlock.click();
+    finish({status: 'locked'});
+    await fill;
+    assert.deepEqual(calls, ['list', 'fill', 'lock', 'unlock']);
+    assert.equal(ui.items.children[0].children[0].textContent, 'unlock');
 });

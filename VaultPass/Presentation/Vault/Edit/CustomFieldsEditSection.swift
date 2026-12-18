@@ -12,6 +12,7 @@ struct CustomFieldsEditSection: View {
     /// "Linked" in the Add Field menu (notes and SSH keys have none).
     var linkTargets: [LinkedFieldId] = []
     @State private var pendingDeletion: Int?
+    @State private var bindingRevision = UUID()
     /// Why the last change was refused (the layout would be too large to read back).
     @State private var refusal: String?
     @FocusState private var focusedSection: Int?
@@ -70,14 +71,15 @@ struct CustomFieldsEditSection: View {
             }
         }
         .confirmationDialog(deletionTitle(draft), isPresented: Binding(get: { pendingDeletion != nil },
-                                                                       set: { if !$0 { pendingDeletion = nil } })) {
+                                                                       set: { if !$0 { pendingDeletion = nil } }),
+                            presenting: pendingDeletion) { section in
             Button("Delete Section", role: .destructive) {
-                if let section = pendingDeletion { edit { $0.deleteSection(section) } }
+                edit { $0.deleteSection(section) }
                 pendingDeletion = nil
             }
             Button("Cancel", role: .cancel) { pendingDeletion = nil }
-        } message: {
-            Text("Its fields are kept and move to Custom Fields.")
+        } message: { _ in
+            Text("This removes the section and all its custom fields and values from this item when you save. Template fields, tags and item metadata are kept.")
         }
     }
 
@@ -149,23 +151,26 @@ struct CustomFieldsEditSection: View {
     /// changes write the field directly.
     private func fieldBinding(_ index: Int) -> Binding<DraftCustomField> {
         let fallback = DraftCustomField(name: "", type: .text)
+        let revision = bindingRevision
         return Binding(
-            get: { fields.indices.contains(index) ? CustomFieldSectionDraft(fields).entries[index].field : fallback },
+            get: { revision == bindingRevision && fields.indices.contains(index) ? CustomFieldSectionDraft(fields).entries[index].field : fallback },
             set: { updated in
-                guard fields.indices.contains(index) else { return }
+                guard revision == bindingRevision, fields.indices.contains(index) else { return }
                 edit { $0.setField(index, updated) }
             })
     }
 
     private func addSectionButton(_ draft: CustomFieldSectionDraft) -> some View {
-        Button("Add Section", systemImage: "rectangle.stack.badge.plus") { addSection() }
+        Button(action: addSection) {
+            Label("Add Section", systemImage: "rectangle.stack.badge.plus").detailActionTarget()
+        }
             .buttonStyle(.borderless)
             .disabled(draft.sections.count >= CustomFieldSections.maximumSections)
             .help("Group custom fields under a name of your own")
     }
 
     private func addFieldMenu(section: Int?) -> some View {
-        Menu("Add Field", systemImage: "plus") {
+        Menu {
             ForEach(CustomFieldKind.allCases, id: \.self) { kind in
                 Button(kind.displayName, systemImage: kind.symbol) {
                     var field = DraftCustomField(name: CustomFieldNaming.nextName(for: kind.storageType, existing: fields.map(\.name)), type: kind.storageType)
@@ -182,6 +187,8 @@ struct CustomFieldsEditSection: View {
                     }
                 }
             }
+        } label: {
+            Label("Add Field", systemImage: "plus").detailActionTarget()
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
@@ -207,19 +214,29 @@ struct CustomFieldsEditSection: View {
         let name = draft.sections.indices.contains(section) ? draft.sections[section] : ""
         let title = Self.title(name)
         let count = draft.sections.count
+        let revision = bindingRevision
         return HStack(spacing: Spacing.headerGap) {
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.secondary)
                 .help("Drag to reorder sections")
                 .accessibilityHidden(true)
-            TextField("Section name", text: Binding(get: { name }, set: { new in edit { $0.renameSection(section, to: new) } }),
+            TextField("Section name", text: Binding(get: { name }, set: { new in
+                guard revision == bindingRevision else { return }
+                edit { $0.renameSection(section, to: new) }
+            }),
                       prompt: Text(CustomFieldSections.untitledName))
                 .textFieldStyle(.plain)
                 .font(Typography.sectionHeader)
                 .labelsHidden()
                 .focused($focusedSection, equals: section)
+                #if os(iOS)
+                .detailActionTarget()
+                .onTapGesture { focusedSection = section }
+                #endif
                 .accessibilityLabel("Name of section \(section + 1)")
+            #if os(macOS)
             Spacer()
+            #endif
             Menu {
                 Button("Move Up", systemImage: "arrow.up") { moveSection(section, by: -1) }.disabled(section == 0)
                 Button("Move Down", systemImage: "arrow.down") { moveSection(section, by: 1) }.disabled(section >= count - 1)
@@ -293,13 +310,22 @@ struct CustomFieldsEditSection: View {
         }
         refusal = nil
         let updated = draft.fields()
-        if updated != fields { fields = updated }
+        if updated != fields {
+            if updated.count != fields.count || draft.sections.count != original.sections.count {
+                bindingRevision = UUID()
+                focusedSection = nil
+                pendingDeletion = nil
+            }
+            fields = updated
+        }
     }
 }
 
 /// One custom field. The name is an inline text field in the label position, so it is never
 /// repeated as a second label beside the value.
 private struct CustomFieldEditRow: View {
+    @FocusState private var nameFocused: Bool
+    @FocusState private var valueFocused: Bool
     @Binding var field: DraftCustomField
     let position: Int
     /// Position in the item's field list; the drag payload.
@@ -386,8 +412,16 @@ private struct CustomFieldEditRow: View {
                 TextField("Name", text: $field.name, prompt: Text("Field name"))
                     .labelsHidden()
                     .accessibilityLabel("Name of custom field \(position)")
+                    .focused($nameFocused)
             }
+            #if os(iOS)
+            .editorFocusArea($nameFocused)
+            #endif
         }
+        #if os(iOS)
+        .labeledContentStyle(.vertical)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+        #endif
         .onHover { isHovered = $0 }
         .contentShape(Rectangle())
         .draggable(CustomFieldsEditSection.fieldDragPrefix + String(fieldIndex))
@@ -490,6 +524,10 @@ private struct CustomFieldEditRow: View {
                       prompt: Text("Value"))
                 .labelsHidden()
                 .accessibilityLabel("Value of \(displayName)")
+                #if os(iOS)
+                .focused($valueFocused)
+                .editorFocusArea($valueFocused)
+                #endif
             }
         }
     }
@@ -512,6 +550,7 @@ private struct CustomFieldEditRow: View {
 
 /// Secure text with a reveal toggle and no label of its own (the row supplies it).
 private struct ConcealedValueField: View {
+    @FocusState private var valueFocused: Bool
     let label: String
     @Binding var value: String?
     @State private var revealed = SecretVisibility.initiallyRevealed(
@@ -530,6 +569,10 @@ private struct ConcealedValueField: View {
             .labelsHidden()
             .font(Typography.fieldValue.monospaced())
             .accessibilityLabel("Value of \(label)")
+            #if os(iOS)
+            .focused($valueFocused)
+            .editorFocusArea($valueFocused)
+            #endif
             Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
                 .buttonStyle(.inputAccessory)
                 .help(revealed ? "Hide" : "Reveal")

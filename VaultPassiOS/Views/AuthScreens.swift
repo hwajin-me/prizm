@@ -44,14 +44,14 @@ private struct AuthLayout<Content: View>: View {
     }
 }
 
-/// A grouped-list look for the fields of one form.
+/// One glass surface per form group with a high-contrast fallback.
 private struct AuthFields<Content: View>: View {
     let isError: Bool
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(spacing: 0) { content }
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            .glassSurface(shape)
             .overlay { if isError { shape.strokeBorder(.red) } }
     }
 
@@ -87,7 +87,7 @@ private struct AuthButton: View {
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: MobileMetrics.touchTarget - MobileMetrics.rowGap)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.glassProminent)
         .controlSize(.large)
     }
 }
@@ -118,18 +118,18 @@ struct LoginScreen: View {
                     .focused($focus, equals: .server).submitLabel(.next).onSubmit { focus = .email }
                     .accessibilityLabel("Server URL")
                     .accessibilityIdentifier(AccessibilityID.Login.serverURLField)
-                    .authField()
+                    .authField().contentShape(Rectangle()).onTapGesture { focus = .server }
                 Divider().padding(.leading, MobileMetrics.rowGap)
                 TextField("Email", text: $model.email)
                     .keyboardType(.emailAddress).textContentType(.username)
                     .focused($focus, equals: .email).submitLabel(.next).onSubmit { focus = .password }
                     .accessibilityIdentifier(AccessibilityID.Login.emailField)
-                    .authField()
+                    .authField().contentShape(Rectangle()).onTapGesture { focus = .email }
                 Divider().padding(.leading, MobileMetrics.rowGap)
                 SecureField("Master Password", text: $model.password)
                     .focused($focus, equals: .password).submitLabel(.go).onSubmit(signIn)
                     .accessibilityIdentifier(AccessibilityID.Login.passwordField)
-                    .authField()
+                    .authField().contentShape(Rectangle()).onTapGesture { focus = .password }
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -188,7 +188,7 @@ struct TwoStepScreen: View {
                     }
                     .accessibilityLabel("Authentication code")
                     .accessibilityIdentifier(AccessibilityID.TOTP.codeField)
-                    .authField()
+                    .authField().contentShape(Rectangle()).onTapGesture { focused = true }
                 Divider().padding(.leading, MobileMetrics.rowGap)
                 Toggle("Remember this device", isOn: $remember).authField()
             }
@@ -233,7 +233,7 @@ struct UnlockScreen: View {
                     .focused($focused).submitLabel(.go).onSubmit(unlock)
                     .disabled(busy)
                     .accessibilityIdentifier(AccessibilityID.Unlock.passwordField)
-                    .authField()
+                    .authField().contentShape(Rectangle()).onTapGesture { if !busy { focused = true } }
             }
             AuthErrorLine(message: model.errorMessage)
             if model.biometricPausedForPassword {

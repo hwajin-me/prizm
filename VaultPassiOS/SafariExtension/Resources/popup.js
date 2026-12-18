@@ -10,7 +10,10 @@ let lockEpoch = 0;
 let pendingLocks = 0;
 const status = key => { $('status').textContent = key ? text(key) : ''; };
 async function current() {
-    const [tab] = await browser.tabs.query({active: true, currentWindow: true});
+    let tab;
+    try { [tab] = await bounded(browser.tabs.query({active: true, currentWindow: true})); }
+    catch { throw Error('invalid'); }
+    if (!Number.isInteger(tab?.id) || tab.id < 0) throw Error('invalid');
     // No tab, no URL (an internal Safari page) or an unparsable one: the page is unusable, not the connection.
     let url;
     try { url = new URL(tab?.url); } catch { throw Error('invalid'); }
@@ -27,10 +30,14 @@ async function bounded(promise, ms = 10000) {
 async function native(action, tab, extra = {}) {
     let timer;
     try {
-        return await Promise.race([
+        const response = await Promise.race([
             browser.runtime.sendNativeMessage('us.myong.vaultpass', action === 'lock' ? {action} : {action, tab: tab.tab, url: tab.url, ...extra}),
             new Promise((_, reject) => { timer = setTimeout(() => reject(Error('nativeTimeout')), action === 'unlock' ? 75000 : 25000); })
         ]);
+        if (!response || (typeof response.status !== 'string' && !Array.isArray(response.items))) throw Error('nativeConnection');
+        return response;
+    } catch (error) {
+        throw Error(error?.message === 'nativeTimeout' ? 'nativeTimeout' : 'nativeConnection');
     } finally { clearTimeout(timer); }
 }
 async function unchanged(original) {
@@ -46,7 +53,7 @@ const element = (tag, className, value) => {
 };
 /** Logins for this site first; the rest appear only while searching and cannot be filled here. */
 function render(appendPage = false) {
-    if (document.body.dataset.state !== 'unlocked') {
+    if (document.body.dataset.state === 'locked') {
         $('search').value = '';
         limit = pageSize;
     }
@@ -100,8 +107,8 @@ async function run(action, item) {
         render();
     }
     const epoch = lockEpoch;
-    const ownsWorking = !working;
-    if (ownsWorking) working = true;
+    // Lock supersedes the previous operation, even if its native reply is still pending.
+    working = true;
     try {
         if (action === 'lock') {
             // Lock never depends on the page: send it without a tab so it works on any page.
@@ -112,7 +119,18 @@ async function run(action, item) {
         const tab = await current();
         $('unlock').disabled = false;
         if (epoch !== lockEpoch) return;
-        let reply = await native(action, tab, item ? {item} : {});
+        let reply;
+        try {
+            reply = await native(action, tab, item ? {item} : {});
+        } catch (error) {
+            // A cold extension can disconnect before its first reply. Only retry the read.
+            if (action !== 'list' || error.message !== 'nativeConnection' || epoch !== lockEpoch) throw error;
+            await new Promise(resolve => setTimeout(resolve, 250));
+            if (epoch !== lockEpoch) return;
+            const checked = await unchanged(tab);
+            if (epoch !== lockEpoch) return;
+            reply = await native('list', checked);
+        }
         if (epoch !== lockEpoch) return;
         if (reply.status === 'step') {
             // Top frame only: no cross-origin iframe access or arbitrary page-provided frame IDs.
@@ -147,20 +165,23 @@ async function run(action, item) {
         show(reply);
     } catch (error) {
         if (epoch !== lockEpoch) return;
-        const known = ['invalid', 'expired', 'nativeTimeout'].includes(error.message);
+        const reason = ['invalid', 'expired', 'nativeTimeout', 'nativeConnection'].includes(error?.message) ? error.message : 'expired';
         // Without a usable page there is nothing to unlock for.
-        if (error.message === 'invalid') {
+        if (reason === 'invalid') {
             rows = [];
             document.body.dataset.state = 'locked';
             $('unlock').disabled = true;
             render();
-        } else if (document.body.dataset.state === 'loading') document.body.dataset.state = 'locked';
-        console.warn('VaultPass request failed:', known ? error.message : 'native-connection');
-        status(known ? error.message : 'nativeConnection');
+        } else if (document.body.dataset.state === 'loading') {
+            document.body.dataset.state = 'locked';
+            render();
+        }
+        console.warn('VaultPass request failed:', reason);
+        status(reason);
     }
     finally {
         if (action === 'lock') pendingLocks--;
-        if (ownsWorking) working = false;
+        if (epoch === lockEpoch) working = false;
     }
 }
 for (const el of document.querySelectorAll('[data-text]')) el.textContent = text(el.dataset.text);

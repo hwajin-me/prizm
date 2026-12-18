@@ -17,9 +17,10 @@ final class MobileLifetimeTests: XCTestCase {
         XCTAssertTrue(mustLock(60, after: 100_000))
     }
 
-    func testSuspensionLocksOnlyWhenDeviceLockLocks() {
-        XCTAssertTrue(MobileLifetime.locksWhenSuspended(LockTriggers()))
-        XCTAssertFalse(MobileLifetime.locksWhenSuspended(LockTriggers(screenLock: false)))
+    func testSuspensionAloneDoesNotMeanTheDeviceLocked() {
+        XCTAssertFalse(MobileLifetime.shouldLockForDevice(LockTriggers(), protectedDataAvailable: true))
+        XCTAssertTrue(MobileLifetime.shouldLockForDevice(LockTriggers(), protectedDataAvailable: false))
+        XCTAssertFalse(MobileLifetime.shouldLockForDevice(LockTriggers(screenLock: false), protectedDataAvailable: false))
     }
 
     func testNeverIsNeverByTimeAlone() {
@@ -130,6 +131,28 @@ final class VaultCoordinatorTests: XCTestCase {
             coordinator.returned(now: start.addingTimeInterval(away), timeout: 30)
             XCTAssertEqual(coordinator.vault.verifiedItemID != nil, stays, "away \(away)s")
         }
+    }
+
+    func testEmptyMobileSearchSkipsFullVaultAndRestartsOnExit() {
+        let coordinator = makeCoordinator()
+        let model = coordinator.vault
+        defer { model.clear() }
+        model.activateGlobalSearch()
+        XCTAssertNil(model.searchTask)
+        model.listSource = ItemListInput.Source(items: UITestFixtures.items, pane: .allItems)
+        model.searchQuery = "Alpha"
+        XCTAssertNil(model.listSource.pane)
+        XCTAssertTrue(model.listSource.items.isEmpty)
+        let pending = model.searchTask
+        XCTAssertNotNil(pending)
+        model.searchQuery = "   "
+        XCTAssertTrue(pending?.isCancelled == true)
+        XCTAssertNil(model.searchTask)
+        XCTAssertNil(model.listSource.pane)
+        XCTAssertNil(model.list.pane)
+        XCTAssertEqual(model.finishedSearchGeneration, model.searchGeneration)
+        model.deactivateGlobalSearch()
+        XCTAssertNotNil(model.searchTask)
     }
 
     func testSearchHistoryIsBoundedAndClearedWithVault() {

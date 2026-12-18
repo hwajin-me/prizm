@@ -97,7 +97,30 @@ extension VaultBrowserViewModel {
         // Global results always use the regular list, also when started from Trash or Codes.
         let pane: SidebarSelection = isGlobalSearch ? .allItems : sidebarSelection
         let isRanked = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        // Keep the current source build alive until search supplies its replacement.
+        #if os(iOS)
+        // A search snapshot has no query identity. Invalidate it and its pending builder
+        // before accepting another query so first-batch previews cannot show stale rows.
+        let needsSearchSnapshot = isGlobalSearch
+        if needsSearchSnapshot {
+            listTask?.cancel()
+            listTask = nil
+            listGeneration += 1
+            if list.pane != nil { list = ItemListSnapshot() }
+            // A sort/filter change during debounce must not rebuild the discarded rows.
+            listSource = ItemListInput.Source()
+            // Empty mobile search shows history from metadataByID, never the full vault.
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                loadingIndicatorTask?.cancel()
+                isListLoadingDelayed = false
+                searchTask = nil
+                finishedSearchGeneration = generation
+                return
+            }
+        }
+        #else
+        let needsSearchSnapshot = false
+        #endif
+        // Non-global panes keep their current build until search supplies its replacement.
         paneCache.configure(collections: collections, organizations: organizations, revision: FieldIntegrations.revision)
         if listSource.pane != pane, !isGlobalSearch && !isRanked,
            let cached = paneCache.snapshot(for: pane, options: pane == .verificationCodes ? ItemListOptions() : listOptions, revision: vaultContentRevision) {
@@ -115,7 +138,13 @@ extension VaultBrowserViewModel {
             guard let self else { return }
             do {
                 // Typing restarts this task, so a burst of keystrokes runs one search.
-                if debounce { try await Task.sleep(for: .milliseconds(200)) }
+                if debounce {
+                    #if os(iOS)
+                    if !query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+                    #else
+                    try await Task.sleep(for: .milliseconds(200))
+                    #endif
+                }
                 var results: VaultSearchResults
                 if let ranked = search as? any RankedSearchVaultUseCase {
                     results = try await ranked.search(query, in: scope, includeConcealed: includeConcealed)
@@ -126,7 +155,12 @@ extension VaultBrowserViewModel {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 // Comparing thousands of decrypted items field by field is done off the main
                 // actor; typing stays responsive while the previous list is still shown.
-                let itemsChanged = await Self.itemsDiffer(listSource.items, results.items)
+                let itemsChanged: Bool
+                if needsSearchSnapshot {
+                    itemsChanged = true
+                } else {
+                    itemsChanged = await Self.itemsDiffer(listSource.items, results.items)
+                }
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 finishedSearchGeneration = generation
                 let revisionChanged = listSourceRevision != contentRevision

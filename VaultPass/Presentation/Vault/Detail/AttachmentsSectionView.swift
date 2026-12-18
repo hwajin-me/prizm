@@ -101,6 +101,7 @@ struct AttachmentsSectionView: View {
                 Text("Add Attachment…")
                     .font(Typography.fieldValue)
             }
+            .detailActionTarget()
         }
         // A row action inside a content card: an accent row, like Settings, not a glass
         // control (glass is for the layer floating above content, and grey glass read as disabled).

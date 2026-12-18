@@ -40,7 +40,7 @@ final class MobileLifetime: ObservableObject {
         }
         shield.beforeReveal = { [weak self] in
             guard let self, root.isVaultUnlocked else { return false }
-            return lockIfDue()
+            return lockForDeviceIfNeeded() || lockIfDue()
         }
         let settings = container.settingsSyncViewModel.$settings
         settings.map(\.hiddenSidebarCategories).removeDuplicates()
@@ -93,7 +93,7 @@ final class MobileLifetime: ObservableObject {
         case .active:
             endBackgroundTask()
             guard root.isVaultUnlocked else { return }
-            if lockIfDue() { return }
+            if lockForDeviceIfNeeded() || lockIfDue() { return }
             lastActivity = Date()
             startTimer()
             syncIfDue()
@@ -173,18 +173,24 @@ final class MobileLifetime: ObservableObject {
         }
     }
 
-    /// iOS suspends the app now. Suspended, it cannot hear the device lock, so with "Lock when
-    /// the device locks" on the vault locks here instead of staying open until the return.
+    // Suspension alone says nothing about whether the user locked the device.
     private func backgroundTimeEnded() {
-        if root.isVaultUnlocked, Self.locksWhenSuspended(root.lockTriggers) {
-            logger.info("Locking: suspended in the background")
-            syncTask?.cancel()
-            root.lockVault()
-        }
-        endBackgroundTask()
+        defer { endBackgroundTask() }
+        guard root.isVaultUnlocked, !lockForDeviceIfNeeded() else { return }
+        _ = lockIfDue()
     }
 
-    nonisolated static func locksWhenSuspended(_ triggers: LockTriggers) -> Bool { triggers.screenLock }
+    private func lockForDeviceIfNeeded() -> Bool {
+        guard Self.shouldLockForDevice(root.lockTriggers, protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
+        else { return false }
+        syncTask?.cancel()
+        root.lockVault()
+        return true
+    }
+
+    nonisolated static func shouldLockForDevice(_ triggers: LockTriggers, protectedDataAvailable: Bool) -> Bool {
+        triggers.screenLock && !protectedDataAvailable
+    }
 
     private func endBackgroundTask() {
         guard backgroundTask != .invalid else { return }

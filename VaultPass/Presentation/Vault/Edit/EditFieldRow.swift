@@ -68,6 +68,7 @@ struct OptionalEditFieldRow: View {
 /// tooltip. Borderless rather than glass: Liquid Glass belongs to the action layer (the
 /// toolbar), not to controls inside form rows.
 struct MaskedEditFieldRow: View {
+    @FocusState private var inputFocused: Bool
 
     let label: String
     @Binding var value: String?
@@ -129,6 +130,7 @@ struct MaskedEditFieldRow: View {
                     .textFieldStyle(.plain)
                 }
                 }
+                .focused($inputFocused)
                 .multilineTextAlignment(.leading)
 
             if generatorBinding != nil, let randomness {
@@ -178,6 +180,7 @@ struct MaskedEditFieldRow: View {
         #if os(iOS)
         // Label above the value: beside it, the buttons leave no room for the value on a phone.
         .labeledContentStyle(.vertical)
+        .editorFocusArea($inputFocused)
         #endif
         .onHover { isHovered = $0 }
         .onDisappear { maskNow() }

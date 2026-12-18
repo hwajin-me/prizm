@@ -23,5 +23,15 @@ li .detail { font: -apple-system-subheadline; opacity: .7; }
 .actions button { flex: 1 1 100px; overflow-wrap: anywhere; }
 #more { width: 100%; margin-top: 8px; }
 :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
-body:not([data-state=unlocked]) #unlocked, body:not([data-state=unlocked]) #lock,
+body:not([data-state=unlocked]):not([data-state=loading]) #unlocked, body:not([data-state=unlocked]) #lock,
 body:not([data-state=locked]) #locked { display: none; }
+body[data-state=loading] #items::before {
+    content: "";
+    height: calc(2.5em + 78px);
+    border-radius: 12px;
+    background:
+        linear-gradient(var(--card), var(--card)) 12px 12px / 52% 1em no-repeat,
+        linear-gradient(var(--card), var(--card)) 12px calc(18px + 1em) / 72% .8em no-repeat,
+        linear-gradient(var(--card), var(--card)) center bottom 12px / calc(100% - 24px) 44px no-repeat,
+        var(--card);
+}

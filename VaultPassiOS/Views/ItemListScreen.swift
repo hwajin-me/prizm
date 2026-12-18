@@ -82,7 +82,7 @@ struct ItemListScreen: View {
         } else if vault.list.sections.isEmpty && !vault.list.isPartial {
             empty
         } else {
-            List(selection: $selected) {
+            List(selection: editMode.isEditing ? $selected : nil) {
                 if isTrash {
                     Section {} footer: { Text("Items in Trash can be restored until they are deleted permanently.") }
                 }
@@ -290,23 +290,32 @@ private struct ItemRowActions: ViewModifier {
             .contextMenu { ItemActionsMenu(vault: vault, item: item) }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if item.isDeleted {
-                    Button("Delete", systemImage: "trash", role: .destructive) { coordinator.deletionPending = .items([item.id]) }
-                        .disabled(vault.isReadOnly || !row.permissions.delete)
+                    Button(role: .destructive) { coordinator.deletionPending = .items([item.id]) } label: {
+                        Image(systemName: "trash").accessibilityLabel("Delete")
+                    }
+                    .disabled(vault.isReadOnly || !row.permissions.delete)
                 } else {
-                    Button("Trash", systemImage: "trash") { coordinator.perform(.trash, on: item) }
-                        .tint(.red).disabled(vault.isReadOnly || !row.permissions.delete)
+                    Button(action: { coordinator.perform(.trash, on: item) }) {
+                        Image(systemName: "trash").accessibilityLabel("Trash")
+                    }
+                    .tint(.red).disabled(vault.isReadOnly || !row.permissions.delete)
                 }
             }
             .swipeActions(edge: .leading) {
                 if item.isDeleted {
-                    Button("Restore", systemImage: "arrow.uturn.backward") { coordinator.perform(.restore, on: item) }
-                        .tint(.blue).disabled(vault.isReadOnly || !row.permissions.restore)
+                    Button(action: { coordinator.perform(.restore, on: item) }) {
+                        Image(systemName: "arrow.uturn.backward").accessibilityLabel("Restore")
+                    }
+                    .tint(.blue).disabled(vault.isReadOnly || !row.permissions.restore)
                 } else {
                     if case .login(let login) = item.content, login.password?.isEmpty == false, row.permissions.viewSecrets {
-                        Button("Copy Password", systemImage: "key") { coordinator.perform(.password, on: item) }.tint(.blue)
+                        Button(action: { coordinator.perform(.password, on: item) }) {
+                            Image(systemName: "key").accessibilityLabel("Copy Password")
+                        }.tint(.blue)
                     }
-                    Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "star.slash" : "star") {
-                        coordinator.perform(.favorite, on: item)
+                    Button { coordinator.perform(.favorite, on: item) } label: {
+                        Image(systemName: item.isFavorite ? "star.slash" : "star")
+                            .accessibilityLabel(item.isFavorite ? "Unfavorite" : "Favorite")
                     }
                     .tint(.orange).disabled(vault.isReadOnly)
                 }
@@ -341,13 +350,17 @@ private struct CodesList: View {
                 ContentUnavailableView("No Codes", systemImage: "clock",
                                        description: Text("Logins with a one-time code setup key appear here. Scan a setup QR code in a login’s editor."))
             } else {
-                List(vault.list.sections.flatMap(\.rows)) { row in
-                    VStack(alignment: .leading, spacing: Spacing.headerGap) {
-                        NavigationLink(value: VaultRoute.item(row.id)) { ItemRow(row: row, loader: coordinator.container.faviconLoader) }
-                        code(row)
+                List {
+                    ForEach(vault.list.sections) { section in
+                        ForEach(section.rows) { row in
+                            VStack(alignment: .leading, spacing: Spacing.headerGap) {
+                                NavigationLink(value: VaultRoute.item(row.id)) { ItemRow(row: row, loader: coordinator.container.faviconLoader) }
+                                code(row)
+                            }
+                            .onAppear { visible.insert(row.id) }
+                            .onDisappear { visible.remove(row.id) }
+                        }
                     }
-                    .onAppear { visible.insert(row.id) }
-                    .onDisappear { visible.remove(row.id) }
                 }
                 .listStyle(.plain)
                 .refreshable { await vault.syncNow() }

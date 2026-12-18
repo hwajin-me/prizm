@@ -45,8 +45,10 @@ struct PasswordHistoryView: View {
                 }
             }
         }
+        #if os(macOS)
         .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
                minHeight: ControlMetrics.compactSheetWidth)
+        #endif
     }
 
     @ViewBuilder

@@ -55,6 +55,27 @@ final class TOTPCodesViewModelTests: XCTestCase {
         )
     }
 
+    func testPeriodChangesWhileGeneratingDoesNotLeaveExpiredDigitsOnScreen() async {
+        let generator = useCase!
+        sut = TOTPCodesViewModel(generate: generator, now: {
+            Date(timeIntervalSince1970: generator.callCount == 0 ? 3029 : 3030)
+        })
+        await sut.refreshNow(items: [login(id: "a", totp: "good")])
+        let copied = await sut.currentCopyValue(for: "a")
+        XCTAssertEqual(copied, "000101")
+        XCTAssertEqual(sut.states["a"], .code(TOTPCode(digits: "000101", period: 30, secondsRemaining: 30)))
+        XCTAssertEqual(generator.callCount, 2)
+    }
+
+    func testCancelledRefreshSkipsRemainingWork() async {
+        let items = (0..<100).map { login(id: String($0), totp: "seed") }
+        let task = Task { @MainActor in await sut.refreshNow(items: items) }
+        task.cancel()
+        await task.value
+        XCTAssertEqual(useCase.callCount, 0)
+        XCTAssertTrue(sut.states.isEmpty)
+    }
+
     func test_refresh_publishesCodeForUsableAndUnavailableForUnusable() async {
         useCase.failingSeeds = ["bad"]
         await sut.refreshNow(items: [login(id: "a", totp: "good"), login(id: "b", totp: "bad")])

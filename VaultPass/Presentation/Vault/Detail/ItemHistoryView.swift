@@ -205,7 +205,7 @@ struct ItemHistoryView: View {
                     Text("Change history is kept only on \(DeviceWording.thisDevice). Password history syncs with your vault.")
                 }
                 if let error = model.errorMessage { InlineNotice(message: error, isError: true) }
-                if model.groups.isEmpty, !model.isLoading {
+                if model.groups.isEmpty, !model.isLoading, model.errorMessage == nil {
                     ContentUnavailableView("No Changes", systemImage: "clock.arrow.circlepath",
                                            description: Text(ItemHistoryView.emptyDescription))
                 }
@@ -220,9 +220,15 @@ struct ItemHistoryView: View {
             .formStyle(.grouped)
             .navigationTitle("Change History")
             .navigationSubtitle(itemName)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .destructiveAction) {
-                    Button("Clear History…", role: .destructive) { confirmsClear = true }
+                    Button("Clear History…", systemImage: "trash", role: .destructive) { confirmsClear = true }
+                        #if os(iOS)
+                        .labelStyle(.iconOnly)
+                        #endif
                         .disabled(!model.canClear)
                         .help("Delete this item's change history on \(DeviceWording.thisDevice)")
                 }
@@ -232,8 +238,10 @@ struct ItemHistoryView: View {
             }
             .overlay { if model.isLoading { ProgressView() } }
         }
+        #if os(macOS)
         .frame(minWidth: ControlMetrics.editorMinWidth, idealWidth: ControlMetrics.editorIdealWidth,
                minHeight: ControlMetrics.editorMinHeight)
+        #endif
         .task { await model.load() }
         .confirmationDialog("Clear this item's change history?", isPresented: $confirmsClear) {
             Button("Clear History", role: .destructive) { Task { await model.clearLocalHistory() } }

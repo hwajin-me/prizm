@@ -464,6 +464,7 @@ struct ItemDetailView: View {
                         Label(relatedItem.name, systemImage: "arrow.up.right")
                             .font(Typography.fieldValue)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .detailActionTarget()
                     }
                     .buttonStyle(.borderless)
                     .padding(.vertical, Spacing.formRowVertical)

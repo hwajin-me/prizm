@@ -37,7 +37,11 @@ struct ItemHistorySection: View {
                 if hasChangeHistory {
                     VStack(alignment: .leading, spacing: Spacing.compact) {
                         Button(action: onShowChangeHistory) {
-                            Label("Change History…", systemImage: "clock.arrow.circlepath")
+                            VStack(alignment: .leading, spacing: Spacing.compact) {
+                                Label("Change History…", systemImage: "clock.arrow.circlepath")
+                                subtitle(Self.changeHistorySubtitle)
+                            }
+                            .detailActionTarget()
                         }
                         // A row action inside a content card: an accent row, like Settings, not a glass
                         // control (glass is for the layer floating above content, and grey glass read as disabled).
@@ -45,7 +49,6 @@ struct ItemHistorySection: View {
                         .help(gate.isLocked ? "Verify your master password to see earlier values"
                                             : "Show earlier values of this item's fields")
                         .accessibilityHint("Shows earlier values of this item's fields, kept on \(DeviceWording.thisDevice)")
-                        subtitle(Self.changeHistorySubtitle)
                     }
                     .padding(.vertical, Spacing.formRowVertical)
                 }
@@ -63,15 +66,19 @@ struct ItemHistorySection: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(reason)
+                subtitle(Self.passwordHistorySubtitle)
             } else {
                 Button(action: onShowPasswordHistory) {
-                    Label(title, systemImage: "key.horizontal")
+                    VStack(alignment: .leading, spacing: Spacing.compact) {
+                        Label(title, systemImage: "key.horizontal")
+                        subtitle(Self.passwordHistorySubtitle)
+                    }
+                    .detailActionTarget()
                 }
                 .accentLinkButton()
                 .help(gate.isLocked ? "Verify your master password to see earlier passwords" : "Show earlier passwords")
                 .accessibilityHint("Shows earlier passwords, synced with your vault")
             }
-            subtitle(Self.passwordHistorySubtitle)
         }
         .padding(.vertical, Spacing.formRowVertical)
     }

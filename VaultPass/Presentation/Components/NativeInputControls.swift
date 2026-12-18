@@ -2,19 +2,30 @@ import SwiftUI
 
 /// Native labeled input. Supply an example as prompt and a localized validation message.
 struct LabeledTextInput: View {
+    @FocusState private var inputFocused: Bool
     let title: String
     @Binding var text: String
     var example = ""
     var error: String?
     var submitted = false
     @State private var edited = false
+    private var input: some View {
+        TextField(title, text: $text, prompt: Text(example)).labelsHidden()
+            .accessibilityLabel(title)
+            .onChange(of: text) { edited = true }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
-            LabeledContent(title) {
-                TextField(title, text: $text, prompt: Text(example)).labelsHidden()
-                    .accessibilityLabel(title)
-                    .onChange(of: text) { edited = true }
+            #if os(iOS)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Text(title).font(Typography.fieldLabelProminent).foregroundStyle(.secondary)
+                input.focused($inputFocused)
             }
+            .editorFocusArea($inputFocused)
+            #else
+            LabeledContent(title) { input }
+            #endif
             if FieldValidation(edited: edited, submitted: submitted).shows(error) {
                 InlineNotice(message: error ?? "", isError: true)
             }
@@ -25,6 +36,7 @@ struct LabeledTextInput: View {
 /// Secret editor with optional generator and caller-provided strength assessment.
 /// Reveals expire and clear when the scene becomes inactive or the editor disappears.
 struct SecretInput: View {
+    @FocusState private var inputFocused: Bool
     let title: String
     @Binding var text: String
     var strength: SecretStrength?
@@ -51,6 +63,7 @@ struct SecretInput: View {
                         else { SecureField(text: $text, prompt: Text(placeholder)) { Text(title) } }
                     }
                     .labelsHidden()
+                    .focused($inputFocused)
                     .accessibilityLabel(title)
                     Button { revealed.toggle() } label: {
                         Image(systemName: revealed ? "eye.slash" : "eye")
@@ -68,6 +81,10 @@ struct SecretInput: View {
                 if let strength { Text("Strength: \(strength.rawValue)").font(Typography.utility) }
             }
         }
+        #if os(iOS)
+        .labeledContentStyle(.vertical)
+        .editorFocusArea($inputFocused)
+        #endif
         .task(id: revealed) {
             guard revealed, let delay = SecretVisibility.autoHideDelay(visibleByDefault: visibleByDefault, timeout: timeout) else { return }
             do { try await Task.sleep(for: .seconds(delay)); revealed = false }
@@ -82,15 +99,22 @@ struct SecretInput: View {
 
 /// Multiline notes use the system editor and retain a visible label.
 struct NotesInput: View {
+    @FocusState private var inputFocused: Bool
     let title: String
     @Binding var text: String
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.headerGap) {
+            #if !os(iOS)
             Text(title).font(Typography.fieldLabel)
+            #endif
             TextEditor(text: $text).scrollContentBackground(.hidden)
                 .frame(minHeight: ControlMetrics.notesMinimumHeight)
+                .focused($inputFocused)
                 .accessibilityLabel(title)
         }
+        #if os(iOS)
+        .editorFocusArea($inputFocused)
+        #endif
     }
 }
 
@@ -246,6 +270,7 @@ enum PhoneCountries {
 /// Phone input: a calling-code menu (type a country name to jump) beside the number.
 /// Pasting "+82 10-1234-5678" into the number field moves "+82" into the menu.
 struct PhoneNumberField: View {
+    @FocusState private var inputFocused: Bool
     let title: String
     @Binding var value: String?
     @State private var entry = PhoneEntry(callingCode: nil, local: "")
@@ -287,9 +312,14 @@ struct PhoneNumberField: View {
                         write()
                     }), prompt: Text("Phone number"))
                     .labelsHidden()
+                    .focused($inputFocused)
                     .accessibilityLabel(title)
             }
         }
+        #if os(iOS)
+        .labeledContentStyle(.vertical)
+        .editorFocusArea($inputFocused)
+        #endif
         .onAppear(perform: load)
         .onChange(of: value) { if !loaded || value != (entry.stored.isEmpty ? nil : entry.stored) { load() } }
     }
@@ -368,3 +398,15 @@ private struct InputAccessoryButtonBody: View {
             .onHover { isHovered = $0 }
     }
 }
+
+#if os(iOS)
+extension View {
+    /// Include the label and whitespace in the hit area without covering accessory buttons.
+    func editorFocusArea(_ focus: FocusState<Bool>.Binding) -> some View {
+        frame(maxWidth: .infinity, minHeight: MobileMetrics.touchTarget, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { focus.wrappedValue = true }
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+    }
+}
+#endif

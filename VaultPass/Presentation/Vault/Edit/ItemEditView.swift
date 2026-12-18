@@ -79,7 +79,7 @@ struct ItemEditView: View {
                     }
                 }
             } else if !viewModel.folders.isEmpty {
-                Section("Folder") {
+                Section {
                     Picker("Folder", selection: $viewModel.draft.folderId) {
                         Text("None").tag(String?.none)
                         ForEach(viewModel.folders) { folder in
@@ -87,6 +87,10 @@ struct ItemEditView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                } header: {
+                    #if os(macOS)
+                    Text("Folder")
+                    #endif
                 }
             }
 
@@ -133,6 +137,7 @@ struct ItemEditView: View {
         .background(Color.platformWindowBackground)
         // A swipe would close the sheet without asking; Cancel asks first.
         .interactiveDismissDisabled(viewModel.hasChanges || viewModel.isSaving)
+        .navigationTitle(viewModel.isEditing ? "Edit Item" : "New Item")
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task {
@@ -265,7 +270,12 @@ struct ItemEditView: View {
                         .secondaryText()
                         .accessibilityLabel("Type: \(typeName)")
                 }
+                #if os(iOS)
+                .editorFocusArea($nameFocused)
+                #endif
+                #if os(macOS)
                 Spacer(minLength: Spacing.headerGap)
+                #endif
                 Toggle(isOn: $viewModel.draft.isFavorite) {
                     Label("Favorite", systemImage: viewModel.draft.isFavorite ? "star.fill" : "star")
                 }
